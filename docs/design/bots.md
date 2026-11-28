@@ -233,7 +233,9 @@ Decide, with "+N more" linking the web. Its buttons, in rows: a number per
 Decide line that jumps to it; "☑ Mark done…" and "⏸ Park…", each opening a
 picker that lists the open items (or decisions) by their own text, one per
 row, so a press says what it does (the item picker stays open for the next
-tick and closes when none is left); and "Web board". The server handles
+tick and closes when none is left); and "Web board". The web links ("Web
+board", "+N more") appear only when `[telegram] web_url` is set, since an
+owner may have no access to the web portal (task 2088). The server handles
 presses with no wake (a park asks the bot for a decision doc). A goal line
 shows status, cost and attention against the weekly budgets. `/board pin|buttons on|off` and
 `/board repost off|CRON` set the chat's view. A bot's first send makes a
