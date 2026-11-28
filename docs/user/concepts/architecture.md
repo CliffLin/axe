@@ -57,7 +57,7 @@ refunded and the class named in its note (`failure.rs`).
 optional resource gate is open, and no admission hold is set
 (`admission.rs`). Bots have their own pool and are held only at the resource
 gate's hard floor, so a full task queue never delays a bot's reply. Waiting
-tasks stay `pending` and spend nothing. `axe admission`, `axe task show` and
+tasks stay `pending` and spend nothing. `axe admission show`, `axe task show` and
 `axe task list` show why; a pause or hold lasting past `[server]
 pause_wake_seconds` (10 min) wakes the owning bot of each ready task once per
 episode, naming the cause (`server.rs` `watch_pause`).

@@ -9,10 +9,10 @@ Paths in `crates/axe/src/` unless noted.
 `/runtimes` lists every logged-in runtime on one line in plain words
 (Logged in, Login expired) with its uses: `primary of <bots>`, `backup of
 <bots>`, `tasks` (selection rules pick its harness) (`runtime::with_uses`,
-`telegram::list_text`; `axe runtimes` shows the same uses). With none it
+`telegram::list_text`; `axe runtimes list` shows the same uses). With none it
 says "Log in Claude or Codex to start me." Per runtime: *Log in* when its
 login expired, *Primary* / *Backup* (or *No backup*) for the chat's bot
-(`bot edit --agent` / `--backup`), and *Remove*; then *Add Claude* / *Add
+(`bot set --agent` / `--backup`), and *Remove*; then *Add Claude* / *Add
 Codex* (`Registry::create`, `Registry::remove`):
 
 - **Add** (login first) writes `<dir>/<name>/runtime.toml` under the next free name

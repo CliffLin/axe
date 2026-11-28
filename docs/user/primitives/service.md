@@ -26,20 +26,20 @@ text.
 
 | Command | What it does |
 |---|---|
-| `axe service add NAME --bot B --command CMD` | Declare (or replace) a service (`--cwd`, `--env K=V`, `--restart always\|on-failure\|never`) |
-| `axe service add NAME --bot B --command CMD --cron "*/5 * * * *"` | A scheduled service (`--timezone`, `--timeout`, `--no-catch-up`) |
+| `axe service set NAME --bot B --command CMD` | Declare (or replace) a service (`--cwd`, `--env K=V`, `--restart always\|on-failure\|never`) |
+| `axe service set NAME --bot B --command CMD --cron "*/5 * * * *"` | A scheduled service (`--timezone`, `--timeout`, `--no-catch-up`) |
 | `axe service list` | Each service's state, restarts, uptime or last run |
-| `axe service logs NAME` | The tail of its log, read from the node running it |
-| `axe service stop NAME` / `start NAME` / `remove NAME` | Turn it off or on, or delete it |
+| `axe service log NAME` | The tail of its log, read from the node running it |
+| `axe service stop NAME` / `start NAME` / `rm NAME` | Turn it off or on, or delete it |
 
 `--bot` defaults to `$AXE_BOT`, so a bot declares its own services.
 
 ## Example
 
 ```sh
-axe service add uptime --bot ops --command 'while true; do curl -fsS https://example.com/health >/dev/null || echo down; sleep 60; done' --restart always
+axe service set uptime --bot ops --command 'while true; do curl -fsS https://example.com/health >/dev/null || echo down; sleep 60; done' --restart always
 axe service list --bot ops
-axe service logs uptime --bot ops
+axe service log uptime --bot ops
 ```
 
 More: [Routines, bots and goals](../concepts/routines-bots-goals.md) (the

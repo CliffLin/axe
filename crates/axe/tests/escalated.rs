@@ -97,6 +97,7 @@ fn cli_api_filters_attention_and_resume() {
     let s = common::Server::start_with(dir.path(), &config, Some(common::TOKEN), &[], &[]);
     for title in ["esc-a", "esc-b", "esc-c"] {
         s.ok(&[
+            "task",
             "add",
             "--project",
             "p",
@@ -107,6 +108,7 @@ fn cli_api_filters_attention_and_resume() {
         ]);
     }
     s.ok(&[
+        "task",
         "add",
         "--project",
         "p",
@@ -115,7 +117,9 @@ fn cli_api_filters_attention_and_resume() {
         "--state",
         "blocked",
     ]);
-    assert!(s.ok(&["list", "--state", "escalated"]).contains("esc-c"));
+    assert!(s
+        .ok(&["task", "list", "--state", "escalated"])
+        .contains("esc-c"));
     let tasks = s.get("/api/tasks?state=escalated");
     assert_eq!(tasks.as_array().unwrap().len(), 3);
     let ov = s.get("/api/overview");
@@ -128,7 +132,7 @@ fn cli_api_filters_attention_and_resume() {
             .count(),
         3
     );
-    s.ok(&["set", "1", "--state", "pending"]);
+    s.ok(&["task", "set", "1", "--state", "pending"]);
     assert_eq!(
         s.get("/api/tasks?state=escalated")
             .as_array()
@@ -136,5 +140,8 @@ fn cli_api_filters_attention_and_resume() {
             .len(),
         2
     );
-    assert!(!s.run(&["set", "2", "--state", "invalid"]).status.success());
+    assert!(!s
+        .run(&["task", "set", "2", "--state", "invalid"])
+        .status
+        .success());
 }

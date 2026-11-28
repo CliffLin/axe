@@ -463,9 +463,7 @@ fn park_moves_a_decision_to_review_and_closes_its_card() {
     assert_eq!(flags["closed"], "parked for review");
     assert_eq!(flags["parked"], p3.id);
     assert!(flags["buttons"].is_null(), "the card closed");
-    assert!(
-        board::park_wake_note(&p1).contains(&format!("axe bot board edit {} --ref doc:", p1.id))
-    );
+    assert!(board::park_wake_note(&p1).contains(&format!("axe bot board set {} --ref doc:", p1.id)));
     // Deciding the review item brings nothing back: the task is still
     // escalated, so it is on Decide again.
     board::set_state(&mut c, &owner, "cos", p1.id, "done", "", T0).unwrap();
@@ -610,7 +608,7 @@ fn the_cli_and_api_drive_the_verbs_and_a_read_session_sees_no_card_text() {
     let srv = common::Server::start(dir.path());
     let f = dir.path().join("bot.json");
     std::fs::write(&f, json!({"name": "cos", "project": "p"}).to_string()).unwrap();
-    srv.ok(&["bot", "create", "--file", f.to_str().unwrap()]);
+    srv.ok(&["bot", "add", "--file", f.to_str().unwrap()]);
     srv.ok(&["bot", "subscribe", "cos", "--why", "test"]);
     let b = |args: &[&str]| {
         let mut a = vec!["bot", "board", "--bot", "cos"];
@@ -628,7 +626,7 @@ fn the_cli_and_api_drive_the_verbs_and_a_read_session_sees_no_card_text() {
     );
     assert_eq!(b(&["move", "2", "0"]), "moved item 2: Log cap\n");
     assert_eq!(
-        b(&["edit", "1", "--text", "Contract signed?"]),
+        b(&["set", "1", "--text", "Contract signed?"]),
         "edited item 1: Contract signed?\n"
     );
     assert_eq!(

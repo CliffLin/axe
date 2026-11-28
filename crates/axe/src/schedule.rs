@@ -241,7 +241,7 @@ pub(crate) fn insert(
     find(tx, bot_id, &s.name)
 }
 
-/// `axe bot schedule edit`: sets the goal its firings are labeled with
+/// `axe bot schedule set`: sets the goal its firings are labeled with
 /// (`none` clears it). Repeating the current goal changes nothing.
 pub fn set_goal(
     conn: &mut Connection,

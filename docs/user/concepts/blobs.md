@@ -5,7 +5,7 @@ description: "Immutable files on the server, named by their sha256."
 
 Paths in `crates/axe/src/` unless noted.
 
-`axe blob put/get/ls/link` (`blob.rs`) keeps immutable files on the server,
+`axe blob add/show/list/link` (`blob.rs`) keeps immutable files on the server,
 named by the sha256 of their bytes, so the same bytes are stored once. There
 is no delete, overwrite or version. Contents live on local disk next to the
 database, or in an S3-compatible bucket with `[blobs.s3]`. `axe blob link`

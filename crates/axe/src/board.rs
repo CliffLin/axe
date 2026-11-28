@@ -829,7 +829,7 @@ fn insert(
 ) -> Result<Item> {
     let tx = conn.transaction()?;
     if open_count(&tx, b)? >= MAX_OPEN {
-        bail!("bot {name} has {MAX_OPEN} open board items (the most): drop or merge some first (axe bot board drop ID)");
+        bail!("bot {name} has {MAX_OPEN} open board items (the most): drop or merge some first (axe bot board rm ID)");
     }
     check_new_section(&tx, b, &section)?;
     for (col, v) in [("ref", &reference), ("source", &source)] {
@@ -844,7 +844,7 @@ fn insert(
                 )
                 .optional()?;
             if let Some(d) = dup {
-                bail!("item {d} already refers to {r}: edit it (axe bot board edit {d})");
+                bail!("item {d} already refers to {r}: edit it (axe bot board set {d})");
             }
         }
     }
@@ -1033,7 +1033,7 @@ fn card_title(m: &StoredMessage) -> String {
 pub fn park_wake_note(i: &Item) -> String {
     format!(
         "The owner parked \"{}\" for review (board item {}). Write a short decision doc \
-         (options, a recommendation) and attach it: axe bot board edit {} --ref doc:<path>.",
+         (options, a recommendation) and attach it: axe bot board set {} --ref doc:<path>.",
         i.text, i.id, i.id
     )
 }

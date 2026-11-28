@@ -25,22 +25,22 @@ The store is what the server keeps besides work items. It has two parts:
 
 | Command | What it does |
 |---|---|
-| `axe doc put PATH FILE_OR_DIR` | Write a doc, or a folder such as a skill |
+| `axe doc set PATH FILE_OR_DIR` | Write a doc, or a folder such as a skill |
 | `axe doc attach PATH SCOPE` / `detach` | Make it part of every run in a scope |
-| `axe doc get PATH` / `ls` / `log` / `diff` | Read it, list, see history |
+| `axe doc show PATH` / `list` / `log` / `diff` | Read it, list, see history |
 | `axe context explain TASK` | What a run gets, and why each doc was included or skipped |
 | `axe workspace TASK_OR_BOT` | Build that run folder on your machine; `axe workspace sync` writes edits back |
-| `axe blob put FILE --link 7d` | Store a file and print a signed link |
+| `axe blob add FILE --link 7d` | Store a file and print a signed link |
 | `axe blob link SHA256 --ttl 7d` | A new link for a stored file |
 
 ## Example
 
 ```sh
 mkdir -p skills/release && printf -- '---\nname: release\ndescription: How we cut a release.\n---\n\n1. ...\n' > skills/release/SKILL.md
-axe doc put skills/release skills/release
+axe doc set skills/release skills/release
 axe doc attach skills/release label:web
 axe context explain 1
-axe blob put screenshot.png --link 7d
+axe blob add screenshot.png --link 7d
 ```
 
 More: [Docs](../concepts/docs-store.md), [Blobs](../concepts/blobs.md) and

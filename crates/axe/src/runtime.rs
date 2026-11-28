@@ -1420,7 +1420,7 @@ fn state_label(state: &str) -> &str {
     }
 }
 
-/// One short line per runtime of a [`view`], for `axe runtimes` and
+/// One short line per runtime of a [`view`], for `axe runtimes list` and
 /// `/runtimes`: name, harness, state (with its last failure when not ok),
 /// plan, live runs and quota when known.
 pub fn render(v: &Value) -> String {

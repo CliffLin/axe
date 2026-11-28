@@ -710,6 +710,7 @@ fn cli_lists_rates_and_reports_asks() {
     let dir = tempfile::tempdir().unwrap();
     let srv = common::Server::start(dir.path());
     let out = srv.ok(&[
+        "task",
         "add",
         "--project",
         "p",
@@ -723,6 +724,7 @@ fn cli_lists_rates_and_reports_asks() {
         .find_map(|w| w.trim_start_matches('#').parse().ok())
         .unwrap();
     srv.ok(&[
+        "task",
         "escalate",
         &id.to_string(),
         "--blocked",
@@ -999,12 +1001,22 @@ fn cli_recommends_one_or_many() {
     let srv = common::Server::start(dir.path());
     let mut ids = Vec::new();
     for t in ["one", "two"] {
-        let out = srv.ok(&["add", "--project", "p", "--title", t, "--detail", "x"]);
+        let out = srv.ok(&[
+            "task",
+            "add",
+            "--project",
+            "p",
+            "--title",
+            t,
+            "--detail",
+            "x",
+        ]);
         let id: i64 = out
             .split_whitespace()
             .find_map(|w| w.trim_start_matches('#').parse().ok())
             .unwrap();
         srv.ok(&[
+            "task",
             "escalate",
             &id.to_string(),
             "--blocked",
@@ -1107,7 +1119,7 @@ fn cli_recommends_one_or_many() {
 #[test]
 fn a_card_its_bot_settled_without_a_press_is_not_an_ask() {
     let (_d, mut c) = setup();
-    // Closed with `tg edit --clear-buttons "Decided: ..."`: buttons gone,
+    // Closed with `tg set --clear-buttons "Decided: ..."`: buttons gone,
     // never pressed. Its rating, given while open, drops out too.
     let decided = message(
         &mut c,

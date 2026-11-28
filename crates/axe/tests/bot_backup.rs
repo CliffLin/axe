@@ -1,7 +1,7 @@
 //! A bot's primary and backup runtimes: the backup runs it, with a fresh
 //! session, only while the primary is unhealthy, and the bot goes back to
 //! its primary (fresh again) once that is healthy. Changing the primary is
-//! the owner's `axe bot edit --agent`.
+//! the owner's `axe bot set --agent`.
 mod common;
 
 use std::path::Path;
@@ -89,7 +89,7 @@ harness = "claude-code"
         json!({"name":"b","project":"a","agent":"codex-1","notes":"KEEP"}).to_string(),
     )
     .unwrap();
-    srv.ok(&["bot", "create", "--file", f.to_str().unwrap()]);
+    srv.ok(&["bot", "add", "--file", f.to_str().unwrap()]);
     srv
 }
 
@@ -137,7 +137,7 @@ fn a_bot_fails_over_to_its_backup_and_returns_to_its_primary() {
     let srv = rig(dir);
     let out = srv.ok(&[
         "bot",
-        "edit",
+        "set",
         "b",
         "--backup",
         "claude-1",
@@ -208,7 +208,7 @@ fn a_bot_with_no_healthy_runtime_waits() {
     dispatch_once(&srv, dir);
     assert!(runs(&srv).is_empty());
     // A backup that is down too: still none.
-    srv.ok(&["bot", "edit", "b", "--backup", "claude-1", "--why", "w"]);
+    srv.ok(&["bot", "set", "b", "--backup", "claude-1", "--why", "w"]);
     set_state(dir, "claude-1", "limited");
     dispatch_once(&srv, dir);
     assert!(runs(&srv).is_empty());
@@ -221,15 +221,15 @@ fn switching_the_primary_keeps_notes_and_clears_a_backup_it_names() {
     let dir = tmp.path();
     let srv = rig(dir);
     // The primary cannot be its own backup; unknown runtimes are refused.
-    let o = srv.run(&["bot", "edit", "b", "--backup", "codex-1", "--why", "w"]);
+    let o = srv.run(&["bot", "set", "b", "--backup", "codex-1", "--why", "w"]);
     assert!(!o.status.success(), "{o:?}");
     assert!(
         String::from_utf8_lossy(&o.stderr).contains("primary runtime"),
         "{o:?}"
     );
-    let o = srv.run(&["bot", "edit", "b", "--backup", "ghost", "--why", "w"]);
+    let o = srv.run(&["bot", "set", "b", "--backup", "ghost", "--why", "w"]);
     assert!(!o.status.success(), "{o:?}");
-    srv.ok(&["bot", "edit", "b", "--backup", "claude-1", "--why", "w"]);
+    srv.ok(&["bot", "set", "b", "--backup", "claude-1", "--why", "w"]);
     dispatch_once(&srv, dir);
     assert_eq!(srv.get("/api/bots/b")["session_agent"], "codex-1");
 
@@ -237,7 +237,7 @@ fn switching_the_primary_keeps_notes_and_clears_a_backup_it_names() {
     // no backup left.
     srv.ok(&[
         "bot",
-        "edit",
+        "set",
         "b",
         "--agent",
         "claude-1",
@@ -259,9 +259,9 @@ fn switching_the_primary_keeps_notes_and_clears_a_backup_it_names() {
     );
 
     // `none` clears a backup.
-    srv.ok(&["bot", "edit", "b", "--backup", "codex-1", "--why", "w"]);
+    srv.ok(&["bot", "set", "b", "--backup", "codex-1", "--why", "w"]);
     assert_eq!(srv.get("/api/bots/b")["backup"], "codex-1");
-    let out = srv.ok(&["bot", "edit", "b", "--backup", "none", "--why", "w"]);
+    let out = srv.ok(&["bot", "set", "b", "--backup", "none", "--why", "w"]);
     assert!(out.contains("no backup runtime"), "{out}");
     assert!(srv.get("/api/bots/b")["backup"].is_null());
 }
@@ -271,7 +271,7 @@ fn an_outage_of_the_primary_is_retried_at_once_on_the_backup() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let srv = rig(dir);
-    srv.ok(&["bot", "edit", "b", "--backup", "claude-1", "--why", "w"]);
+    srv.ok(&["bot", "set", "b", "--backup", "claude-1", "--why", "w"]);
     dispatch_once(&srv, dir);
     // The provider fails the next run: the node marks codex-1 degraded and
     // the wake comes back due now, not after the outage backoff.

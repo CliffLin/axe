@@ -45,34 +45,34 @@ fn exercise(srv: &Server, dir: &Path) {
     std::fs::write(&png, b"\x89PNG not really").unwrap();
 
     // Put and get round trip.
-    let v = json(&srv.ok(&["blob", "put", big_path.to_str().unwrap(), "--json"]));
+    let v = json(&srv.ok(&["blob", "add", big_path.to_str().unwrap(), "--json"]));
     assert_eq!(v["sha256"], sha256(&big));
     assert_eq!(v["size"], big.len() as u64);
     assert_eq!(v["created"], true);
     assert_eq!(v["content_type"], "application/octet-stream");
     let out = dir.join("big.out");
-    srv.ok(&["blob", "get", &sha256(&big), "-o", out.to_str().unwrap()]);
+    srv.ok(&["blob", "show", &sha256(&big), "-o", out.to_str().unwrap()]);
     assert_eq!(std::fs::read(&out).unwrap(), big);
 
     // The same bytes again: deduplicated by content hash.
-    let again = json(&srv.ok(&["blob", "put", big_path.to_str().unwrap(), "--json"]));
+    let again = json(&srv.ok(&["blob", "add", big_path.to_str().unwrap(), "--json"]));
     assert_eq!(again["sha256"], v["sha256"]);
     assert_eq!(again["created"], false);
     let copy = dir.join("copy.bin");
     std::fs::write(&copy, &big).unwrap();
-    let third = json(&srv.ok(&["blob", "put", copy.to_str().unwrap(), "--json"]));
+    let third = json(&srv.ok(&["blob", "add", copy.to_str().unwrap(), "--json"]));
     assert_eq!(third["created"], false);
 
     // Content type from the extension, stdout download.
-    let p = json(&srv.ok(&["blob", "put", png.to_str().unwrap(), "--json"]));
+    let p = json(&srv.ok(&["blob", "add", png.to_str().unwrap(), "--json"]));
     assert_eq!(p["content_type"], "image/png");
     let psha = p["sha256"].as_str().unwrap().to_string();
-    let got = srv.cli(&["blob", "get", &psha]).output().unwrap();
+    let got = srv.cli(&["blob", "show", &psha]).output().unwrap();
     assert!(got.status.success());
     assert_eq!(got.stdout, b"\x89PNG not really");
 
     // ls shows each blob once.
-    let ls = json(&srv.ok(&["blob", "ls", "--json"]));
+    let ls = json(&srv.ok(&["blob", "list", "--json"]));
     let mut shas: Vec<&str> = ls
         .as_array()
         .unwrap()
@@ -139,7 +139,7 @@ fn exercise(srv: &Server, dir: &Path) {
 
     // Unknown and malformed ids.
     let missing = sha256(b"never stored");
-    let out = srv.run(&["blob", "get", &missing]);
+    let out = srv.run(&["blob", "show", &missing]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("not found"));
     let out = srv.run(&["blob", "link", &missing]);
@@ -185,7 +185,7 @@ fn links_survive_a_restart_and_use_public_url() {
     let srv = Server::start_with(dir.path(), &config, Some(TOKEN), &[], &[]);
     let f = dir.path().join("a.txt");
     std::fs::write(&f, "hi").unwrap();
-    let out = srv.ok(&["blob", "put", f.to_str().unwrap(), "--link", "1h"]);
+    let out = srv.ok(&["blob", "add", f.to_str().unwrap(), "--link", "1h"]);
     let lines: Vec<&str> = out.lines().collect();
     assert_eq!(lines[0], sha256(b"hi"));
     let path = lines[1]
@@ -295,7 +295,7 @@ fn read_session_cookie_reads_but_never_writes() {
     let f = dir.path().join("page.html");
     std::fs::write(&f, "<script>alert(1)</script>").unwrap();
     let sha = srv
-        .ok(&["blob", "put", f.to_str().unwrap()])
+        .ok(&["blob", "add", f.to_str().unwrap()])
         .trim()
         .to_string();
 
@@ -441,7 +441,7 @@ fn blob_site_serves_links_with_scripts_redirects_and_takes_no_cookie() {
     let f = dir.path().join("page.html");
     std::fs::write(&f, page).unwrap();
     let sha = srv
-        .ok(&["blob", "put", f.to_str().unwrap()])
+        .ok(&["blob", "add", f.to_str().unwrap()])
         .trim()
         .to_string();
 
@@ -549,7 +549,7 @@ fn links_serve_byte_ranges_and_head() {
     let f = dir.path().join("clip.webm");
     std::fs::write(&f, video).unwrap();
     let sha = srv
-        .ok(&["blob", "put", f.to_str().unwrap()])
+        .ok(&["blob", "add", f.to_str().unwrap()])
         .trim()
         .to_string();
     let link = json(&srv.ok(&["blob", "link", &sha, "--name", "clip.webm", "--json"]));
@@ -664,7 +664,7 @@ fn refs_and_resolve_use_links_and_link_maps() {
     let put = |name: &str, body: &str| {
         let f = dir.path().join(name);
         std::fs::write(&f, body).unwrap();
-        srv.ok(&["blob", "put", f.to_str().unwrap()])
+        srv.ok(&["blob", "add", f.to_str().unwrap()])
             .trim()
             .to_string()
     };
@@ -674,24 +674,24 @@ fn refs_and_resolve_use_links_and_link_maps() {
     let link = srv.ok(&["blob", "link", &new, "--name", "shot one.png"]);
     let link = link.trim();
     let t1 = srv
-        .ok(&["add", "--project", "p", "--title", "a"])
+        .ok(&["task", "add", "--project", "p", "--title", "a"])
         .trim()
         .to_string();
     let t2 = srv
-        .ok(&["add", "--project", "p", "--title", "b"])
+        .ok(&["task", "add", "--project", "p", "--title", "b"])
         .trim()
         .to_string();
-    srv.ok(&["artifact", &t1, link]);
-    srv.ok(&["note", &t2, &format!("evidence {link} ok")]);
+    srv.ok(&["task", "artifact", &t1, link]);
+    srv.ok(&["task", "note", &t2, &format!("evidence {link} ok")]);
     let old_url = "http://files.lan/run/dispatch%3Aab/manifest.json";
-    srv.ok(&["artifact", &t2, old_url]);
+    srv.ok(&["task", "artifact", &t2, old_url]);
     let map = dir.path().join("map.tsv");
     std::fs::write(
         &map,
         format!("url\tsha256\nhttp://files.lan/run/dispatch:ab/manifest.json\t{old}\n"),
     )
     .unwrap();
-    srv.ok(&["doc", "put", "ref/old.links.tsv", map.to_str().unwrap()]);
+    srv.ok(&["doc", "set", "ref/old.links.tsv", map.to_str().unwrap()]);
 
     let auth = format!("Bearer {TOKEN}");
     let get = |path: &str| -> Value {

@@ -33,7 +33,7 @@ fn get(srv: &Server, path: &str) -> Value {
 
 fn put(srv: &Server, path: &str, stdin: &str, extra: &[&str]) -> Value {
     use std::io::Write;
-    let mut args = vec!["doc", "put", path, "--json"];
+    let mut args = vec!["doc", "set", path, "--json"];
     args.extend_from_slice(extra);
     let mut child = srv
         .cli(&args)
@@ -61,7 +61,7 @@ fn put_get_versions_log_and_diff() {
     // Round trip; each changing write is a new version.
     let v1 = put(&srv, "notes/plan.md", "one\ntwo\n", &["-m", "first draft"]);
     assert_eq!(v1["changed"], true);
-    assert_eq!(srv.ok(&["doc", "get", "notes/plan.md"]), "one\ntwo\n");
+    assert_eq!(srv.ok(&["doc", "show", "notes/plan.md"]), "one\ntwo\n");
     let v2 = put(&srv, "notes/plan.md", "one\n2\n", &[]);
     assert_eq!(v2["changed"], true);
     assert_eq!(v2["previous"], v1["version"]);
@@ -73,7 +73,7 @@ fn put_get_versions_log_and_diff() {
     // Past versions stay readable.
     let old = json(&srv.ok(&[
         "doc",
-        "get",
+        "show",
         "notes/plan.md",
         "--version",
         v1["version"].as_str().unwrap(),
@@ -119,7 +119,7 @@ fn put_get_versions_log_and_diff() {
 
     // ls shows current docs with their versions.
     put(&srv, "memory/a.md", "a\n", &[]);
-    let ls = json(&srv.ok(&["doc", "ls", "--json"]));
+    let ls = json(&srv.ok(&["doc", "list", "--json"]));
     let paths: Vec<&str> = ls
         .as_array()
         .unwrap()
@@ -128,11 +128,11 @@ fn put_get_versions_log_and_diff() {
         .collect();
     assert_eq!(paths, ["memory/a.md", "notes/plan.md"]);
     assert_eq!(ls[1]["version"], v2["version"]);
-    let ls = json(&srv.ok(&["doc", "ls", "notes", "--json"]));
+    let ls = json(&srv.ok(&["doc", "list", "notes", "--json"]));
     assert_eq!(ls.as_array().unwrap().len(), 1);
 
     // Missing docs and bad input.
-    let out = srv.run(&["doc", "get", "nope.md"]);
+    let out = srv.run(&["doc", "show", "nope.md"]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("not found"));
     let (status, _) = post(&srv, "/api/docs", json!({"path": "../x", "content": "x"}));
@@ -155,13 +155,13 @@ fn a_skill_is_a_folder_of_docs() {
 
     let w = json(&srv.ok(&[
         "doc",
-        "put",
+        "set",
         "skills/review",
         skill.to_str().unwrap(),
         "--json",
     ]));
     assert_eq!(w["changed"], true);
-    let got = json(&srv.ok(&["doc", "get", "skills/review", "--json"]));
+    let got = json(&srv.ok(&["doc", "show", "skills/review", "--json"]));
     assert_eq!(got["kind"], "folder");
     assert_eq!(
         got["files"],
@@ -172,16 +172,16 @@ fn a_skill_is_a_folder_of_docs() {
     );
     // One file of the folder reads as a doc.
     assert_eq!(
-        srv.ok(&["doc", "get", "skills/review/references/checks.md"]),
+        srv.ok(&["doc", "show", "skills/review/references/checks.md"]),
         "- one\n"
     );
 
     // A folder write replaces the folder: removed files go away.
     std::fs::remove_file(skill.join("references/checks.md")).unwrap();
     std::fs::write(skill.join("SKILL.md"), "---\nname: review\n---\nBody v2\n").unwrap();
-    srv.ok(&["doc", "put", "skills/review", skill.to_str().unwrap()]);
+    srv.ok(&["doc", "set", "skills/review", skill.to_str().unwrap()]);
     let out = dir.path().join("out");
-    srv.ok(&["doc", "get", "skills/review", "-o", out.to_str().unwrap()]);
+    srv.ok(&["doc", "show", "skills/review", "-o", out.to_str().unwrap()]);
     assert_eq!(
         std::fs::read_to_string(out.join("SKILL.md")).unwrap(),
         "---\nname: review\n---\nBody v2\n"
@@ -212,7 +212,7 @@ fn attach_and_detach_to_each_scope() {
         .contains("unchanged"));
 
     for s in scopes {
-        let v = json(&srv.ok(&["doc", "ls", "--scope", s, "--json"]));
+        let v = json(&srv.ok(&["doc", "list", "--scope", s, "--json"]));
         let mut paths: Vec<&str> = v
             .as_array()
             .unwrap()
@@ -229,7 +229,7 @@ fn attach_and_detach_to_each_scope() {
         assert!(v.as_array().unwrap().iter().all(|a| a["exists"] == true));
     }
     // Other names of a kind are separate scopes.
-    let v = json(&srv.ok(&["doc", "ls", "--scope", "label:other", "--json"]));
+    let v = json(&srv.ok(&["doc", "list", "--scope", "label:other", "--json"]));
     assert_eq!(v, json!([]));
     // Every attachment at once.
     let all = get(&srv, "/api/docs/attachments");
@@ -239,10 +239,10 @@ fn attach_and_detach_to_each_scope() {
         let out = srv.ok(&["doc", "detach", "policy/delivery.md", s]);
         assert!(out.contains("detached"), "{out}");
     }
-    let v = json(&srv.ok(&["doc", "ls", "--scope", "label:infra", "--json"]));
+    let v = json(&srv.ok(&["doc", "list", "--scope", "label:infra", "--json"]));
     assert_eq!(v[0]["path"], "skills/review");
     assert_eq!(v.as_array().unwrap().len(), 1);
-    let v = json(&srv.ok(&["doc", "ls", "--scope", "global", "--json"]));
+    let v = json(&srv.ok(&["doc", "list", "--scope", "global", "--json"]));
     assert_eq!(v, json!([]));
 
     // Detaching what is not attached, attaching what does not exist, bad scopes.
@@ -271,7 +271,7 @@ fn rm_tombstones_a_doc_or_folder_and_refuses_attached_paths() {
     // A file: gone from ls, kept in log, its old version readable.
     let out = srv.ok(&["doc", "rm", "smoke/a.md"]);
     assert!(out.contains("smoke/a.md removed (1 file)"), "{out}");
-    let ls = json(&srv.ok(&["doc", "ls", "--json"]));
+    let ls = json(&srv.ok(&["doc", "list", "--json"]));
     let paths: Vec<&str> = ls
         .as_array()
         .unwrap()
@@ -283,10 +283,13 @@ fn rm_tombstones_a_doc_or_folder_and_refuses_attached_paths() {
     assert_eq!(log.as_array().unwrap().len(), 2);
     assert_eq!(log[0]["message"], "remove smoke/a.md");
     assert_eq!(log[1]["version"], v1["version"]);
-    let out = srv.run(&["doc", "get", "smoke/a.md"]);
+    let out = srv.run(&["doc", "show", "smoke/a.md"]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("not found"));
     let v = v1["version"].as_str().unwrap();
-    assert_eq!(srv.ok(&["doc", "get", "smoke/a.md", "--version", v]), "a\n");
+    assert_eq!(
+        srv.ok(&["doc", "show", "smoke/a.md", "--version", v]),
+        "a\n"
+    );
     let (status, _) = post(&srv, "/api/docs/rm", json!({"path": "smoke/a.md"}));
     assert_eq!(status, 404);
 
@@ -302,16 +305,16 @@ fn rm_tombstones_a_doc_or_folder_and_refuses_attached_paths() {
     let out = srv.run(&["doc", "rm", "bundles/x/prompt.md"]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("still attached"));
-    assert_eq!(srv.ok(&["doc", "get", "bundles/x/prompt.md"]), "p\n");
+    assert_eq!(srv.ok(&["doc", "show", "bundles/x/prompt.md"]), "p\n");
     let out = srv.ok(&["doc", "rm", "bundles/x/prompt.md", "--detach"]);
     assert!(
         out.contains("detached bundles/x/prompt.md from owner:bot:x"),
         "{out}"
     );
-    let v = json(&srv.ok(&["doc", "ls", "--scope", "owner:bot:x", "--json"]));
+    let v = json(&srv.ok(&["doc", "list", "--scope", "owner:bot:x", "--json"]));
     assert_eq!(v, json!([]));
     assert_eq!(get(&srv, "/api/docs/attachments"), json!([]));
-    let ls = json(&srv.ok(&["doc", "ls", "--json"]));
+    let ls = json(&srv.ok(&["doc", "list", "--json"]));
     assert_eq!(ls.as_array().unwrap().len(), 1);
     assert_eq!(ls[0]["path"], "keep.md");
 }
@@ -350,14 +353,14 @@ fn concurrent_writes_conflict_instead_of_losing_changes() {
 
     // The CLI reports the conflict; --new refuses an existing doc.
     let out = srv
-        .cli(&["doc", "put", "conduct.md", "--base", &base])
+        .cli(&["doc", "set", "conduct.md", "--base", &base])
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("conflict"));
     let out = srv
-        .cli(&["doc", "put", "conduct.md", "--new"])
+        .cli(&["doc", "set", "conduct.md", "--new"])
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();
@@ -389,8 +392,8 @@ fn docs_survive_a_restart() {
     srv.ok(&["doc", "attach", "a.md", "repo:axe"]);
     drop(srv);
     let srv = Server::start(dir.path());
-    assert_eq!(srv.ok(&["doc", "get", "a.md"]), "kept\n");
-    let v = json(&srv.ok(&["doc", "ls", "--scope", "repo:axe", "--json"]));
+    assert_eq!(srv.ok(&["doc", "show", "a.md"]), "kept\n");
+    let v = json(&srv.ok(&["doc", "list", "--scope", "repo:axe", "--json"]));
     assert_eq!(v[0]["path"], "a.md");
     assert!(dir.path().join("docs.git/HEAD").is_file());
 }

@@ -23,13 +23,13 @@ deadline or budget.
 
 | Command | What it does |
 |---|---|
-| `axe goal propose --file g.json` | Propose a goal (usually a bot does) |
+| `axe goal add --file g.json` | Propose a goal (usually a bot does) |
 | `axe goal activate NAME --why TEXT` | Your decision: start it |
 | `axe goal list` / `axe goal show NAME` / `axe goal log NAME` | Intent, budget, linked tasks, trajectory |
-| `axe goal edit NAME …` | Change intent, deadline or budget |
+| `axe goal set NAME …` | Change intent, deadline or budget |
 | `axe goal record NAME TEXT --kind hypothesis\|test\|verdict\|observation\|note` | Append to the trajectory |
 | `axe task add … --goal NAME` | Link a task (an experiment) to the goal |
-| `axe goal pause` / `resume` / `done` / `drop` | Lifecycle |
+| `axe goal pause` / `resume` / `done` / `rm` | Lifecycle |
 
 ## Example
 
@@ -45,7 +45,7 @@ cat > g.json <<'JSON'
   "bots": ["ops"]
 }
 JSON
-axe goal propose --file g.json
+axe goal add --file g.json
 axe goal activate faster-builds --why "Agreed: CI time is the bottleneck this quarter"
 axe goal record faster-builds "Caching node_modules should save about 90 s" --kind hypothesis
 ```

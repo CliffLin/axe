@@ -101,6 +101,7 @@ fn a_sealed_reply_reaches_only_the_requesting_task() {
     let (dir, mut srv) = setup();
     let task = srv
         .ok(&[
+            "task",
             "add",
             "--project",
             "a",
@@ -116,6 +117,7 @@ fn a_sealed_reply_reaches_only_the_requesting_task() {
         .unwrap_or(1);
     let other = 2;
     srv.ok(&[
+        "task",
         "add",
         "--project",
         "a",
@@ -226,7 +228,7 @@ fn a_sealed_reply_reaches_only_the_requesting_task() {
         .exists());
 
     // The task's next run gets the folder and its env value.
-    srv.ok(&["set", &task_s, "--state", "pending"]);
+    srv.ok(&["task", "set", &task_s, "--state", "pending"]);
     let out = dir.path().join("agent-out");
     let deadline = Instant::now() + Duration::from_secs(30);
     while !out.exists() || std::fs::read_to_string(&out).unwrap().is_empty() {
@@ -240,7 +242,7 @@ fn a_sealed_reply_reaches_only_the_requesting_task() {
     );
 
     // The task log names the form, never the value.
-    let log = srv.ok(&["log", &task_s]);
+    let log = srv.ok(&["task", "log", &task_s]);
     assert!(log.contains("form"), "{log}");
     assert!(log.contains("delivered"), "{log}");
     assert!(!log.contains(DUMMY));
@@ -281,6 +283,7 @@ fn an_open_form_survives_a_server_restart() {
     let (dir, mut srv) = setup();
     let task = srv
         .ok(&[
+            "task",
             "add",
             "--project",
             "a",

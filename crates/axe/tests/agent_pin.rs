@@ -14,12 +14,12 @@ fn config(dir: &std::path::Path) -> std::path::PathBuf {
 workspace_root = {root:?}
 log_dir = {logs:?}
 [agents.pinned]
-cmd = ["sh", "-c", "\"$AXE_BIN\" set \"$AXE_TASK\" --state done"]
-resume_cmd = ["sh", "-c", "\"$AXE_BIN\" set \"$AXE_TASK\" --state done"]
+cmd = ["sh", "-c", "\"$AXE_BIN\" task set \"$AXE_TASK\" --state done"]
+resume_cmd = ["sh", "-c", "\"$AXE_BIN\" task set \"$AXE_TASK\" --state done"]
 session = "preset"
 [agents.other]
-cmd = ["sh", "-c", "\"$AXE_BIN\" set \"$AXE_TASK\" --state done"]
-resume_cmd = ["sh", "-c", "\"$AXE_BIN\" set \"$AXE_TASK\" --state done"]
+cmd = ["sh", "-c", "\"$AXE_BIN\" task set \"$AXE_TASK\" --state done"]
+resume_cmd = ["sh", "-c", "\"$AXE_BIN\" task set \"$AXE_TASK\" --state done"]
 session = "preset"
 [[rule]]
 agents = ["other"]
@@ -39,6 +39,7 @@ fn cli_pin_overrides_round_robin_and_resume_keeps_stored_agent() {
     let cfg = config(d.path());
     let s = Server::start_with(d.path(), &cfg, Some(TOKEN), &[], &[]);
     let id = s.ok(&[
+        "task",
         "add",
         "--project",
         "project",
@@ -49,7 +50,7 @@ fn cli_pin_overrides_round_robin_and_resume_keeps_stored_agent() {
     ]);
     let id = id.trim();
     assert_eq!(s.get(&format!("/api/tasks/{id}"))["agent"], "pinned");
-    assert!(s.ok(&["show", id]).contains("agent: pinned"));
+    assert!(s.ok(&["task", "show", id]).contains("agent: pinned"));
     assert!(s.dispatcher(&["--once"], &[]).wait().status.success());
     let c = db::open(&s.db).unwrap();
     assert_eq!(
@@ -61,7 +62,7 @@ fn cli_pin_overrides_round_robin_and_resume_keeps_stored_agent() {
     // A pre-existing session stays with its recorded agent even if the pin differs.
     c.execute("UPDATE sessions SET agent='other' WHERE task_id=?1", [id])
         .unwrap();
-    s.ok(&["set", id, "--state", "pending"]);
+    s.ok(&["task", "set", id, "--state", "pending"]);
     assert!(s.dispatcher(&["--once"], &[]).wait().status.success());
     let runs = s.get(&format!("/api/runs?task={id}"));
     assert_eq!(runs[0]["agent"], "other");
@@ -75,18 +76,18 @@ fn cli_pin_overrides_round_robin_and_resume_keeps_stored_agent() {
     let text = std::fs::read_to_string(&cfg).unwrap();
     let (head, tail) = text.split_once("[agents.other]").unwrap();
     let tail = tail.replace(
-        "resume_cmd = [\"sh\", \"-c\", \"\\\"$AXE_BIN\\\" set \\\"$AXE_TASK\\\" --state done\"]",
+        "resume_cmd = [\"sh\", \"-c\", \"\\\"$AXE_BIN\\\" task set \\\"$AXE_TASK\\\" --state done\"]",
         "resume_cmd = [\"sh\", \"-c\", \"exit 3\"]",
     );
     std::fs::write(&cfg, format!("{head}[agents.other]{tail}")).unwrap();
-    s.ok(&["set", id, "--state", "pending"]);
+    s.ok(&["task", "set", id, "--state", "pending"]);
     assert!(s.dispatcher(&["--once"], &[]).wait().status.success());
     let runs = s.get(&format!("/api/runs?task={id}"));
     assert_eq!(runs[0]["agent"], "pinned");
     assert_eq!(runs[0]["mode"], "fresh");
     assert_eq!(runs[1]["agent"], "other");
     assert_eq!(runs[1]["mode"], "resume");
-    let unpinned = s.ok(&["add", "--project", "project", "--title", "normal"]);
+    let unpinned = s.ok(&["task", "add", "--project", "project", "--title", "normal"]);
     assert!(s.dispatcher(&["--once"], &[]).wait().status.success());
     assert_eq!(
         s.get(&format!("/api/runs?task={}", unpinned.trim()))[0]["agent"],
@@ -105,6 +106,7 @@ fn unknown_pin_is_rejected_and_removed_agent_escalates_without_fallback() {
     let cfg = config(d.path());
     let s = Server::start_with(d.path(), &cfg, Some(TOKEN), &[], &[]);
     let out = s.run(&[
+        "task",
         "add",
         "--project",
         "project",
@@ -117,6 +119,7 @@ fn unknown_pin_is_rejected_and_removed_agent_escalates_without_fallback() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("unknown agent"));
     assert_eq!(s.get("/api/tasks?all=1"), json!([]));
     let id = s.ok(&[
+        "task",
         "add",
         "--project",
         "project",
@@ -134,7 +137,7 @@ fn unknown_pin_is_rejected_and_removed_agent_escalates_without_fallback() {
     let id = id.trim();
     assert_eq!(s.get(&format!("/api/tasks/{id}"))["state"], "escalated");
     assert!(s
-        .ok(&["log", id, "--full"])
+        .ok(&["task", "log", id, "--full"])
         .contains("unknown agent pinned"));
     assert_eq!(s.get(&format!("/api/runs?task={id}")), json!([]));
 }
@@ -148,14 +151,13 @@ fn routine_pin_is_validated_saved_and_copied_for_scheduled_and_manual_tasks() {
     let mut t = json!({"name":"pin", "project":"project", "title":"pin", "detail":"test", "cron":"0 0 1 1 *", "agent":"absent"});
     std::fs::write(&file, t.to_string()).unwrap();
     assert!(!s
-        .run(&["routine", "save", "--file", file.to_str().unwrap()])
+        .run(&["routine", "add", "--file", file.to_str().unwrap()])
         .status
         .success());
     t["agent"] = json!("pinned");
     std::fs::write(&file, t.to_string()).unwrap();
     let r: Value =
-        serde_json::from_str(&s.ok(&["routine", "save", "--file", file.to_str().unwrap()]))
-            .unwrap();
+        serde_json::from_str(&s.ok(&["routine", "add", "--file", file.to_str().unwrap()])).unwrap();
     let id = r["id"].to_string();
     assert_eq!(s.get(&format!("/api/routines/{id}"))["agent"], "pinned");
     let manual: Value =
@@ -173,14 +175,7 @@ fn routine_pin_is_validated_saved_and_copied_for_scheduled_and_manual_tasks() {
     t["agent"] = json!("absent");
     std::fs::write(&file, t.to_string()).unwrap();
     assert!(!s
-        .run(&[
-            "routine",
-            "save",
-            "--id",
-            &id,
-            "--file",
-            file.to_str().unwrap()
-        ])
+        .run(&["routine", "set", &id, "--file", file.to_str().unwrap()])
         .status
         .success());
     assert_eq!(s.get(&format!("/api/routines/{id}"))["agent"], "pinned");
@@ -193,6 +188,7 @@ fn agent_added_to_the_config_after_server_start_is_accepted_without_restart() {
     let s = Server::start_with(d.path(), &cfg, Some(TOKEN), &[], &[]);
     let add = |agent: &str| {
         s.run(&[
+            "task",
             "add",
             "--project",
             "project",
@@ -217,7 +213,7 @@ fn agent_added_to_the_config_after_server_start_is_accepted_without_restart() {
     );
     std::fs::write(
         &cfg,
-        format!("{text}\n[agents.late]\ncmd = [\"sh\", \"-c\", \"\\\"$AXE_BIN\\\" set \\\"$AXE_TASK\\\" --state done\"]\n"),
+        format!("{text}\n[agents.late]\ncmd = [\"sh\", \"-c\", \"\\\"$AXE_BIN\\\" task set \\\"$AXE_TASK\\\" --state done\"]\n"),
     )
     .unwrap();
     let out = add("late");

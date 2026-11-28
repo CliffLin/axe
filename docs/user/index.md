@@ -14,8 +14,9 @@ These pages explain the concepts and where each lives in the code. The code
 is the source of truth: `axe --help` lists the commands by primitive (task,
 bot, goal, ...), store and ops, `axe <command> --help` lists every flag, `axe
 config` prints the resolved configuration, and the modules they name hold
-the exact rules. Task commands live under `axe task`; their older top-level
-forms (`axe add`, `axe show`, ...) still work and are hidden from the help.
+the exact rules. Every noun takes the same verbs where they apply (`add`,
+`list`, `show`, `set`, `rm`, `log`) plus its own actions (`axe task done`,
+`axe goal activate`).
 
 ## How these docs are organised
 

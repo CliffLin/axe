@@ -75,6 +75,7 @@ fn cli_commands_match_pre_server_behavior() {
 
     assert_eq!(
         srv.ok(&[
+            "task",
             "add",
             "--project",
             "orchid",
@@ -99,6 +100,7 @@ fn cli_commands_match_pre_server_behavior() {
     .unwrap();
     assert_eq!(
         srv.ok(&[
+            "task",
             "add",
             "--project",
             "fern",
@@ -122,7 +124,9 @@ fn cli_commands_match_pre_server_behavior() {
     )
     .unwrap();
     let out = srv
-        .cli(&["set", "1", "--state", "blocked", "--note", "waiting"])
+        .cli(&[
+            "task", "set", "1", "--state", "blocked", "--note", "waiting",
+        ])
         .env("AXE_ACTOR", "agent")
         .env("AXE_SESSION", "s1")
         .output()
@@ -139,7 +143,7 @@ fn cli_commands_match_pre_server_behavior() {
         },
     )
     .unwrap();
-    srv.ok(&["set", "1", "--state", "pending"]);
+    srv.ok(&["task", "set", "1", "--state", "pending"]);
     db::set_task(
         &mut reference,
         &human,
@@ -154,6 +158,7 @@ fn cli_commands_match_pre_server_behavior() {
     srv.ok(&[
         "--actor",
         "ops",
+        "task",
         "set",
         "1",
         "--title",
@@ -173,11 +178,11 @@ fn cli_commands_match_pre_server_behavior() {
     )
     .unwrap();
 
-    srv.ok(&["note", "1", "a note"]);
+    srv.ok(&["task", "note", "1", "a note"]);
     db::append(&mut reference, &human, 1, "note", "a note").unwrap();
-    srv.ok(&["note", "1", "--file", note_file.to_str().unwrap()]);
+    srv.ok(&["task", "note", "1", "--file", note_file.to_str().unwrap()]);
     db::append(&mut reference, &human, 1, "note", "multi\nline note\n").unwrap();
-    srv.ok(&["artifact", "1", "https://github.com/o/r/pull/1"]);
+    srv.ok(&["task", "artifact", "1", "https://github.com/o/r/pull/1"]);
     db::append(
         &mut reference,
         &human,
@@ -188,21 +193,21 @@ fn cli_commands_match_pre_server_behavior() {
     .unwrap();
 
     assert_eq!(
-        srv.ok(&["claim", "--project", "orchid", "--by", "me"]),
+        srv.ok(&["task", "claim", "--project", "orchid", "--by", "me"]),
         "1\n"
     );
     assert!(matches!(
         db::claim(&mut reference, &human, Some("orchid"), "me", None).unwrap(),
         Claim::Claimed(_)
     ));
-    let none = srv.run(&["claim", "--project", "orchid", "--by", "me2"]);
+    let none = srv.run(&["task", "claim", "--project", "orchid", "--by", "me2"]);
     assert_eq!(none.status.code(), Some(1), "{none:?}");
     assert!(none.stdout.is_empty());
     assert!(matches!(
         db::claim(&mut reference, &human, Some("orchid"), "me2", None).unwrap(),
         Claim::None
     ));
-    srv.ok(&["set", "2", "--state", "done"]);
+    srv.ok(&["task", "set", "2", "--state", "done"]);
     db::set_task(
         &mut reference,
         &human,
@@ -215,7 +220,7 @@ fn cli_commands_match_pre_server_behavior() {
     .unwrap();
 
     // Tasks and events match the reference, field for field (timestamps aside).
-    let all: Vec<db::Task> = json_of(&srv.ok(&["list", "--all", "--json"]));
+    let all: Vec<db::Task> = json_of(&srv.ok(&["task", "list", "--all", "--json"]));
     let ref_all = db::list_tasks(
         &reference,
         &db::Filter {
@@ -229,7 +234,7 @@ fn cli_commands_match_pre_server_behavior() {
         ref_all.iter().map(task_key).collect::<Vec<_>>()
     );
     for id in [1, 2] {
-        let events: Vec<db::Event> = json_of(&srv.ok(&["log", &id.to_string(), "--json"]));
+        let events: Vec<db::Event> = json_of(&srv.ok(&["task", "log", &id.to_string(), "--json"]));
         assert_eq!(
             event_keys(&events),
             event_keys(&db::events(&reference, id).unwrap())
@@ -238,7 +243,7 @@ fn cli_commands_match_pre_server_behavior() {
 
     // List filters.
     let ids = |args: &[&str]| -> Vec<i64> {
-        let mut a = vec!["list", "--json"];
+        let mut a = vec!["task", "list", "--json"];
         a.extend_from_slice(args);
         json_of::<Vec<db::Task>>(&srv.ok(&a))
             .iter()
@@ -250,24 +255,27 @@ fn cli_commands_match_pre_server_behavior() {
     assert_eq!(ids(&["--state", "done"]), [2]);
     assert_eq!(ids(&["--project", "fern", "--all"]), [2]);
     assert!(ids(&["--project", "fern"]).is_empty());
-    let table = srv.ok(&["list", "--all"]);
+    let table = srv.ok(&["task", "list", "--all"]);
     let lines: Vec<&str> = table.lines().collect();
     assert_eq!(lines[0], "ID  PROJECT  STATE        RUNS  TITLE");
     assert_eq!(lines[1], "1   orchid   in_progress  1     Fix Y");
     assert_eq!(lines[2], "2   fern     done         0     Other");
 
     // show / log text output uses the same formatting as before.
-    let t: db::Task = json_of(&srv.ok(&["show", "1", "--json"]));
-    assert_eq!(srv.ok(&["show", "1"]), format!("{}\n", format_show(&t)));
+    let t: db::Task = json_of(&srv.ok(&["task", "show", "1", "--json"]));
+    assert_eq!(
+        srv.ok(&["task", "show", "1"]),
+        format!("{}\n", format_show(&t))
+    );
     assert!(srv
-        .ok(&["show", "1"])
+        .ok(&["task", "show", "1"])
         .ends_with("\n\n## Outcome\nnew line\n## Verify\nrun tests\n\n"));
-    let events: Vec<db::Event> = json_of(&srv.ok(&["log", "1", "--json"]));
+    let events: Vec<db::Event> = json_of(&srv.ok(&["task", "log", "1", "--json"]));
     let text: String = events
         .iter()
         .map(|e| format_event(e, Some(300)) + "\n")
         .collect();
-    assert_eq!(srv.ok(&["log", "1"]), text);
+    assert_eq!(srv.ok(&["task", "log", "1"]), text);
     let held = &events[1];
     assert_eq!(
         (held.actor.as_str(), held.session.as_deref()),
@@ -275,12 +283,15 @@ fn cli_commands_match_pre_server_behavior() {
     );
 
     // Errors surface like before: non-zero exit and the server's message.
-    let missing = srv.run(&["show", "99"]);
+    let missing = srv.run(&["task", "show", "99"]);
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("task 99 not found"));
-    assert!(!srv.run(&["log", "99"]).status.success());
-    assert!(!srv.run(&["note", "99", "x"]).status.success());
-    assert!(!srv.run(&["set", "1", "--state", "weird"]).status.success());
+    assert!(!srv.run(&["task", "log", "99"]).status.success());
+    assert!(!srv.run(&["task", "note", "99", "x"]).status.success());
+    assert!(!srv
+        .run(&["task", "set", "1", "--state", "weird"])
+        .status
+        .success());
 }
 
 fn post(url: &str, auth: Option<&str>, body: &str) -> u16 {
@@ -299,7 +310,7 @@ fn post(url: &str, auth: Option<&str>, body: &str) -> u16 {
 fn writes_and_reads_require_the_token() {
     let dir = tempfile::tempdir().unwrap();
     let srv = Server::start(dir.path());
-    srv.ok(&["add", "--project", "p", "--title", "t"]);
+    srv.ok(&["task", "add", "--project", "p", "--title", "t"]);
     let before_tasks = srv.get("/api/tasks?all=1");
     let before_events = srv.get("/api/tasks/1/events");
 
@@ -329,14 +340,14 @@ fn writes_and_reads_require_the_token() {
     }
     let bearer = format!("Bearer {TOKEN}");
     let wrong_cli = srv
-        .cli(&["note", "1", "x"])
+        .cli(&["task", "note", "1", "x"])
         .env("AXE_TOKEN", "wrong")
         .output()
         .unwrap();
     assert!(!wrong_cli.status.success());
     assert!(String::from_utf8_lossy(&wrong_cli.stderr).contains("unauthorized"));
     let no_token = srv
-        .cli(&["note", "1", "x"])
+        .cli(&["task", "note", "1", "x"])
         .env("AXE_TOKEN_FILE", dir.path().join("absent"))
         .output()
         .unwrap();
@@ -395,7 +406,7 @@ fn writes_and_reads_require_the_token() {
     }
     assert_eq!(post(&url("/api/tasks"), Some(&bearer), add), 201);
     let env_token = srv
-        .cli(&["note", "1", "via env"])
+        .cli(&["task", "note", "1", "via env"])
         .env("AXE_TOKEN", TOKEN)
         .env("AXE_TOKEN_FILE", dir.path().join("absent"))
         .output()
@@ -490,10 +501,10 @@ fn refuses_non_loopback_listen_without_token() {
 fn concurrent_cli_claims_have_one_winner() {
     let dir = tempfile::tempdir().unwrap();
     let srv = Server::start(dir.path());
-    srv.ok(&["add", "--project", "p", "--title", "t"]);
+    srv.ok(&["task", "add", "--project", "p", "--title", "t"]);
     let children: Vec<_> = (0..12)
         .map(|i| {
-            srv.cli(&["claim", "--by", &format!("c{i}")])
+            srv.cli(&["task", "claim", "--by", &format!("c{i}")])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .spawn()
@@ -533,9 +544,10 @@ fn read_api_overview_sessions_cors_and_stream() {
     )
     .unwrap();
     let srv = Server::start_with(dir.path(), &config, Some(TOKEN), &[], &[]);
-    srv.ok(&["add", "--project", "p", "--title", "a"]);
-    srv.ok(&["add", "--project", "p", "--title", "b"]);
+    srv.ok(&["task", "add", "--project", "p", "--title", "a"]);
+    srv.ok(&["task", "add", "--project", "p", "--title", "b"]);
     srv.ok(&[
+        "task",
         "add",
         "--project",
         "q",
@@ -544,10 +556,11 @@ fn read_api_overview_sessions_cors_and_stream() {
         "--state",
         "blocked",
     ]);
-    srv.ok(&["add", "--project", "q", "--title", "d"]);
+    srv.ok(&["task", "add", "--project", "q", "--title", "d"]);
     srv.ok(&[
         "--actor",
         "agent",
+        "task",
         "set",
         "4",
         "--state",
@@ -555,7 +568,16 @@ fn read_api_overview_sessions_cors_and_stream() {
         "--note",
         "blocked: PR head moved\nresolver: ops\nresume: re-verify",
     ]);
-    srv.ok(&["add", "--project", "q", "--title", "e", "--state", "done"]);
+    srv.ok(&[
+        "task",
+        "add",
+        "--project",
+        "q",
+        "--title",
+        "e",
+        "--state",
+        "done",
+    ]);
 
     // The ops queue is every blocked task.
     let ov = srv.get("/api/overview");
@@ -583,7 +605,8 @@ fn read_api_overview_sessions_cors_and_stream() {
         ])
     );
     // Task filters select by state and project.
-    let blocked: Vec<db::Task> = json_of(&srv.ok(&["list", "--state", "blocked", "--json"]));
+    let blocked: Vec<db::Task> =
+        json_of(&srv.ok(&["task", "list", "--state", "blocked", "--json"]));
     assert_eq!(blocked.iter().map(|t| t.id).collect::<Vec<_>>(), [3, 4]);
     assert_eq!(srv.get("/api/runs?live=1"), serde_json::json!([]));
     assert!(matches!(
@@ -645,7 +668,7 @@ fn read_api_overview_sessions_cors_and_stream() {
         }
     };
     let first = next_seq();
-    srv.ok(&["note", "1", "ping"]);
+    srv.ok(&["task", "note", "1", "ping"]);
     assert!(next_seq() > first);
 }
 
@@ -676,7 +699,16 @@ fn approve_endpoint_resumes_held_tasks_and_refuses_dispatched_sessions() {
         ("guarded", "blocked"),
         ("queued", "pending"),
     ] {
-        srv.ok(&["add", "--project", "p", "--title", title, "--state", state]);
+        srv.ok(&[
+            "task",
+            "add",
+            "--project",
+            "p",
+            "--title",
+            title,
+            "--state",
+            state,
+        ]);
     }
 
     let url = |id: i64| format!("{}/api/tasks/{id}/approve", srv.url);
@@ -698,13 +730,13 @@ fn approve_endpoint_resumes_held_tasks_and_refuses_dispatched_sessions() {
     );
     assert_eq!(code, 200, "{v}");
     assert_eq!(v["task"]["state"], "pending");
-    let ev: Vec<db::Event> = json_of(&srv.ok(&["log", "1", "--json"]));
+    let ev: Vec<db::Event> = json_of(&srv.ok(&["task", "log", "1", "--json"]));
     let kinds: Vec<&str> = ev.iter().map(|e| e.kind.as_str()).collect();
     assert_eq!(kinds, ["created", "approval", "state"]);
     assert_eq!(ev[1].body.as_deref(), Some("sha=abc scope=prod by=ops\ngo"));
 
     // An escalated task is approved through the CLI.
-    srv.ok(&["approve", "2", "--sha", "abc", "--scope", "prod"]);
+    srv.ok(&["task", "approve", "2", "--sha", "abc", "--scope", "prod"]);
     assert_eq!(srv.get("/api/tasks/2")["state"], "pending");
 
     // Pending work, blank fields, unknown task.
@@ -736,7 +768,7 @@ fn approve_endpoint_resumes_held_tasks_and_refuses_dispatched_sessions() {
         assert_eq!(code, 403, "{v}");
     }
     let cli = srv
-        .cli(&["approve", "3", "--sha", "abc", "--scope", "prod"])
+        .cli(&["task", "approve", "3", "--sha", "abc", "--scope", "prod"])
         .env("AXE_ACTOR", "agent")
         .output()
         .unwrap();
@@ -771,7 +803,7 @@ fn approve_endpoint_resumes_held_tasks_and_refuses_dispatched_sessions() {
 
     db::end_run(&conn, run, Some(0), None).unwrap();
     let ok = srv
-        .cli(&["approve", "3", "--sha", "abc", "--scope", "prod"])
+        .cli(&["task", "approve", "3", "--sha", "abc", "--scope", "prod"])
         .env("AXE_SESSION", "sess-live")
         .output()
         .unwrap();
@@ -783,7 +815,7 @@ fn approve_endpoint_resumes_held_tasks_and_refuses_dispatched_sessions() {
 fn session_lookup_returns_task_agent_and_latest_run() {
     let dir = tempfile::tempdir().unwrap();
     let srv = Server::start(dir.path());
-    srv.ok(&["add", "--project", "p", "--title", "t"]);
+    srv.ok(&["task", "add", "--project", "p", "--title", "t"]);
     let conn = db::open(&srv.db).unwrap();
     // A stored session with no run yet.
     db::save_session(
@@ -857,7 +889,7 @@ fn reset_runs_api_and_cli_preserve_continuity_and_reopen_budget() {
     let dir = tempfile::tempdir().unwrap();
     let srv = Server::start(dir.path());
     let id: i64 = srv
-        .ok(&["add", "--project", "orchid", "--title", "reset"])
+        .ok(&["task", "add", "--project", "orchid", "--title", "reset"])
         .trim()
         .parse()
         .unwrap();
@@ -936,6 +968,7 @@ fn reset_runs_api_and_cli_preserve_continuity_and_reopen_budget() {
     let first = next_seq();
     let output = srv
         .cli(&[
+            "task",
             "set",
             &id.to_string(),
             "--reset-runs",
@@ -950,8 +983,12 @@ fn reset_runs_api_and_cli_preserve_continuity_and_reopen_budget() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     assert!(next_seq() > first);
-    assert!(srv.ok(&["show", &id.to_string()]).contains("runs: 0"));
-    assert!(srv.ok(&["log", &id.to_string()]).contains("runs 1 -> 0"));
+    assert!(srv
+        .ok(&["task", "show", &id.to_string()])
+        .contains("runs: 0"));
+    assert!(srv
+        .ok(&["task", "log", &id.to_string()])
+        .contains("runs 1 -> 0"));
     let events = db::events(&conn, id).unwrap();
     let reset = events.iter().find(|e| e.kind == "runs").unwrap();
     assert_eq!(reset.from_value.as_deref(), Some("1"));
@@ -976,14 +1013,14 @@ fn reset_runs_api_and_cli_preserve_continuity_and_reopen_budget() {
         .unwrap();
     assert_eq!(reset.actor, "api-ops");
     assert_eq!(reset.session.as_deref(), Some("api-session"));
-    assert!(srv.ok(&["set", "--help"]).contains("--reset-runs"));
+    assert!(srv.ok(&["task", "set", "--help"]).contains("--reset-runs"));
 }
 
 #[test]
 fn run_log_api_is_record_bound_and_preserves_attempts() {
     let dir = tempfile::tempdir().unwrap();
     let srv = Server::start(dir.path());
-    srv.ok(&["add", "--project", "orchid", "--title", "logs"]);
+    srv.ok(&["task", "add", "--project", "orchid", "--title", "logs"]);
     let relay = common::LogRelay::start(&srv);
     let conn = db::open(&srv.db).unwrap();
     let path = dir.path().join("first.log");
@@ -1064,6 +1101,7 @@ fn run_meta_api_reports_events_usage_and_prompts() {
     let dir = tempfile::tempdir().unwrap();
     let srv = Server::start(dir.path());
     srv.ok(&[
+        "task",
         "add",
         "--project",
         "orchid",
@@ -1240,7 +1278,7 @@ fn wal_safe_backup_supports_rollback() {
     assert_eq!(before.1, ["state", "note"]);
 
     // A change after the snapshot.
-    axe(&["approve", "38", "--sha", "abc", "--scope", "prod"]);
+    axe(&["task", "approve", "38", "--sha", "abc", "--scope", "prod"]);
     let changed = summary(&live);
     assert_eq!(changed.0[0], (38, "pending".to_string()));
     assert!(changed.1.contains(&"approval".to_string()));
@@ -1268,13 +1306,22 @@ fn wal_safe_backup_supports_rollback() {
 fn stats_history_matches_per_task_reads_in_one_request() {
     let dir = tempfile::tempdir().unwrap();
     let srv = Server::start(dir.path());
-    srv.ok(&["add", "--project", "p", "--title", "a"]);
-    srv.ok(&["add", "--project", "p", "--title", "b", "--state", "done"]);
-    srv.ok(&["set", "1", "--state", "escalated"]);
-    srv.ok(&["set", "1", "--state", "done"]);
+    srv.ok(&["task", "add", "--project", "p", "--title", "a"]);
+    srv.ok(&[
+        "task",
+        "add",
+        "--project",
+        "p",
+        "--title",
+        "b",
+        "--state",
+        "done",
+    ]);
+    srv.ok(&["task", "set", "1", "--state", "escalated"]);
+    srv.ok(&["task", "set", "1", "--state", "done"]);
     // A repeated done snapshot is not a transition, so stats never read it.
-    srv.ok(&["set", "1", "--state", "done"]);
-    srv.ok(&["note", "1", "a note body"]);
+    srv.ok(&["task", "set", "1", "--state", "done"]);
+    srv.ok(&["task", "note", "1", "a note body"]);
     {
         let c = rusqlite::Connection::open(&srv.db).unwrap();
         c.execute(
@@ -1291,7 +1338,7 @@ fn stats_history_matches_per_task_reads_in_one_request() {
     )
     .unwrap();
     let r: Value =
-        serde_json::from_str(&srv.ok(&["routine", "save", "--file", file.to_str().unwrap()]))
+        serde_json::from_str(&srv.ok(&["routine", "add", "--file", file.to_str().unwrap()]))
             .unwrap();
     let r: Value =
         serde_json::from_str(&srv.ok(&["routine", "trigger", &r["id"].to_string(), "--key", "k"]))
@@ -1583,7 +1630,7 @@ fn owner_views_are_served_by_the_api() {
     std::fs::create_dir_all(d.path().join("ws/p")).ok();
     let f = d.path().join("bot.json");
     std::fs::write(&f, r#"{"name":"cos","project":"p"}"#).unwrap();
-    s.ok(&["bot", "create", "--file", f.to_str().unwrap()]);
+    s.ok(&["bot", "add", "--file", f.to_str().unwrap()]);
     let v = s.get("/api/views/status?bot=cos");
     assert_eq!(v["view"], "status");
     assert!(v["text"].as_str().unwrap().contains("cos"), "{v}");

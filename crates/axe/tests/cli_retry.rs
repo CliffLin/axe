@@ -38,7 +38,8 @@ fn free_addr() -> String {
 }
 
 fn notes(srv: &Server, task: &str, body: &str) -> usize {
-    let events: Vec<Value> = serde_json::from_str(&srv.ok(&["log", task, "--json"])).unwrap();
+    let events: Vec<Value> =
+        serde_json::from_str(&srv.ok(&["task", "log", task, "--json"])).unwrap();
     events
         .iter()
         .filter(|e| e["body"].as_str().is_some_and(|n| n.contains(body)))
@@ -62,9 +63,14 @@ fn cli_retries_through_a_server_restart() {
     // `srv` supplies the CLI environment; the fixed-address server holds the db.
     let srv = Server::start(dir.path());
     let mut first = start_at(dir.path(), &addr);
-    let out = cli(&srv, &url, "0", &["add", "--project", "p", "--title", "t"])
-        .output()
-        .unwrap();
+    let out = cli(
+        &srv,
+        &url,
+        "0",
+        &["task", "add", "--project", "p", "--title", "t"],
+    )
+    .output()
+    .unwrap();
     assert!(out.status.success(), "{out:?}");
     let id = String::from_utf8(out.stdout)
         .unwrap()
@@ -76,7 +82,7 @@ fn cli_retries_through_a_server_restart() {
     first.wait().unwrap();
 
     // The server is down when the note is issued and returns two seconds later.
-    let note = cli(&srv, &url, "30", &["note", &id, "during-outage"])
+    let note = cli(&srv, &url, "30", &["task", "note", &id, "during-outage"])
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -86,7 +92,7 @@ fn cli_retries_through_a_server_restart() {
     let out = note.wait_with_output().unwrap();
     assert!(out.status.success(), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("retrying"));
-    let read = cli(&srv, &url, "0", &["log", &id, "--json"])
+    let read = cli(&srv, &url, "0", &["task", "log", &id, "--json"])
         .output()
         .unwrap();
     let events: Vec<Value> = serde_json::from_slice(&read.stdout).unwrap();
@@ -104,7 +110,7 @@ fn cli_does_not_retry_semantic_errors() {
     let dir = tempfile::tempdir().unwrap();
     let srv = Server::start(dir.path());
     let start = Instant::now();
-    let out = cli(&srv, &srv.url, "30", &["note", "9999", "x"])
+    let out = cli(&srv, &srv.url, "30", &["task", "note", "9999", "x"])
         .output()
         .unwrap();
     assert!(!out.status.success());
@@ -120,7 +126,9 @@ fn cli_gives_up_after_the_retry_bound() {
     let srv = Server::start(dir.path());
     let url = format!("http://{}", free_addr());
     let start = Instant::now();
-    let out = cli(&srv, &url, "3", &["note", "1", "x"]).output().unwrap();
+    let out = cli(&srv, &url, "3", &["task", "note", "1", "x"])
+        .output()
+        .unwrap();
     let elapsed = start.elapsed();
     assert!(!out.status.success());
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -166,7 +174,7 @@ fn request_id(raw: &[u8]) -> Option<String> {
 fn write_retried_after_a_lost_reply_is_applied_once() {
     let dir = tempfile::tempdir().unwrap();
     let srv = Server::start(dir.path());
-    srv.ok(&["add", "--project", "p", "--title", "t"]);
+    srv.ok(&["task", "add", "--project", "p", "--title", "t"]);
     let upstream = srv.url.trim_start_matches("http://").to_string();
     // A proxy that forwards every request but drops the first reply, as when a
     // server applies a write and restarts before the client reads the answer.
@@ -188,7 +196,7 @@ fn write_retried_after_a_lost_reply_is_applied_once() {
             }
         }
     });
-    let out = cli(&srv, &url, "30", &["note", "1", "lost-reply"])
+    let out = cli(&srv, &url, "30", &["task", "note", "1", "lost-reply"])
         .output()
         .unwrap();
     assert!(out.status.success(), "{out:?}");
@@ -202,7 +210,7 @@ fn write_retried_after_a_lost_reply_is_applied_once() {
 fn server_replays_a_request_id_and_rejects_its_reuse() {
     let dir = tempfile::tempdir().unwrap();
     let srv = Server::start(dir.path());
-    srv.ok(&["add", "--project", "p", "--title", "t"]);
+    srv.ok(&["task", "add", "--project", "p", "--title", "t"]);
     let post = |body: &str| match ureq::post(&format!("{}/api/tasks/1/notes", srv.url))
         .set("Authorization", &format!("Bearer {TOKEN}"))
         .set("X-Axe-Request-Id", "fixed-id-1")

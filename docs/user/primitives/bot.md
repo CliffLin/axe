@@ -20,13 +20,13 @@ what needs your attention. Heavy work it hands off to [tasks](task.md).
 
 | Command | What it does |
 |---|---|
-| `axe bot create --file bot.json` | Create a bot: `name`, `project`, `agent`, `identity`, `conduct` |
+| `axe bot add --file bot.json` | Create a bot: `name`, `project`, `agent`, `identity`, `conduct` |
 | `axe bot wake NAME --now --note TEXT` | Wake it with a message (`--in`, `--at` for later) |
 | `axe bot schedule add SCHEDULE --bot NAME --cron … --objective … --why …` | A recurring wake |
 | `axe bot subscribe NAME --why …` / `axe bot watch ID --bot NAME --why …` | Wake on task, service or routine events, or on one task |
-| `axe bot show NAME` / `axe bot log NAME` / `axe bot notes NAME` | State, history, notebook |
+| `axe bot show NAME` / `axe bot log NAME` / `axe bot show NAME --notes` | State, history, notebook |
 | `axe bot board show` | What the owner should see (`--bot NAME`) |
-| `axe bot edit NAME …` | Change identity, conduct, repos or runtime (with `--why`) |
+| `axe bot set NAME …` | Change identity, conduct, repos or runtime (with `--why`) |
 | `axe bot pause` / `resume` / `stop` / `reset` | Control its runs and session |
 
 The bot protocol (runs, wakes, memory, authority, Telegram) is built in;
@@ -43,7 +43,7 @@ cat > bot.json <<'JSON'
   "conduct": "Turn requests into tasks with an Outcome and a Verify. Follow them to done. Escalate only decisions."
 }
 JSON
-axe bot create --file bot.json
+axe bot add --file bot.json
 axe bot wake ops --now --note "Queue a task to document the dev loop in web"
 axe node
 ```
