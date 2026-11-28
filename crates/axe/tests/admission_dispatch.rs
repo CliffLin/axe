@@ -170,13 +170,18 @@ fn hold_file(env: &Env) -> std::path::PathBuf {
 }
 
 fn hold_until(env: &Env, until: &str, reason: Option<&str>) {
+    hold_by(env, until, reason, "human", None);
+}
+
+fn hold_by(env: &Env, until: &str, reason: Option<&str>, by: &str, task: Option<i64>) {
     admission::write_hold(
         &hold_file(env),
         &admission::Hold {
             until: db::parse_wake(until).unwrap(),
             reason: reason.map(Into::into),
             set_at: Some(db::now()),
-            set_by: Some("human".into()),
+            set_by: Some(by.into()),
+            task,
         },
     )
     .unwrap();
@@ -792,6 +797,20 @@ fn deferred_fallback_slot_is_held_and_released_on_resolution_or_shutdown() {
     let stop = Arc::clone(&d.stop);
     d.d.run(false, stop).unwrap();
     assert_eq!((d.deferred(), d.live(), run_rows(&env.conn())), (0, 0, 1));
+    // The drain was reported as the reason nothing new starts.
+    let a = d.srv.get("/api/admission");
+    assert_eq!(
+        (&a["admitting"], &a["draining"]),
+        (&false.into(), &true.into()),
+        "{a}"
+    );
+    assert!(
+        a["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("node draining for a restart; disk "),
+        "{a}"
+    );
     let t = task(&env, id4);
     assert_eq!((t.state.as_str(), t.claimed_by), ("escalated", None));
     let _ = id;
@@ -1093,11 +1112,31 @@ fn admission_hold_and_release_cli_round_trip() {
     assert!(!past.status.success());
     assert!(String::from_utf8_lossy(&past.stderr).contains("not in the future"));
 
+    // Holds are short unless --long (with a reason) says otherwise.
+    for (args, want) in [
+        (&["--until", "+1h"][..], "at most 30 min"),
+        (
+            &["--for", "2h", "--reason", "x"][..],
+            "pass --long with a --reason",
+        ),
+        (&["--for", "2h", "--long"][..], "--long needs a --reason"),
+        (
+            &["--for", "25h", "--long", "--reason", "x"][..],
+            "at most 24 h",
+        ),
+    ] {
+        let out = s.run(&[&["admission", "hold"][..], args].concat());
+        assert!(!out.status.success(), "{args:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(want), "{args:?}: {err}");
+    }
+    assert!(!dir.path().join("admission-hold.json").exists());
+
     let out = s.ok(&[
         "admission",
         "hold",
-        "--until",
-        "+1h",
+        "--for",
+        "20m",
         "--reason",
         "quiet window",
     ]);
@@ -1120,6 +1159,29 @@ fn admission_hold_and_release_cli_round_trip() {
         (Some("pending"), Some(0)),
         "{t}"
     );
+    // Show and list say why the unclaimed task is not starting.
+    let show = s.ok(&["task", "show", &id]);
+    assert!(
+        show.contains("\nwaiting: admission hold until ") && show.contains("(quiet window)"),
+        "{show}"
+    );
+    let list = s.ok(&["task", "list"]);
+    assert!(
+        list.contains("\n1 pending not starting: admission hold until "),
+        "{list}"
+    );
+
+    // A longer hold needs --long and a reason; it replaces the short one.
+    let out = s.ok(&[
+        "admission",
+        "hold",
+        "--for",
+        "2h",
+        "--long",
+        "--reason",
+        "cutover",
+    ]);
+    assert!(out.contains(" (cutover), set by "), "{out}");
 
     let out = s.ok(&["admission", "release"]);
     assert!(out.starts_with("admission hold released"), "{out}");
@@ -1178,5 +1240,155 @@ fn node_samples_ride_on_the_admission_report() {
         d.poll().unwrap();
         std::thread::sleep(Duration::from_millis(50));
     }
+    d.shutdown().unwrap();
+}
+
+/// A hold that lapses with runs still live is reported once: the holder task
+/// gets a note (and wakes from its timed wait), the holder bot a wake, and
+/// the node removes the expired file.
+#[test]
+fn a_lapsed_hold_tells_its_holder_task_and_bot() {
+    let (env, cfg) = env(4, &format!("bots = 1\n{BOT_AGENTS}"));
+    let mut conn = env.conn();
+    let running = add(&mut conn, "pending", &[]);
+    let holder = add(&mut conn, "pending", &[]);
+    db::wait(
+        &mut conn,
+        &Actor::new("agent"),
+        holder,
+        &[],
+        Some("+1h"),
+        "drain",
+    )
+    .unwrap();
+    add_bot(&env, "b1");
+    let rig = Rig::default();
+    let mut d = live(&env, cfg, warm_gate(&rig));
+    rig.advance(10);
+    d.poll().unwrap();
+    assert_eq!(admissions(&conn), [running]);
+
+    hold_by(&env, "+2s", Some("drain"), "bot:b1", Some(holder));
+    rig.advance(10);
+    d.poll().unwrap();
+    assert!(hold_file(&env).exists());
+    std::thread::sleep(Duration::from_millis(2200));
+    rig.advance(10);
+    d.poll().unwrap();
+    assert!(
+        !hold_file(&env).exists(),
+        "the node removes a reported lapse"
+    );
+    let notes: Vec<String> = db::events(&conn, holder)
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| e.body)
+        .filter(|b| b.contains("Admission hold (drain) lapsed at "))
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("1 task run was still live"), "{notes:?}");
+    assert!(
+        !task(&env, holder).sleeping(),
+        "the holder's timed wait ends"
+    );
+    let wakes = axe::bot::wakes(&conn, "b1", false, 100).unwrap();
+    let lapsed: Vec<_> = wakes
+        .iter()
+        .filter(|w| w.body.contains("Admission hold (drain) lapsed"))
+        .collect();
+    assert_eq!(lapsed.len(), 1, "{wakes:?}");
+    // Later passes report nothing more.
+    rig.advance(10);
+    d.poll().unwrap();
+    let again = db::events(&conn, holder)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.body.as_deref().is_some_and(|b| b.contains("lapsed at")))
+        .count();
+    assert_eq!(again, 1);
+    // A holder that is gone still ends the report: the file goes.
+    hold_by(&env, "+1s", None, "bot:gone", Some(999_999));
+    std::thread::sleep(Duration::from_millis(1200));
+    rig.advance(10);
+    d.poll().unwrap();
+    assert!(!hold_file(&env).exists());
+    env.go();
+    d.shutdown().unwrap();
+}
+
+/// A pause lasting past `[server] pause_wake_seconds` wakes the owning bot
+/// of each ready pending task once for the episode, naming the cause and its
+/// tasks; a new episode wakes again.
+#[test]
+fn a_long_pause_wakes_each_owning_bot_once_per_episode() {
+    let (env, cfg) = env(
+        2,
+        &format!("bots = 1\n{BOT_AGENTS}\n[server]\npause_wake_seconds = 1"),
+    );
+    let mut conn = env.conn();
+    add_bot(&env, "b1");
+    add_bot(&env, "b2");
+    let own = |conn: &mut rusqlite::Connection, id: i64, owner: &str| {
+        let c = db::Changes {
+            owner: Some(owner.into()),
+            ..Default::default()
+        };
+        db::set_task(conn, &Actor::new("human"), id, &c).unwrap();
+    };
+    let t1 = add(&mut conn, "pending", &[]);
+    let t2 = add(&mut conn, "pending", &[]);
+    let t3 = add(&mut conn, "pending", &[]);
+    let _unowned = add(&mut conn, "pending", &[]);
+    own(&mut conn, t1, "bot:b1");
+    own(&mut conn, t2, "bot:b1");
+    own(&mut conn, t3, "bot:b2");
+    let rig = Rig::default();
+    let gate = warm_gate(&rig);
+    rig.set_disk(Ok(10 * GIB));
+    let mut d = live(&env, cfg, gate);
+    let pause_wakes = |bot: &str| -> Vec<String> {
+        axe::bot::wakes(&env.conn(), bot, false, 100)
+            .unwrap()
+            .into_iter()
+            .map(|w| w.body)
+            .filter(|b| b.starts_with("Task admission paused for "))
+            .collect()
+    };
+    let pass = |d: &mut Live, secs: u64| {
+        let end = Instant::now() + Duration::from_millis(secs);
+        while Instant::now() < end {
+            rig.advance(10);
+            d.poll().unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    pass(&mut d, 3000);
+    assert!(admissions(&conn).is_empty());
+    let w1 = pause_wakes("b1");
+    assert_eq!(w1.len(), 1, "{w1:?}");
+    assert!(w1[0].contains(&format!("#{t1}, #{t2}")), "{w1:?}");
+    assert!(
+        w1[0].contains("disk /fake/workspace 10.0 GiB free"),
+        "{w1:?}"
+    );
+    let w2 = pause_wakes("b2");
+    assert_eq!(w2.len(), 1, "{w2:?}");
+    assert!(w2[0].contains(&format!("#{t3}")), "{w2:?}");
+    // Still the same episode: no more wakes.
+    pass(&mut d, 1500);
+    assert_eq!((pause_wakes("b1").len(), pause_wakes("b2").len()), (1, 1));
+    // The pause ends: the two slots take b1's tasks. A new pause is a new
+    // episode: b2, whose task still waits, gets one more wake; b1 none.
+    rig.set_disk(Ok(100 * GIB));
+    pass(&mut d, 600);
+    assert_eq!(admissions(&conn), [t1, t2]);
+    rig.set_disk(Ok(10 * GIB));
+    pass(&mut d, 3000);
+    assert_eq!(
+        db::ready_bot_owned(&conn).unwrap(),
+        [("b2".to_string(), t3)]
+    );
+    assert_eq!((pause_wakes("b1").len(), pause_wakes("b2").len()), (1, 2));
+    env.go();
     d.shutdown().unwrap();
 }
