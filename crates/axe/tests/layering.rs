@@ -411,3 +411,49 @@ fn every_core_action_telegram_calls_has_an_api_route() {
     }
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
+
+/// Telegram HTML (the tags its parse mode accepts) and its escaper.
+const TG_HTML: &[&str] = &[
+    "<b>",
+    "</b>",
+    "<strong>",
+    "<i>",
+    "</i>",
+    "<em>",
+    "<u>",
+    "<s>",
+    "<tg-",
+    "<span",
+    "<a ",
+    "</a>",
+    "<code",
+    "</code>",
+    "<pre",
+    "</pre>",
+    "<blockquote",
+    "board::escape",
+];
+/// Owner text runtime.rs once held, now in `runtime_views.rs`.
+const OWNER_TEXT_FNS: &[&str] = &["fn render(", "fn alert_text("];
+
+/// `runtime.rs` is the registry and its JSON; the owner's words for it
+/// (`axe runtimes`, `/runtimes`, runtime cards) live in `runtime_views.rs`.
+#[test]
+fn runtime_holds_no_owner_text() {
+    let (n, hits) = count("runtime.rs", TG_HTML);
+    assert_eq!(
+        n,
+        0,
+        "runtime.rs holds Telegram HTML; render it in runtime_views.rs:\n  {}",
+        hits.join("\n  ")
+    );
+    let (n, hits) = count("runtime.rs", OWNER_TEXT_FNS);
+    assert_eq!(
+        n,
+        0,
+        "runtime.rs renders owner text; move it to runtime_views.rs:\n  {}",
+        hits.join("\n  ")
+    );
+    let (n, _) = count("runtime_views.rs", OWNER_TEXT_FNS);
+    assert_eq!(n, 2, "runtime_views.rs should hold render and alert_text");
+}
