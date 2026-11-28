@@ -29,7 +29,7 @@ deadline or budget.
 | `axe goal set NAME …` | Change intent, deadline or budget |
 | `axe goal record NAME TEXT --kind hypothesis\|test\|verdict\|observation\|note` | Append to the trajectory |
 | `axe task add … --goal NAME` | Link a task (an experiment) to the goal |
-| `axe goal pause` / `resume` / `done` / `drop` | Lifecycle |
+| `axe goal pause` / `resume` / `done` / `rm` | Lifecycle |
 
 ## Example
 

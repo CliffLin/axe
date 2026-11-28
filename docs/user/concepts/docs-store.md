@@ -16,7 +16,7 @@ commit in a bare git repository (`docs.git` next to the database, or
 what a scope has. A write may name the version it edits (`--base`, or
 `--new` for a new doc) and is refused with a conflict if the doc moved since.
 `axe doc rm <path>` removes a doc, or a folder with everything under it, as
-one more commit (a tombstone): `ls` and the dashboard Store stop showing it,
+one more commit (a tombstone): `list` and the dashboard Store stop showing it,
 while `log` and `get --version` keep its history. It refuses a path a scope
 still attaches unless `--detach`, which detaches it from every scope in the
 same commit, and always refuses a path inside an attached folder.

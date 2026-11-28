@@ -27,7 +27,7 @@ task, a scheduled [service](service.md).
 | `axe routine set ID --file r.json` | Replace its template |
 | `axe routine list` / `axe routine show ID` | See routines and their next run |
 | `axe routine trigger ID --key K` | Fire it now; the same key returns the same task |
-| `axe routine pause ID` / `resume ID` / `archive ID` | Stop or retire it |
+| `axe routine pause ID` / `resume ID` / `rm ID` | Stop or retire it |
 | `axe routine tasks ID` | The tasks it created |
 
 Template fields are in `axe routine add --help`: `name`, `project`, `cron`,

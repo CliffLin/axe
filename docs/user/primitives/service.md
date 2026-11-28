@@ -30,7 +30,7 @@ text.
 | `axe service set NAME --bot B --command CMD --cron "*/5 * * * *"` | A scheduled service (`--timezone`, `--timeout`, `--no-catch-up`) |
 | `axe service list` | Each service's state, restarts, uptime or last run |
 | `axe service log NAME` | The tail of its log, read from the node running it |
-| `axe service stop NAME` / `start NAME` / `remove NAME` | Turn it off or on, or delete it |
+| `axe service stop NAME` / `start NAME` / `rm NAME` | Turn it off or on, or delete it |
 
 `--bot` defaults to `$AXE_BOT`, so a bot declares its own services.
 

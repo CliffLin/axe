@@ -33,7 +33,7 @@ code gains no branches for them.
   long-running processes a bot declares: name, shell command, cwd (default
   the bot's run folder), env and restart policy (`always`, `on-failure`,
   `never`). `axe service set <name> --command <cmd> [--cwd D] [--env K=V]
-  [--restart P]`, `list`, `start`, `stop`, `logs [-n N]` and `remove`, with
+  [--restart P]`, `list`, `start`, `stop`, `log [-n N]` and `rm`, with
   `--bot` defaulting to `$AXE_BOT`. The server stores the declarations; a
   long-running `axe node` runs every enabled one as its own child process
   group (`sh -c`, with `AXE_BOT`, `AXE_SERVICE`, `AXE_SERVER` and the bot's

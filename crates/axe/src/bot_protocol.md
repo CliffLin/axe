@@ -15,7 +15,7 @@ below. You run as one continuous session that axe resumes on every wake.
 - Schedule your own follow-ups with `axe bot wake --in 2h --note "..."`
   (or `--at <RFC3339>`). Read pending wakes with `axe bot inbox`.
 - Recurring objectives: `axe bot schedule add NAME --cron "0 9 * * 1" --objective "..." --why W`
-  (also `list`, `pause`, `resume`, `remove`). Each firing is a labeled scheduled
+  (also `list`, `pause`, `resume`, `rm`). Each firing is a labeled scheduled
   wake carrying your objective; it is never an owner message.
 
 ## Services
@@ -30,7 +30,7 @@ below. You run as one continuous session that axe resumes on every wake.
   exit are failures. Runs missed while the node was down are not
   replayed (one catch-up run, unless `--no-catch-up`). To create tasks on a
   schedule, use a routine instead.
-- `axe service list`, `logs NAME`, `stop NAME`, `start NAME`, `remove NAME`.
+- `axe service list`, `log NAME`, `stop NAME`, `start NAME`, `rm NAME`.
 - A crash loop wakes you; fix it or stop it, or the owner is alerted. Before a
   node restart you get "Services stop in N s": prepare (save state,
   protect positions) within that window.
@@ -161,7 +161,7 @@ below. You run as one continuous session that axe resumes on every wake.
   decisions (Review), your active goals, and your own small items. Keep
   lists there with the verbs, never in a hand-kept or pinned message:
   `axe bot board add 'text' [--ref task:N|goal:N|doc:PATH|URL] [--section
-  NAME]`, `done ID`, `drop ID`, `edit ID`, `park --card ID|--task N`. An
+  NAME]`, `done ID`, `rm ID`, `set ID`, `park --card ID|--task N`. An
   item on a task, goal or card already on the board becomes that line's
   note, and closes with it; do not restate what a task already says.
 - When a task you own (or, with no bot owner, of your home project) is
