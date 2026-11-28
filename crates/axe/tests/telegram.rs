@@ -2541,9 +2541,35 @@ fn escalate(rig: &Rig, id: &str) {
     ]);
 }
 
+/// Without `[telegram] web_url` the pin has no Web board button, though
+/// `[blobs] public_url` is set (pilot installs whose owner has no web
+/// access, task 2088); with it, the button opens the bot's Board tab there.
+#[test]
+fn the_board_links_the_web_only_with_a_web_url() {
+    let keyboard = |rig: &Rig| {
+        let (_, pin_tg) = make_board(rig);
+        board_ok(rig, &["add", "Log retention cap"]);
+        wait_board(rig, "item on the pin", |t| {
+            t.contains("☐ Log retention cap")
+        });
+        last_edit(rig, pin_tg).unwrap()["reply_markup"]["inline_keyboard"].clone()
+    };
+    let tick = json!([{"text": "☑ Mark done…", "callback_data": "brd:m:tick"}]);
+    let rig = Rig::new();
+    assert_eq!(keyboard(&rig), json!([tick]));
+    let rig = Rig::with("web_url = \"http://portal.example/\"\n");
+    assert_eq!(
+        keyboard(&rig),
+        json!([
+            tick,
+            [{"text": "Web board", "url": "http://portal.example/?bot=cos&tab=board"}],
+        ])
+    );
+}
+
 #[test]
 fn the_board_is_one_silent_pin_per_chat_edited_in_place() {
-    let rig = Rig::new();
+    let rig = Rig::with(&format!("web_url = \"{WEB}/\"\n"));
     rig.srv().ok(&["bot", "subscribe", "cos", "--why", "test"]);
     let (pin, pin_tg) = make_board(&rig);
     let sent = board_sends(&rig);
