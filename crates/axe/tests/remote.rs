@@ -191,7 +191,7 @@ cmd=["sh","-c","echo first; sleep 2; echo second"]
     )
     .unwrap();
     let s = Server::start_with(dir.path(), &cfg, Some(TOKEN), &[], &[]);
-    s.ok(&["add", "--project", "p", "--title", "test"]);
+    s.ok(&["task", "add", "--project", "p", "--title", "test"]);
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(s.get("/api/tasks/1")["state"], "pending");
     let mut d = s.dispatcher(&[], &[]);
@@ -238,7 +238,7 @@ cmd=["sh","-c","sleep 3"]
     )
     .unwrap();
     let s = Server::start_with(dir.path(), &cfg, Some(TOKEN), &[], &[]);
-    s.ok(&["add", "--project", "p", "--title", "test"]);
+    s.ok(&["task", "add", "--project", "p", "--title", "test"]);
     let mut d = s.dispatcher(&[], &[]);
     wait(|| s.get("/api/runs")[0]["started_at"].is_string());
     // A crash leaves the claim and run unresolved on the server.

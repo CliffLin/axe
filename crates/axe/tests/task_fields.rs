@@ -24,11 +24,11 @@ fn git(dir: &Path, args: &[&str]) -> String {
 }
 
 fn show(srv: &Server, id: &str) -> Value {
-    serde_json::from_str(&srv.ok(&["show", id.trim(), "--json"])).unwrap()
+    serde_json::from_str(&srv.ok(&["task", "show", id.trim(), "--json"])).unwrap()
 }
 
 fn ids(srv: &Server, args: &[&str]) -> Vec<i64> {
-    let mut a = vec!["list", "--json"];
+    let mut a = vec!["task", "list", "--json"];
     a.extend_from_slice(args);
     let v: Value = serde_json::from_str(&srv.ok(&a)).unwrap();
     v.as_array()
@@ -43,6 +43,7 @@ fn owner_repos_and_labels_round_trip_through_cli_and_api() {
     let dir = tempfile::tempdir().unwrap();
     let srv = Server::start(dir.path());
     let a = srv.ok(&[
+        "task",
         "add",
         "--project",
         "p",
@@ -63,23 +64,26 @@ fn owner_repos_and_labels_round_trip_through_cli_and_api() {
     assert_eq!(t["owner"], "bot:ops");
     assert_eq!(t["repos"], json!(["one", "two"]));
     assert_eq!(t["labels"], json!(["x", "y"]));
-    let text = srv.ok(&["show", a.trim()]);
+    let text = srv.ok(&["task", "show", a.trim()]);
     assert!(
         text.contains("\nowner: bot:ops\nrepos: one, two\nlabels: x, y"),
         "{text}"
     );
 
     // A task without the fields: a run workspace with no repos.
-    let b = srv.ok(&["add", "--project", "p", "--title", "b"]);
+    let b = srv.ok(&["task", "add", "--project", "p", "--title", "b"]);
     let t = show(&srv, &b);
     assert_eq!(
         (t["owner"].clone(), t["repos"].clone()),
         (Value::Null, Value::Null)
     );
     assert_eq!(t["labels"], json!([]));
-    assert!(srv.ok(&["show", b.trim()]).contains("\nrepos: none\n"));
+    assert!(srv
+        .ok(&["task", "show", b.trim()])
+        .contains("\nrepos: none\n"));
 
     srv.ok(&[
+        "task",
         "set",
         a.trim(),
         "--owner",
@@ -94,11 +98,11 @@ fn owner_repos_and_labels_round_trip_through_cli_and_api() {
     assert_eq!(t["owner"], Value::Null);
     assert_eq!(t["repos"], json!([]));
     assert_eq!(t["labels"], json!(["y", "z"]));
-    srv.ok(&["set", b.trim(), "--owner", "alice", "--repo", "one"]);
+    srv.ok(&["task", "set", b.trim(), "--owner", "alice", "--repo", "one"]);
     assert_eq!(show(&srv, &b)["repos"], json!(["one"]));
 
     // The creator stays the first event; each change is its own event.
-    let log: Value = serde_json::from_str(&srv.ok(&["log", a.trim(), "--json"])).unwrap();
+    let log: Value = serde_json::from_str(&srv.ok(&["task", "log", a.trim(), "--json"])).unwrap();
     let kinds: Vec<&str> = log
         .as_array()
         .unwrap()
@@ -158,7 +162,7 @@ fn owner_repos_and_labels_round_trip_through_cli_and_api() {
         assert!(!srv.run(&args).status.success(), "{args:?}");
     }
     assert!(!srv
-        .run(&["set", &a.to_string(), "--repo", ".git"])
+        .run(&["task", "set", &a.to_string(), "--repo", ".git"])
         .status
         .success());
     assert_eq!(ids(&srv, &["--all"]), [a, b, c]);
@@ -226,7 +230,7 @@ impl Fixture {
             &script,
             r#"set -e
 { echo "pwd=$PWD"; echo "worktree=$AXE_WORKTREE"; } > "$RECORD/$AXE_TASK"
-"$AXE_BIN" set "$AXE_TASK" --state done
+"$AXE_BIN" task set "$AXE_TASK" --state done
 "#,
         )
         .unwrap();
@@ -274,7 +278,7 @@ path = "{two}"
         setup(&srv);
         let mut ids = Vec::new();
         for args in tasks {
-            let mut a = vec!["add", "--title", "t", "--detail", "Outcome: x"];
+            let mut a = vec!["task", "add", "--title", "t", "--detail", "Outcome: x"];
             a.extend_from_slice(args);
             ids.push(srv.ok(&a).trim().to_string());
         }
@@ -301,7 +305,12 @@ fn two_repo_task_gets_both_worktrees_on_its_branch() {
     let f = Fixture::new(&["proj", "one", "two"]);
     let (srv, ids) = f.run(&[&["--project", "proj", "--repo", "one,two", "--owner", "bot:b"]]);
     let id = &ids[0];
-    assert_eq!(show(&srv, id)["state"], "done", "{}", srv.ok(&["log", id]));
+    assert_eq!(
+        show(&srv, id)["state"],
+        "done",
+        "{}",
+        srv.ok(&["task", "log", id])
+    );
     let run = f.run_dir(id);
     let rec = f.record(id);
     assert!(rec.contains(&format!("pwd={}\n", run.display())), "{rec}");
@@ -365,7 +374,7 @@ fn attach(srv: &Server, path: &str, files: &[(&str, &str)], scopes: &[&str]) {
     use std::io::Write;
     if let [("", text)] = files {
         let mut child = srv
-            .cli(&["doc", "put", path])
+            .cli(&["doc", "set", path])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .spawn()
@@ -384,7 +393,7 @@ fn attach(srv: &Server, path: &str, files: &[(&str, &str)], scopes: &[&str]) {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, text).unwrap();
         }
-        srv.ok(&["doc", "put", path, dir.path().to_str().unwrap()]);
+        srv.ok(&["doc", "set", path, dir.path().to_str().unwrap()]);
     }
     for s in scopes {
         srv.ok(&["doc", "attach", path, s]);
@@ -444,7 +453,12 @@ fn run_workspace_indexes_attached_docs_by_precedence() {
         ]],
     );
     let id = &ids[0];
-    assert_eq!(show(&srv, id)["state"], "done", "{}", srv.ok(&["log", id]));
+    assert_eq!(
+        show(&srv, id)["state"],
+        "done",
+        "{}",
+        srv.ok(&["task", "log", id])
+    );
     let run = f.run_dir(id);
 
     // The repo's own skill is untouched; the winning attached skill is
@@ -482,7 +496,7 @@ fn run_workspace_indexes_attached_docs_by_precedence() {
     }
     // The body loads on use.
     assert!(srv
-        .ok(&["doc", "get", "r/review"])
+        .ok(&["doc", "show", "r/review"])
         .contains("SECRET body of repo review"));
 
     // explain lists every candidate with its scope and why.
@@ -528,7 +542,12 @@ fn zero_repo_task_gets_a_bare_run_dir() {
     let f = Fixture::new(&["proj"]);
     let (srv, ids) = f.run(&[&["--project", "proj", "--no-repos"]]);
     let id = &ids[0];
-    assert_eq!(show(&srv, id)["state"], "done", "{}", srv.ok(&["log", id]));
+    assert_eq!(
+        show(&srv, id)["state"],
+        "done",
+        "{}",
+        srv.ok(&["task", "log", id])
+    );
     let run = f.run_dir(id);
     assert!(f.record(id).contains(&format!("pwd={}\n", run.display())));
     assert!(!run.join("repos").exists());
@@ -550,7 +569,12 @@ fn task_without_repos_runs_in_a_run_workspace_with_or_without_a_project_clone() 
         &["--project", "bare"],
     ]);
     for id in &ids {
-        assert_eq!(show(&srv, id)["state"], "done", "{}", srv.ok(&["log", id]));
+        assert_eq!(
+            show(&srv, id)["state"],
+            "done",
+            "{}",
+            srv.ok(&["task", "log", id])
+        );
         let run = f.run_dir(id);
         let rec = f.record(id);
         assert!(rec.contains(&format!("pwd={}\n", run.display())), "{rec}");
@@ -571,10 +595,10 @@ fn missing_repo_escalates_the_claimed_task() {
     let (srv, ids) = f.run(&[&["--project", "proj", "--repo", "ghost"]]);
     let t = show(&srv, &ids[0]);
     assert_eq!(t["state"], "escalated", "{t}");
-    let log = srv.ok(&["log", &ids[0], "--full"]);
+    let log = srv.ok(&["task", "log", &ids[0], "--full"]);
     assert!(log.contains("repo ghost has no worktree base"), "{log}");
     assert!(
-        log.contains("does not exist and no clone URL is known: register one with `axe repo add ghost <url>`"),
+        log.contains("does not exist and no clone URL is known: register one with `axe repo set ghost <url>`"),
         "{log}"
     );
 }
@@ -585,7 +609,7 @@ fn missing_clone_registered_on_the_server_is_cloned_by_the_dispatcher() {
     let origin = bare_origin(&f.base(), "six");
     let (srv, ids) = f.run_with(
         |srv| {
-            srv.ok(&["repo", "add", "six", origin.to_str().unwrap()]);
+            srv.ok(&["repo", "set", "six", origin.to_str().unwrap()]);
         },
         &[&["--project", "proj", "--repo", "six"]],
     );
@@ -596,7 +620,7 @@ fn missing_clone_registered_on_the_server_is_cloned_by_the_dispatcher() {
         "refs/remotes/origin/main"
     );
     assert!(f.run_dir(&ids[0]).join("repos/six/README.md").is_file());
-    let log = srv.ok(&["log", &ids[0], "--full"]);
+    let log = srv.ok(&["task", "log", &ids[0], "--full"]);
     assert!(log.contains(r#""repos_cloned":["six"]"#), "{log}");
 }
 
@@ -609,7 +633,7 @@ fn local_url_wins_over_the_server_registry() {
     let nowhere = f.base().join("nowhere.git");
     let (srv, ids) = f.run_with(
         |srv| {
-            srv.ok(&["repo", "add", "seven", nowhere.to_str().unwrap()]);
+            srv.ok(&["repo", "set", "seven", nowhere.to_str().unwrap()]);
         },
         &[&["--project", "proj", "--repo", "seven"]],
     );
@@ -677,7 +701,7 @@ fn missing_clone_with_url_is_cloned_then_worktree_built() {
         git(&wt, &["rev-parse", "--abbrev-ref", "HEAD"]),
         format!("axe/task-{}--work", ids[0])
     );
-    let log = srv.ok(&["log", &ids[0], "--full"]);
+    let log = srv.ok(&["task", "log", &ids[0], "--full"]);
     assert!(log.contains(r#""repos_cloned":["three"]"#), "{log}");
     // No temporary clone is left beside it.
     let leftovers: Vec<_> = std::fs::read_dir(f.base().join("ws"))
@@ -704,7 +728,7 @@ fn existing_clone_with_url_is_left_untouched() {
     assert_eq!(show(&srv, &ids[0])["state"], "done");
     assert_eq!(git(&canonical, &["rev-parse", "HEAD"]), head);
     assert_eq!(std::fs::read_to_string(&marker).unwrap(), "keep\n");
-    let log = srv.ok(&["log", &ids[0], "--full"]);
+    let log = srv.ok(&["task", "log", &ids[0], "--full"]);
     assert!(log.contains(r#""repos_cloned":[]"#), "{log}");
 }
 
@@ -717,7 +741,7 @@ fn failed_clone_escalates_and_leaves_no_partial_clone() {
     ));
     let (srv, ids) = f.run(&[&["--project", "proj", "--repo", "four"]]);
     assert_eq!(show(&srv, &ids[0])["state"], "escalated");
-    let log = srv.ok(&["log", &ids[0], "--full"]);
+    let log = srv.ok(&["task", "log", &ids[0], "--full"]);
     assert!(log.contains("clone repo four from"), "{log}");
     let names: Vec<String> = std::fs::read_dir(f.base().join("ws"))
         .unwrap()
@@ -826,7 +850,12 @@ fn dispatcher_run_folder_is_pinned() {
         &[&["--project", "proj", "--repo", "one,two", "--owner", "bot:b"]],
     );
     let id = &ids[0];
-    assert_eq!(show(&srv, id)["state"], "done", "{}", srv.ok(&["log", id]));
+    assert_eq!(
+        show(&srv, id)["state"],
+        "done",
+        "{}",
+        srv.ok(&["task", "log", id])
+    );
     let got = tree(&f.run_dir(id));
     let want = PINNED_RUN_FOLDER.replace("{id}", id);
     assert_eq!(got, want, "\n--- got ---\n{got}\n--- want ---\n{want}");
@@ -863,7 +892,7 @@ Outcome: x
 
 See `docs/index.md`.
 
-Attached skills are written in full under `skills/`; attached docs are index entries: load a body with `axe doc get <path>`. `axe context explain 1` shows what was included and why.
+Attached skills are written in full under `skills/`; attached docs are index entries: load a body with `axe doc show <path>`. `axe context explain 1` shows what was included and why.
 
 docs/
 docs/index.md:
@@ -878,7 +907,7 @@ Generated by axe for this run; edits here are lost.
 
 ## Attached
 
-Docs attached to this run's scopes, kept in the axe doc store. Read one with `axe doc get <path>`.
+Docs attached to this run's scopes, kept in the axe doc store. Read one with `axe doc show <path>`.
 
 - doc `notes/plan.md` (repo:two): The plan
 

@@ -27,10 +27,10 @@ answer decisions; you stop chasing work.
 
 | Need | Primitive | Start with |
 |---|---|---|
-| A persistent assistant | [Bot](../primitives/bot.md) | `axe bot create --file bot.json` |
+| A persistent assistant | [Bot](../primitives/bot.md) | `axe bot add --file bot.json` |
 | Work the bot hands out | [Task](../primitives/task.md) | `axe task add`, `axe task list --state escalated` |
-| Recurring work | [Routine](../primitives/routine.md) | `axe routine save --file r.json` |
-| Long-running processes | [Service](../primitives/service.md) | `axe service add` |
+| Recurring work | [Routine](../primitives/routine.md) | `axe routine add --file r.json` |
+| Long-running processes | [Service](../primitives/service.md) | `axe service set` |
 | Your decisions | [Task](../primitives/task.md) | `axe task approve`, `axe ask` |
 
 ## Done when

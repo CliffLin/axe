@@ -64,7 +64,7 @@ bot_args = ["--system", "{{system_prompt_file}}", "--settings", "{{settings_file
 cmd = ["true"]
 
 [agents.good]
-cmd = ["sh", "-c", "\"$AXE_BIN\" set \"$AXE_TASK\" --state done --note \"built in $PWD\"", "{{prompt}}"]
+cmd = ["sh", "-c", "\"$AXE_BIN\" task set \"$AXE_TASK\" --state done --note \"built in $PWD\"", "{{prompt}}"]
 
 [[rule]]
 match = {{ project = "a" }}
@@ -115,8 +115,7 @@ impl Rig {
         let f = self.out.join("bot.json");
         std::fs::write(&f, b.to_string()).unwrap();
         assert_eq!(
-            self.srv
-                .ok(&["bot", "create", "--file", f.to_str().unwrap()]),
+            self.srv.ok(&["bot", "add", "--file", f.to_str().unwrap()]),
             "b\n"
         );
     }
@@ -223,8 +222,8 @@ fn create_then_first_run_gets_system_prompt_and_only_wakes() {
     assert!(lines[1].ends_with("] bot created"), "{prompt}");
     assert_eq!(
         lines[2],
-        "Fresh session: read `axe bot notes`, `axe bot log --limit 50`, \
-         `axe bot tg history --limit 20` and `axe goal list --bot $AXE_BOT` first."
+        "Fresh session: read `axe bot show --notes`, `axe bot log --limit 50`, \
+         `axe bot tg log --limit 20` and `axe goal list --bot $AXE_BOT` first."
     );
     assert_eq!(lines.len(), 3, "{prompt}");
     for text in ["IDENTITY-TEXT", "CONDUCT-TEXT", "NOTES-TEXT"] {
@@ -492,7 +491,7 @@ fn bot_system_prompt_lists_docs_attached_to_the_bot_its_project_and_global() {
     ] {
         let mut child = rig
             .srv
-            .cli(&["doc", "put", path])
+            .cli(&["doc", "set", path])
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::null())
             .spawn()
@@ -515,7 +514,7 @@ fn bot_system_prompt_lists_docs_attached_to_the_bot_its_project_and_global() {
         "- doc `notes/bot.md` (owner:bot:b): Bot notes\n",
         "- doc `notes/proj.md` (label:a): Project notes\n",
         "- doc `notes/all.md` (global): For everyone\n",
-        "`axe doc get <path>`",
+        "`axe doc show <path>`",
     ] {
         assert!(section.contains(want), "{want:?} in {section}");
     }
@@ -606,7 +605,7 @@ fn attaching_and_detaching_a_bundle_changes_the_next_runs_system_prompt() {
     let rig = Rig::new(1);
     rig.srv.ok(&[
         "doc",
-        "put",
+        "set",
         "bundles/responsive",
         shipped_bundle("responsive").to_str().unwrap(),
     ]);
@@ -952,13 +951,13 @@ fn a_heartbeat_value_is_refused_clearly_and_null_is_accepted() {
     .unwrap();
     let out = rig
         .srv
-        .run(&["bot", "create", "--file", spec.to_str().unwrap()]);
+        .run(&["bot", "add", "--file", spec.to_str().unwrap()]);
     assert!(!out.status.success(), "{out:?}");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("heartbeat was removed"), "{stderr}");
     let out = rig
         .srv
-        .run(&["bot", "edit", "b", "--heartbeat", "4h", "--why", "w"]);
+        .run(&["bot", "set", "b", "--heartbeat", "4h", "--why", "w"]);
     assert!(!out.status.success(), "the flag is gone: {out:?}");
     assert_eq!(rig.bot()["nudge_after_seconds"], 300);
 }
@@ -1007,9 +1006,7 @@ fn bot_args_validation() {
         json!({"name":"p","project":"a","agent":"plain"}).to_string(),
     )
     .unwrap();
-    let out = rig
-        .srv
-        .run(&["bot", "create", "--file", f.to_str().unwrap()]);
+    let out = rig.srv.run(&["bot", "add", "--file", f.to_str().unwrap()]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("has no bot_args"));
 }
@@ -1239,7 +1236,7 @@ fn large_sessions_are_retired_after_a_clean_run_unless_a_message_is_unanswered()
     wake(&mut conn, "w5");
     let c = claim(&mut op, &conn);
     assert_eq!((c.mode.as_str(), c.context_tokens), ("fresh", None));
-    assert!(bot::render_prompt(&c, false).contains("`axe bot tg history --limit 20`"));
+    assert!(bot::render_prompt(&c, false).contains("`axe bot tg log --limit 20`"));
 }
 
 #[test]
@@ -1314,13 +1311,13 @@ fn a_bot_rotation_threshold_and_inline_notes_apply_to_that_bot_only() {
     let prompt = bot::render_prompt(&t, false);
     assert!(
         prompt.contains("<notes>\nNOTES-OF-trial\n</notes>")
-            && !prompt.contains("read `axe bot notes`"),
+            && !prompt.contains("read `axe bot show --notes`"),
         "{prompt}"
     );
     let c = claim(&mut op, &mut conn, "control");
     let prompt = bot::render_prompt(&c, false);
     assert!(
-        !prompt.contains("NOTES-OF") && prompt.contains("read `axe bot notes`"),
+        !prompt.contains("NOTES-OF") && prompt.contains("read `axe bot show --notes`"),
         "{prompt}"
     );
     // 130k retires the trial bot's session but not the control's.
@@ -1529,7 +1526,7 @@ fn hook_context_is_capped() {
     let out: Value = serde_json::from_str(&bot::hook_output("stop", &inbox).unwrap()).unwrap();
     let reason = out["reason"].as_str().unwrap();
     assert_eq!(reason.chars().count(), bot::HOOK_CONTEXT_CAP);
-    assert!(reason.ends_with("run `axe bot tg history` for the full messages."));
+    assert!(reason.ends_with("run `axe bot tg log` for the full messages."));
 }
 
 #[test]
@@ -1537,6 +1534,7 @@ fn task_dispatch_is_unchanged_while_bots_exist() {
     let rig = Rig::new(2);
     rig.create(json!({}));
     let id = rig.srv.ok(&[
+        "task",
         "add",
         "--project",
         "a",
@@ -1592,7 +1590,7 @@ fn bot_cli_round_trip() {
     );
     rig.srv.ok(&[
         "bot",
-        "edit",
+        "set",
         "b",
         "--shrink-at",
         "120k",
@@ -1608,27 +1606,30 @@ fn bot_cli_round_trip() {
     );
     assert!(!rig
         .srv
-        .run(&["bot", "edit", "b", "--shrink-at", "2m", "--why", "x"])
+        .run(&["bot", "set", "b", "--shrink-at", "2m", "--why", "x"])
         .status
         .success());
-    assert_eq!(rig.srv.ok(&["bot", "notes", "b"]), "NOTES-TEXT\n");
+    assert_eq!(rig.srv.ok(&["bot", "show", "b", "--notes"]), "NOTES-TEXT\n");
     let notes = rig.out.join("notes.md");
     std::fs::write(&notes, "commitments: none\n").unwrap();
     rig.srv.ok(&[
         "bot",
-        "notes",
+        "set",
         "b",
-        "--edit-file",
+        "--notes-file",
         notes.to_str().unwrap(),
         "--why",
         "tidy",
     ]);
-    assert_eq!(rig.srv.ok(&["bot", "notes", "b"]), "commitments: none\n");
+    assert_eq!(
+        rig.srv.ok(&["bot", "show", "b", "--notes"]),
+        "commitments: none\n"
+    );
     let conduct = rig.out.join("conduct.md");
     std::fs::write(&conduct, "be brief\n").unwrap();
     rig.srv.ok(&[
         "bot",
-        "edit",
+        "set",
         "b",
         "--conduct-file",
         conduct.to_str().unwrap(),
@@ -1762,6 +1763,7 @@ fn follow_cli_owned_wake_watch_and_unwatch() {
         "a\twake=escalated\towned=done,escalated\tride=new,done\tbatch=300s\n"
     );
     let id = rig.srv.ok(&[
+        "task",
         "add",
         "--project",
         "z",
@@ -1939,7 +1941,7 @@ fn schedule_cli_fires_through_the_server_and_reaches_the_prompt() {
     let listed: Vec<Value> = serde_json::from_value(rig.srv.get("/api/bots/b/schedules")).unwrap();
     assert_eq!(listed[0]["name"], "digest");
     assert!(listed[0]["last_fired_at"].is_string());
-    for action in ["pause", "resume", "remove"] {
+    for action in ["pause", "resume", "rm"] {
         rig.srv.ok(&[
             "bot", "schedule", "--bot", "b", action, "digest", "--why", "w",
         ]);
@@ -2109,7 +2111,7 @@ fn bot_repo_list_is_set_shown_logged_and_cleared() {
     assert!(show.contains("\nrepos: -\n"), "{show}");
     rig.srv.ok(&[
         "bot",
-        "edit",
+        "set",
         "b",
         "--repo",
         "one",
@@ -2123,17 +2125,17 @@ fn bot_repo_list_is_set_shown_logged_and_cleared() {
     assert!(show.contains("\nrepos: one,two\n"), "{show}");
     // An unchanged list records nothing; invalid names are refused.
     rig.srv
-        .ok(&["bot", "edit", "b", "--repo", "one,two", "--why", "same"]);
+        .ok(&["bot", "set", "b", "--repo", "one,two", "--why", "same"]);
     let out = rig
         .srv
-        .cli(&["bot", "edit", "b", "--repo", "../x", "--why", "bad"])
+        .cli(&["bot", "set", "b", "--repo", "../x", "--why", "bad"])
         .output()
         .unwrap();
     assert!(!out.status.success());
     assert_eq!(rig.bot()["repos"], json!(["one", "two"]));
     rig.srv.ok(&[
         "bot",
-        "edit",
+        "set",
         "b",
         "--no-repos",
         "--why",
@@ -2192,12 +2194,12 @@ fn bot_with_repos_runs_in_a_run_folder_and_keeps_it_when_the_list_is_cleared() {
             std::fs::write(p, text).unwrap();
         }
         rig.srv
-            .ok(&["doc", "put", path, dir.path().to_str().unwrap()]);
+            .ok(&["doc", "set", path, dir.path().to_str().unwrap()]);
         rig.srv.ok(&["doc", "attach", path, scope]);
     }
     rig.create(json!({}));
     rig.srv
-        .ok(&["bot", "edit", "b", "--repo", "one,two", "--why", "repos"]);
+        .ok(&["bot", "set", "b", "--repo", "one,two", "--why", "repos"]);
     let out = rig.dispatcher(true, "exit0").wait();
     assert!(out.status.success(), "{out:?}");
     let run = base.join("ws/.runs/bot-b");
@@ -2282,7 +2284,7 @@ fn bot_with_repos_runs_in_a_run_folder_and_keeps_it_when_the_list_is_cleared() {
     // Cleared: the same run folder, its AGENTS.md now lists no repos; the
     // worktrees already there are left alone.
     rig.srv
-        .ok(&["bot", "edit", "nb", "--no-repos", "--why", "clear"]);
+        .ok(&["bot", "set", "nb", "--no-repos", "--why", "clear"]);
     rig.srv
         .ok(&["bot", "wake", "nb", "--now", "--note", "third"]);
     let out = rig.dispatcher(true, "exit0").wait();
@@ -2361,7 +2363,7 @@ fn bot_runs_fetch_nothing_and_repo_sync_fast_forwards_unless_dirty_or_ahead() {
     rig.create(json!({}));
     rig.srv.ok(&[
         "bot",
-        "edit",
+        "set",
         "b",
         "--repo",
         "one,two,three",
@@ -2498,7 +2500,7 @@ fn edit_moves_a_bot_to_another_project_and_keeps_its_subscriptions() {
     assert!(out.status.success(), "{out:?}");
     let out = rig
         .srv
-        .run(&["bot", "edit", "b", "--project", "q", "--why", "move"]);
+        .run(&["bot", "set", "b", "--project", "q", "--why", "move"]);
     assert!(out.status.success(), "{out:?}");
     assert_eq!(rig.bot()["project"], "q");
     let out = rig.srv.run(&["bot", "show", "b"]);
@@ -2514,7 +2516,7 @@ fn edit_moves_a_bot_to_another_project_and_keeps_its_subscriptions() {
     for bad in ["", "a b"] {
         let out = rig
             .srv
-            .run(&["bot", "edit", "b", "--project", bad, "--why", "w"]);
+            .run(&["bot", "set", "b", "--project", bad, "--why", "w"]);
         assert!(!out.status.success(), "{bad:?} refused: {out:?}");
     }
     assert_eq!(rig.bot()["project"], "q");
@@ -2529,7 +2531,7 @@ fn rename_keeps_the_bot_and_moves_what_names_it() {
     let srv = &rig.srv;
     let note = rig.out.join("note.md");
     std::fs::write(&note, "attached\n").unwrap();
-    srv.ok(&["doc", "put", "bots/b.md", note.to_str().unwrap()]);
+    srv.ok(&["doc", "set", "bots/b.md", note.to_str().unwrap()]);
     srv.ok(&["doc", "attach", "bots/b.md", "owner:bot:b"]);
     srv.ok(&[
         "bot",
@@ -2548,7 +2550,16 @@ fn rename_keeps_the_bot_and_moves_what_names_it() {
     srv.ok(&["bot", "wake", "b", "--in", "1h", "--note", "LATER"]);
     srv.ok(&["bot", "subscribe", "b", "--why", "w"]);
     let add = |title: &str, owner: Option<&str>| {
-        let mut args = vec!["add", "--project", "a", "--title", title, "--detail", "x"];
+        let mut args = vec![
+            "task",
+            "add",
+            "--project",
+            "a",
+            "--title",
+            title,
+            "--detail",
+            "x",
+        ];
         if let Some(o) = owner {
             args.extend(["--owner", o]);
         }
@@ -2562,6 +2573,7 @@ fn rename_keeps_the_bot_and_moves_what_names_it() {
     srv.ok(&["bot", "watch", &watched, "--bot", "b", "--why", "w"]);
     let owned = add("owned", Some("bot:b"));
     srv.ok(&[
+        "task",
         "escalate",
         &owned,
         "--blocked",
@@ -2580,7 +2592,7 @@ fn rename_keeps_the_bot_and_moves_what_names_it() {
         r#"{"name":"g","project":"a","intent":"i","bots":["b"]}"#,
     )
     .unwrap();
-    srv.ok(&["goal", "propose", "--file", goal.to_str().unwrap()]);
+    srv.ok(&["goal", "add", "--file", goal.to_str().unwrap()]);
     srv.ok(&["rule", "add", "--match", "bot=b", "--use", "claude-code"]);
     let before = rig.bot();
 
@@ -2598,7 +2610,7 @@ fn rename_keeps_the_bot_and_moves_what_names_it() {
     assert!(err.contains("--owner-ref"), "{err}");
     let other = rig.out.join("other.json");
     std::fs::write(&other, r#"{"name":"c","project":"a","agent":"fake"}"#).unwrap();
-    srv.ok(&["bot", "create", "--file", other.to_str().unwrap()]);
+    srv.ok(&["bot", "add", "--file", other.to_str().unwrap()]);
     let err = fail(&["bot", "rename", "b", "c", "--why", "w"], None);
     assert!(err.contains("bot c already exists"), "{err}");
     let err = fail(&["bot", "rename", "b", "b", "--why", "w"], None);
@@ -2625,7 +2637,7 @@ fn rename_keeps_the_bot_and_moves_what_names_it() {
         "{stdout}"
     );
     // The owned task's owner moved with an `owner` event, as any owner change.
-    let log = srv.ok(&["log", &owned]);
+    let log = srv.ok(&["task", "log", &owned]);
     assert!(log.contains("owner bot:b -> bot:b2"), "{log}");
 
     // The same bot under the new name; the old name fails clearly.
@@ -2648,7 +2660,7 @@ fn rename_keeps_the_bot_and_moves_what_names_it() {
         err.contains("bot b not found: it was renamed to b2"),
         "{err}"
     );
-    assert_eq!(srv.ok(&["bot", "notes", "b2"]), "NOTES-TEXT\n");
+    assert_eq!(srv.ok(&["bot", "show", "b2", "--notes"]), "NOTES-TEXT\n");
     assert!(srv
         .ok(&["bot", "schedule", "--bot", "b2", "list"])
         .starts_with("digest  0 9 * * *"));
@@ -2666,7 +2678,7 @@ fn rename_keeps_the_bot_and_moves_what_names_it() {
         rules.contains("bot=b2") && !rules.contains("bot=b "),
         "{rules}"
     );
-    let attached = srv.ok(&["doc", "ls", "--scope", "owner:bot:b2"]);
+    let attached = srv.ok(&["doc", "list", "--scope", "owner:bot:b2"]);
     assert!(attached.contains("bots/b.md"), "{attached}");
     let log = srv.ok(&["bot", "log", "b2", "--limit", "5"]);
     assert!(log.contains("bot:c rename"), "{log}");
@@ -2678,7 +2690,7 @@ fn rename_keeps_the_bot_and_moves_what_names_it() {
     // The old name stays reserved.
     let again = rig.out.join("again.json");
     std::fs::write(&again, r#"{"name":"b","project":"a","agent":"fake"}"#).unwrap();
-    let err = fail(&["bot", "create", "--file", again.to_str().unwrap()], None);
+    let err = fail(&["bot", "add", "--file", again.to_str().unwrap()], None);
     assert!(err.contains("was once called b"), "{err}");
     let err = fail(&["bot", "rename", "c", "b", "--why", "w"], None);
     assert!(err.contains("was once called b"), "{err}");
@@ -2777,17 +2789,17 @@ fn local_bot_workspace_matches_its_run_folder_and_writes_its_system_prompt() {
     .unwrap();
     std::fs::write(src.path().join("scripts/chase.sh"), "#!/bin/sh\n").unwrap();
     rig.srv
-        .ok(&["doc", "put", "skills/chase", src.path().to_str().unwrap()]);
+        .ok(&["doc", "set", "skills/chase", src.path().to_str().unwrap()]);
     rig.srv
         .ok(&["doc", "attach", "skills/chase", "owner:bot:b"]);
     let doc = src.path().join("plan.md");
     std::fs::write(&doc, "# Plan\nbody\n").unwrap();
     rig.srv
-        .ok(&["doc", "put", "notes/plan.md", doc.to_str().unwrap()]);
+        .ok(&["doc", "set", "notes/plan.md", doc.to_str().unwrap()]);
     rig.srv.ok(&["doc", "attach", "notes/plan.md", "label:a"]);
     rig.create(json!({}));
     rig.srv
-        .ok(&["bot", "edit", "b", "--repo", "one,two", "--why", "repos"]);
+        .ok(&["bot", "set", "b", "--repo", "one,two", "--why", "repos"]);
     let out = rig.dispatcher(true, "exit0").wait();
     assert!(out.status.success(), "{out:?}");
     let run = base.join("ws/.runs/bot-b");
@@ -2888,7 +2900,7 @@ fn bot_retro_is_set_shown_validated_and_logged_and_a_bot_needs_an_owner_ref() {
     // The owner (human) sets it without an owner reference.
     rig.srv.ok(&[
         "bot",
-        "edit",
+        "set",
         "b",
         "--retro-every",
         "2w",
@@ -2917,7 +2929,7 @@ fn bot_retro_is_set_shown_validated_and_logged_and_a_bot_needs_an_owner_ref() {
         &["--retro-size", "1001"],
         &["--retro", "maybe"],
     ] {
-        let mut args = vec!["bot", "edit", "b"];
+        let mut args = vec!["bot", "set", "b"];
         args.extend_from_slice(bad);
         args.extend_from_slice(&["--why", "bad"]);
         let out = rig.srv.run(&args);
@@ -2926,7 +2938,7 @@ fn bot_retro_is_set_shown_validated_and_logged_and_a_bot_needs_an_owner_ref() {
     assert_eq!(rig.bot()["retro"]["every"], "14d");
     // A bot changing a retro (its own included) needs the owner's message.
     let as_bot = |extra: &[&str]| {
-        let mut args = vec!["bot", "edit", "b", "--retro", "off", "--why", "owner asked"];
+        let mut args = vec!["bot", "set", "b", "--retro", "off", "--why", "owner asked"];
         args.extend_from_slice(extra);
         rig.srv
             .cli(&args)
@@ -2950,7 +2962,7 @@ fn bot_retro_is_set_shown_validated_and_logged_and_a_bot_needs_an_owner_ref() {
     // Other edits by a bot need no owner reference.
     let out = rig
         .srv
-        .cli(&["bot", "edit", "b", "--nudge-after", "20m", "--why", "slow"])
+        .cli(&["bot", "set", "b", "--nudge-after", "20m", "--why", "slow"])
         .env("AXE_ACTOR", "bot:b")
         .output()
         .unwrap();
@@ -2958,7 +2970,7 @@ fn bot_retro_is_set_shown_validated_and_logged_and_a_bot_needs_an_owner_ref() {
     // Each change is a retro diff event with the reason; a bot's names the
     // owner's message. An unchanged value records nothing.
     rig.srv
-        .ok(&["bot", "edit", "b", "--retro-size", "25", "--why", "same"]);
+        .ok(&["bot", "set", "b", "--retro-size", "25", "--why", "same"]);
     let log = rig.srv.ok(&["bot", "log", "b"]);
     let retro: Vec<&str> = log.lines().filter(|l| l.contains(" retro: ")).collect();
     assert_eq!(retro.len(), 2, "{log}");

@@ -48,6 +48,7 @@ fn init_writes_a_starter_config_whose_stub_agent_finishes_a_first_task() {
     let env = [("HOME", home), ("PATH", path.as_str())];
     let s = Server::start_with(d.path(), &cfg, Some(TOKEN), &[], &env);
     let id = s.ok(&[
+        "task",
         "add",
         "--project",
         "demo",
@@ -59,5 +60,7 @@ fn init_writes_a_starter_config_whose_stub_agent_finishes_a_first_task() {
     let id = id.trim();
     assert!(s.dispatcher(&["--once"], &env).wait().status.success());
     assert_eq!(s.get(&format!("/api/tasks/{id}"))["state"], "done");
-    assert!(s.ok(&["log", id, "--full"]).contains("stub agent ran in"));
+    assert!(s
+        .ok(&["task", "log", id, "--full"])
+        .contains("stub agent ran in"));
 }

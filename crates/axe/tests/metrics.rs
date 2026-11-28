@@ -87,6 +87,7 @@ fn real_http_metrics_auth_errors_cache_and_restart() {
         .unwrap_err();
     assert_eq!(e.into_response().unwrap().status(), 401);
     srv.ok(&[
+        "task",
         "add",
         "--project",
         "orchid",

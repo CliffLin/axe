@@ -250,7 +250,7 @@ fn gated_work_stays_pending_unclaimed_and_resumes_oldest_first() {
         .as_str()
         .unwrap()
         .starts_with("disk /fake/workspace 10.0 GiB free"));
-    // The server reports what the node decided, for `axe admission`/`show`.
+    // The server reports what the node decided, for `axe admission show`.
     let served = d.srv.get("/api/admission");
     assert_eq!(
         (served["enabled"].clone(), served["admitting"].clone()),
@@ -413,7 +413,7 @@ workspace_root = "{ws}"
 log_dir = "{logs}"
 poll_seconds = 1
 [agents.done]
-cmd = ["sh", "-c", "\"$AXE_BIN\" set \"$AXE_TASK\" --state done --note admitted"]
+cmd = ["sh", "-c", "\"$AXE_BIN\" task set \"$AXE_TASK\" --state done --note admitted"]
 [defaults]
 agents = ["done"]
 [resources]
@@ -455,7 +455,7 @@ fn server_reports_live_readings_and_show_explains_resource_wait() {
     // The node samples this guest and reports to the server.
     let _dispatcher = s.dispatcher(&[], &[]);
     let id = s
-        .ok(&["add", "--project", "a", "--title", "waits"])
+        .ok(&["task", "add", "--project", "a", "--title", "waits"])
         .trim()
         .to_string();
     let a = wait_sampled(&s);
@@ -482,19 +482,21 @@ fn server_reports_live_readings_and_show_explains_resource_wait() {
     assert_eq!(a["signals"][1]["name"], "memory");
     assert_eq!(s.get("/api/overview")["admission"]["enabled"], true);
 
-    let show = s.ok(&["show", &id]);
+    let show = s.ok(&["task", "show", &id]);
     assert!(
         show.contains("\nwaiting: resource admission paused (disk "),
         "{show}"
     );
-    let out = s.ok(&["admission"]);
+    let out = s.ok(&["admission", "show"]);
     assert!(out.starts_with("admission: paused (disk "), "{out}");
     assert!(out.contains("\nmemory "), "{out}");
-    let json: serde_json::Value = serde_json::from_str(&s.ok(&["admission", "--json"])).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&s.ok(&["admission", "show", "--json"])).unwrap();
     assert_eq!(json["enabled"], true);
     // A dependency wait is still reported as such, not as resource pressure.
     let dep = s
         .ok(&[
+            "task",
             "add",
             "--project",
             "a",
@@ -505,7 +507,7 @@ fn server_reports_live_readings_and_show_explains_resource_wait() {
         ])
         .trim()
         .to_string();
-    let show = s.ok(&["show", &dep]);
+    let show = s.ok(&["task", "show", &dep]);
     assert!(
         show.contains("waiting: waiting on prerequisites #"),
         "{show}"
@@ -522,7 +524,7 @@ fn admission_is_unknown_until_a_dispatcher_reports_and_ungated_without_resources
     std::fs::write(&cfg, &text[..text.find("[resources]").unwrap()]).unwrap();
     let s = Server::start_with(dir.path(), &cfg, Some(TOKEN), &[], &[]);
     let id = s
-        .ok(&["add", "--project", "a", "--title", "t"])
+        .ok(&["task", "add", "--project", "a", "--title", "t"])
         .trim()
         .to_string();
     // No node has reported: unknown, never claimed healthy.
@@ -532,10 +534,10 @@ fn admission_is_unknown_until_a_dispatcher_reports_and_ungated_without_resources
         (serde_json::Value::Null, serde_json::Value::Null)
     );
     assert_eq!(
-        s.ok(&["admission"]),
+        s.ok(&["admission", "show"]),
         "admission: unknown: no node has reported since the server started\n"
     );
-    assert!(!s.ok(&["show", &id]).contains("waiting:"));
+    assert!(!s.ok(&["task", "show", &id]).contains("waiting:"));
 
     let _dispatcher = s.dispatcher(&[], &[]);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -552,7 +554,7 @@ fn admission_is_unknown_until_a_dispatcher_reports_and_ungated_without_resources
         (false.into(), true.into())
     );
     assert_eq!(
-        s.ok(&["admission"]),
+        s.ok(&["admission", "show"]),
         "admission: not gated (no [resources] in the node config)\n\
          tasks:  0/1 slots\n\
          bots:   0/0 slots (one per active bot)\n"
@@ -563,7 +565,7 @@ fn admission_is_unknown_until_a_dispatcher_reports_and_ungated_without_resources
         serde_json::json!({"tasks":{"used":0,"total":1},
             "bots":{"used":0,"total":0,"configured":null}})
     );
-    assert!(!s.ok(&["show", &id]).contains("waiting:"));
+    assert!(!s.ok(&["task", "show", &id]).contains("waiting:"));
 }
 
 #[test]
@@ -891,7 +893,7 @@ fn bot_pool_is_separate_from_task_slots() {
         "{served}"
     );
     assert_eq!(served["bots_admitting"], true);
-    let out = d.srv.ok(&["admission"]);
+    let out = d.srv.ok(&["admission", "show"]);
     assert!(
         out.contains("tasks:  2/2 slots\nbots:   2/2 slots\n"),
         "{out}"
@@ -963,7 +965,7 @@ fn normal_pause_holds_tasks_not_bots_and_the_floor_holds_both() {
             .starts_with("disk 5.0 GiB free (floor < 7.5 GiB free)"),
         "{v}"
     );
-    let out = d.srv.ok(&["admission"]);
+    let out = d.srv.ok(&["admission", "show"]);
     assert!(
         out.contains("bots: held at the hard floor (disk 5.0 GiB free"),
         "{out}"
@@ -1062,14 +1064,14 @@ fn admission_hold_blocks_new_task_sessions_only_and_expires_or_releases() {
             .starts_with("admission hold until "),
         "{a}"
     );
-    let out = d.srv.ok(&["admission"]);
+    let out = d.srv.ok(&["admission", "show"]);
     assert!(
         out.starts_with("admission: paused (admission hold until "),
         "{out}"
     );
     assert!(out.contains("\nhold: no new task sessions until "), "{out}");
     assert!(out.contains(" (cutover), set by human at "), "{out}");
-    let show = d.srv.ok(&["show", &held.to_string()]);
+    let show = d.srv.ok(&["task", "show", &held.to_string()]);
     assert!(show.contains("\nwaiting: admission hold until "), "{show}");
 
     // Expiry re-admits on the next pass, without a restart.
@@ -1143,10 +1145,11 @@ fn admission_hold_and_release_cli_round_trip() {
     assert!(dir.path().join("admission-hold.json").exists());
     let a = s.get("/api/admission");
     assert_eq!(a["hold"]["reason"], "quiet window", "{a}");
-    let json: serde_json::Value = serde_json::from_str(&s.ok(&["admission", "--json"])).unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&s.ok(&["admission", "show", "--json"])).unwrap();
     assert_eq!(json["hold"]["reason"], "quiet window");
     let id = s
-        .ok(&["add", "--project", "a", "--title", "held"])
+        .ok(&["task", "add", "--project", "a", "--title", "held"])
         .trim()
         .to_string();
     std::thread::sleep(Duration::from_millis(2500));

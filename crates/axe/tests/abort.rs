@@ -70,29 +70,29 @@ fn pids(dir: &std::path::Path, task: &str) -> Vec<i32> {
 fn remote_abort_kills_only_selected_tree_and_is_retry_safe() {
     let dir = tempfile::tempdir().unwrap();
     let s = setup(dir.path());
-    s.ok(&["add", "--project", "p", "--title", "target"]);
-    s.ok(&["add", "--project", "p", "--title", "unrelated"]);
+    s.ok(&["task", "add", "--project", "p", "--title", "target"]);
+    s.ok(&["task", "add", "--project", "p", "--title", "unrelated"]);
     let _d = s.dispatcher(&[], &[("PID_DIR", dir.path().to_str().unwrap())]);
     wait(|| dir.path().join("1").exists() && dir.path().join("2").exists());
     let target = pids(dir.path(), "1");
     let other = pids(dir.path(), "2");
     let run = s.get("/api/runs?task=1")[0]["id"].as_i64().unwrap();
     let bad = s
-        .cli(&["abort", "1"])
+        .cli(&["task", "abort", "1"])
         .env("AXE_TOKEN", "wrong")
         .output()
         .unwrap();
     assert!(!bad.status.success());
     assert!(target.iter().all(|p| alive(*p)));
     assert_eq!(s.get("/api/tasks/1")["state"], "in_progress");
-    let out = s.ok(&["abort", "1"]);
+    let out = s.ok(&["task", "abort", "1"]);
     assert!(out.contains("abort confirmed"), "{out}");
     assert!(target.iter().all(|p| !alive(*p)));
     assert!(other.iter().all(|p| alive(*p)));
     assert_eq!(s.get("/api/tasks/1")["state"], "escalated");
     assert!(s.get("/api/runs?task=1")[0]["ended_at"].is_string());
     assert!(s
-        .ok(&["abort", "1", "--run", &run.to_string()])
+        .ok(&["task", "abort", "1", "--run", &run.to_string()])
         .contains("confirmed"));
     let events = s.get("/api/tasks/1/events");
     for kind in ["abort_requested", "run_aborted"] {
@@ -108,25 +108,25 @@ fn remote_abort_kills_only_selected_tree_and_is_retry_safe() {
     }
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(s.get("/api/tasks/1")["runs"], 1);
-    s.ok(&["set", "1", "--state", "pending"]);
+    s.ok(&["task", "set", "1", "--state", "pending"]);
     wait(|| s.get("/api/runs?task=1")[0]["id"] != run);
     wait(|| pids(dir.path(), "1") != target);
     let next = pids(dir.path(), "1");
-    let historical = s.ok(&["abort", "1", "--run", &run.to_string()]);
+    let historical = s.ok(&["task", "abort", "1", "--run", &run.to_string()]);
     assert!(
         historical.contains("current task state: in_progress"),
         "{historical}"
     );
     assert!(next.iter().all(|p| alive(*p)));
-    s.ok(&["abort", "1"]);
-    s.ok(&["abort", "2"]);
+    s.ok(&["task", "abort", "1"]);
+    s.ok(&["task", "abort", "2"]);
 }
 
 #[test]
 fn disconnected_request_is_durable_and_never_claims_confirmation() {
     let dir = tempfile::tempdir().unwrap();
     let s = setup(dir.path());
-    s.ok(&["add", "--project", "p", "--title", "target"]);
+    s.ok(&["task", "add", "--project", "p", "--title", "target"]);
     let mut d = s.dispatcher(&[], &[("PID_DIR", dir.path().to_str().unwrap())]);
     wait(|| dir.path().join("1").exists());
     let target = pids(dir.path(), "1");
@@ -135,16 +135,19 @@ fn disconnected_request_is_durable_and_never_claims_confirmation() {
     unsafe {
         libc::kill(d.0.id() as i32, libc::SIGSTOP);
     }
-    let out = s.run(&["abort", "1", "--timeout", "0"]);
+    let out = s.run(&["task", "abort", "1", "--timeout", "0"]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("NOT confirmed"));
     assert!(target.iter().all(|p| alive(*p)));
-    assert!(!s.run(&["set", "1", "--state", "pending"]).status.success());
+    assert!(!s
+        .run(&["task", "set", "1", "--state", "pending"])
+        .status
+        .success());
     wait(|| s.get("/api/dispatcher")["connected"] == false);
     unsafe {
         libc::kill(d.0.id() as i32, libc::SIGCONT);
     }
-    assert!(s.ok(&["abort", "1"]).contains("confirmed"));
+    assert!(s.ok(&["task", "abort", "1"]).contains("confirmed"));
     assert!(target.iter().all(|p| !alive(*p)));
     // Stop gracefully so its journal does not leave an orphaned test worker.
     unsafe {
@@ -157,10 +160,13 @@ fn disconnected_request_is_durable_and_never_claims_confirmation() {
 fn missing_nonrunning_and_stale_targets_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
     let s = Server::start(dir.path());
-    assert!(!s.run(&["abort", "999"]).status.success());
-    s.ok(&["add", "--project", "p", "--title", "not running"]);
-    assert!(!s.run(&["abort", "1"]).status.success());
-    assert!(!s.run(&["abort", "1", "--run", "999"]).status.success());
+    assert!(!s.run(&["task", "abort", "999"]).status.success());
+    s.ok(&["task", "add", "--project", "p", "--title", "not running"]);
+    assert!(!s.run(&["task", "abort", "1"]).status.success());
+    assert!(!s
+        .run(&["task", "abort", "1", "--run", "999"])
+        .status
+        .success());
     // Exercise the same authenticated API with a node whose run completes
     // immediately before the abort request, and then with a stale generation.
     let reg: Value = post(
@@ -189,7 +195,7 @@ fn missing_nonrunning_and_stale_targets_are_rejected() {
         json!({"run":run,"code":1,"resumed":true,"note":"normal exit","event":{}}),
     );
     assert_eq!(retry, false);
-    assert!(!s.run(&["abort", "1"]).status.success());
+    assert!(!s.run(&["task", "abort", "1"]).status.success());
     assert_eq!(s.get("/api/tasks/1")["state"], "escalated");
     assert!(s
         .get("/api/tasks/1/events")

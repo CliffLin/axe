@@ -1,4 +1,4 @@
-//! Owner-facing runtime text, for `axe runtimes` and the Telegram
+//! Owner-facing runtime text, for `axe runtimes list` and the Telegram
 //! `/runtimes` command and runtime cards: the list of runtimes and the card
 //! for an [`Alert`](crate::runtime::Alert). `runtime.rs` keeps the registry,
 //! health and the JSON both functions read; the words live here.
@@ -22,7 +22,7 @@ fn state_label(state: &str) -> &str {
     }
 }
 
-/// One short line per runtime of a [`view`](crate::runtime::view), for `axe runtimes` and
+/// One short line per runtime of a [`view`](crate::runtime::view), for `axe runtimes list` and
 /// `/runtimes`: name, harness, state (with its last failure when not ok),
 /// plan, live runs and quota when known.
 pub fn render(v: &Value) -> String {

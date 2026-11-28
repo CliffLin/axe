@@ -45,7 +45,7 @@ pub struct SendOpts {
     pub retro: Option<Value>,
 }
 
-/// One stored message, as `bot tg history` returns it.
+/// One stored message, as `bot tg log` returns it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredMessage {
     pub id: i64,
@@ -439,7 +439,7 @@ pub fn get_message(conn: &Connection, name: &str, id: i64) -> Result<StoredMessa
     .with_context(|| format!("message {id} of bot {name} not found"))
 }
 
-/// `bot tg history`: the latest `limit` messages (both directions), oldest first.
+/// `bot tg log`: the latest `limit` messages (both directions), oldest first.
 pub fn history(
     conn: &Connection,
     name: &str,

@@ -464,8 +464,7 @@ impl Rig {
         rig.start();
         let f = rig.dir.path().join("bot.json");
         std::fs::write(&f, json!({"name":"cos","project":"p"}).to_string()).unwrap();
-        rig.srv()
-            .ok(&["bot", "create", "--file", f.to_str().unwrap()]);
+        rig.srv().ok(&["bot", "add", "--file", f.to_str().unwrap()]);
         rig.retro_off("cos");
         rig.board_pin("cos", OWNER, "off");
         rig
@@ -492,12 +491,12 @@ impl Rig {
     /// nothing).
     fn retro_off(&self, name: &str) {
         self.srv()
-            .ok(&["bot", "edit", name, "--retro", "off", "--why", "test"]);
+            .ok(&["bot", "set", name, "--retro", "off", "--why", "test"]);
     }
 
     /// Turns bot `name`'s retro on with its slot a minute ago: due now.
     fn retro_due_now(&self, name: &str, extra: &[&str]) {
-        let mut args = vec!["bot", "edit", name, "--retro", "on", "--retro-every", "7d"];
+        let mut args = vec!["bot", "set", name, "--retro", "on", "--retro-every", "7d"];
         let at = retro_at_a_minute_ago();
         args.extend_from_slice(&["--retro-at", &at]);
         args.extend_from_slice(extra);
@@ -524,7 +523,7 @@ impl Rig {
         let f = self.dir.path().join(format!("bot-{name}.json"));
         std::fs::write(&f, json!({"name": name, "project": "p"}).to_string()).unwrap();
         self.srv()
-            .ok(&["bot", "create", "--file", f.to_str().unwrap()]);
+            .ok(&["bot", "add", "--file", f.to_str().unwrap()]);
         self.retro_off(name);
         self.board_pin(name, OWNER, "off");
         self.srv().ok(&["bot", "pause", name]);
@@ -1022,7 +1021,7 @@ fn outbound_is_limited_to_allowlisted_chats_and_hides_the_token() {
     let srv = Server::start_with(dir.path(), &cfg, Some(TOKEN), &[], &[]);
     let f = dir.path().join("bot.json");
     std::fs::write(&f, json!({"name":"cos","project":"p"}).to_string()).unwrap();
-    srv.ok(&["bot", "create", "--file", f.to_str().unwrap()]);
+    srv.ok(&["bot", "add", "--file", f.to_str().unwrap()]);
     let out = srv.run(&["bot", "tg", "--bot", "cos", "send", "hi"]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
@@ -1260,7 +1259,7 @@ fn voice_messages_reach_the_bot_as_marked_transcripts() {
     );
     let rig = Rig::with(&extra);
     rig.srv()
-        .ok(&["bot", "edit", "cos", "--agent", "fake", "--why", "test"]);
+        .ok(&["bot", "set", "cos", "--agent", "fake", "--why", "test"]);
     let out = rig.dir.path().join("out");
     let cache = rig.dir.path().join("cache");
     // The engine and model as `transcribe::install` leaves them; the engine
@@ -1433,7 +1432,7 @@ fn voice_messages_reach_the_bot_as_marked_transcripts() {
         "{t}"
     );
     assert!(flags(ids[1])["transcript"]["error"].is_string());
-    let history = rig.tg_ok(&["history", "--limit", "5"]);
+    let history = rig.tg_ok(&["log", "--limit", "5"]);
     assert!(
         history.contains("[voice message, auto-transcribed, may contain errors] ship it on friday"),
         "{history}"
@@ -1483,7 +1482,7 @@ fn voice_messages_reach_the_bot_as_marked_transcripts() {
     );
     // Stored as edited, once: later passes leave them alone.
     assert!(flags(ack_ids[0])["voice_ack_done"] == true);
-    let history = rig.tg_ok(&["history", "--limit", "10"]);
+    let history = rig.tg_ok(&["log", "--limit", "10"]);
     assert!(
         history.contains("Transcript: ship it on friday"),
         "{history}"
@@ -1509,7 +1508,7 @@ fn voice_ack_is_voice_only_and_says_when_not_transcribed() {
                  [defaults]\ntranscribe_voice = false\n";
     let rig = Rig::with(extra);
     rig.srv()
-        .ok(&["bot", "edit", "cos", "--agent", "fake", "--why", "test"]);
+        .ok(&["bot", "set", "cos", "--agent", "fake", "--why", "test"]);
     rig.stub.push(text_msg(80, 85, OWNER, OWNER, "plain text"));
     rig.stub.push(
         json!({"update_id": 81, "message": {"message_id": 86, "date": 0,
@@ -1854,7 +1853,7 @@ fn owner_commands_are_handled_without_waking_the_bot() {
     );
     assert!(
         replies[0].contains("\n\n<b>Services</b>\n• feed · pending · restart always · no exit yet")
-            && !replies[0].contains("axe service logs")
+            && !replies[0].contains("axe service log")
             && replies[0].contains("\n\n<b>Schedules</b>\n• review · Mon 09:00 · next in "),
         "{}",
         replies[0]
@@ -1925,9 +1924,9 @@ fn message_content_needs_the_token_and_metadata_stays_public() {
     rig.stub.push(fwd);
     rig.stub.wait_confirmed(90);
     rig.tg_ok(&["send", "--reply-to", "1", "reply words"]);
-    rig.tg_ok(&["edit", "2", "edited words"]);
+    rig.tg_ok(&["set", "2", "edited words"]);
     rig.tg_ok(&["react", "1", "👍"]);
-    rig.tg_ok(&["delete", "2"]);
+    rig.tg_ok(&["rm", "2"]);
     rig.tg_ok(&["typing"]);
     assert_eq!(
         rig.stub.calls("editMessageText")[0].params["text"],
@@ -1946,18 +1945,18 @@ fn message_content_needs_the_token_and_metadata_stays_public() {
             "{path}: {r:?}"
         );
     }
-    let history = rig.tg_ok(&["history"]);
+    let history = rig.tg_ok(&["log"]);
     assert!(
         history.contains("private words") && history.contains("(forwarded content"),
         "{history}"
     );
     assert!(history.contains("re #1: edited words"), "{history}");
-    let found = rig.tg_ok(&["history", "--search", "PRIVATE", "--json"]);
+    let found = rig.tg_ok(&["log", "--search", "PRIVATE", "--json"]);
     let found: Vec<Value> = serde_json::from_str(&found).unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0]["flags"]["forwarded"], true);
     let edited: Vec<Value> =
-        serde_json::from_str(&rig.tg_ok(&["history", "--before", "3", "--json"])).unwrap();
+        serde_json::from_str(&rig.tg_ok(&["log", "--before", "3", "--json"])).unwrap();
     assert_eq!(
         (
             &edited[1]["flags"]["edited"],
@@ -1979,7 +1978,7 @@ fn message_content_needs_the_token_and_metadata_stays_public() {
     let wakes = rig.srv().get("/api/bots/cos/wakes").to_string();
     assert!(!wakes.contains("private words"), "{wakes}");
     // Only the bot's own text messages can be edited.
-    assert!(!rig.tg(&["edit", "1", "nope"]).status.success());
+    assert!(!rig.tg(&["set", "1", "nope"]).status.success());
 }
 
 #[test]
@@ -1994,7 +1993,7 @@ fn server_starts_without_the_token_secret() {
     assert_eq!(srv.get("/healthz")["ok"], true);
     let f = dir.path().join("bot.json");
     std::fs::write(&f, json!({"name":"cos","project":"p"}).to_string()).unwrap();
-    srv.ok(&["bot", "create", "--file", f.to_str().unwrap()]);
+    srv.ok(&["bot", "add", "--file", f.to_str().unwrap()]);
     let out = srv.run(&["bot", "tg", "--bot", "cos", "send", "hi"]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("telegram is not configured for bot cos"));
     // No [telegram] at all: the routes say so.
@@ -2203,7 +2202,7 @@ fn pin_and_unpin_the_bots_own_messages() {
         ]
     );
     let flags = |rig: &Rig| -> Value {
-        let h: Vec<Value> = serde_json::from_str(&rig.tg_ok(&["history", "--json"])).unwrap();
+        let h: Vec<Value> = serde_json::from_str(&rig.tg_ok(&["log", "--json"])).unwrap();
         h[0]["flags"].clone()
     };
     assert_eq!(flags(&rig)["pinned"], true);
@@ -2283,7 +2282,7 @@ fn buttons_lay_out_in_rows_and_presses_on_any_row_wake() {
     );
 
     // Edit lays out rows too and counts every button.
-    let out = rig.tg_ok(&["edit", "2", "--buttons", "X=x;Y=y,Z=z"]);
+    let out = rig.tg_ok(&["set", "2", "--buttons", "X=x;Y=y,Z=z"]);
     assert_eq!(out, "edited #2 (3 buttons)\n");
     let m = rig.stub.calls("editMessageReplyMarkup").pop().unwrap();
     assert_eq!(
@@ -2304,7 +2303,7 @@ fn buttons_lay_out_in_rows_and_presses_on_any_row_wake() {
         assert!(!out.status.success(), "{spec}");
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains(err), "{spec}: {stderr}");
-        let out = rig.tg(&["edit", "2", "--buttons", spec]);
+        let out = rig.tg(&["set", "2", "--buttons", spec]);
         assert!(!out.status.success(), "edit {spec}");
     }
     assert_eq!(rig.stub.calls("sendMessage").len(), calls);
@@ -2317,7 +2316,7 @@ fn edit_replaces_or_clears_buttons() {
     let tg_id = rig.messages()[0].3;
 
     // Buttons only: the text stays, the keyboard is replaced.
-    let out = rig.tg_ok(&["edit", "1", "--buttons", "C=c,D=d,E=e"]);
+    let out = rig.tg_ok(&["set", "1", "--buttons", "C=c,D=d,E=e"]);
     assert_eq!(out, "edited #1 (3 buttons)\n");
     let markup = rig.stub.calls("editMessageReplyMarkup");
     assert_eq!(
@@ -2341,7 +2340,7 @@ fn edit_replaces_or_clears_buttons() {
 
     // Text and buttons together reopen an answered card: a new press is a
     // new wake, not "already received".
-    let out = rig.tg_ok(&["edit", "1", "--buttons", "Yes=y", "Again?"]);
+    let out = rig.tg_ok(&["set", "1", "--buttons", "Yes=y", "Again?"]);
     assert_eq!(out, "edited #1 (1 buttons)\n");
     let edit = rig.stub.calls("editMessageText").pop().unwrap();
     assert_eq!(edit.params["text"], "Again?");
@@ -2359,12 +2358,12 @@ fn edit_replaces_or_clears_buttons() {
     assert_eq!(presses, 2);
 
     // Closing a card: new text, no buttons.
-    let out = rig.tg_ok(&["edit", "1", "--clear-buttons", "Decided: Yes"]);
+    let out = rig.tg_ok(&["set", "1", "--clear-buttons", "Decided: Yes"]);
     assert_eq!(out, "edited #1 (no buttons)\n");
     let edit = rig.stub.calls("editMessageText").pop().unwrap();
     assert_eq!(edit.params["reply_markup"], json!({"inline_keyboard": []}));
     // --clear-buttons alone edits only the markup.
-    rig.tg_ok(&["edit", "1", "--clear-buttons"]);
+    rig.tg_ok(&["set", "1", "--clear-buttons"]);
     assert_eq!(
         rig.stub
             .calls("editMessageReplyMarkup")
@@ -2375,7 +2374,7 @@ fn edit_replaces_or_clears_buttons() {
     );
 
     // The default is unchanged: a text edit sends no reply_markup.
-    let out = rig.tg_ok(&["edit", "1", "Plain"]);
+    let out = rig.tg_ok(&["set", "1", "Plain"]);
     assert_eq!(out, "edited #1 (no buttons)\n");
     let edit = rig.stub.calls("editMessageText").pop().unwrap();
     assert!(edit.params.get("reply_markup").is_none(), "{edit:?}");
@@ -2390,7 +2389,7 @@ fn edit_replaces_or_clears_buttons() {
         assert!(!rig.tg(args).status.success(), "{args:?}");
     }
     let long = format!("Big={}", "x".repeat(65));
-    let out = rig.tg(&["edit", "1", "--buttons", &long]);
+    let out = rig.tg(&["set", "1", "--buttons", &long]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("1-64 bytes"));
 
     // A Telegram error is reported and leaves the stored keyboard alone.
@@ -2398,10 +2397,10 @@ fn edit_replaces_or_clears_buttons() {
         "editMessageReplyMarkup".into(),
         "Bad Request: message can't be edited".into(),
     );
-    let out = rig.tg(&["edit", "1", "--buttons", "Z=z"]);
+    let out = rig.tg(&["set", "1", "--buttons", "Z=z"]);
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("can't be edited"));
-    let h: Vec<Value> = serde_json::from_str(&rig.tg_ok(&["history", "--json"])).unwrap();
+    let h: Vec<Value> = serde_json::from_str(&rig.tg_ok(&["log", "--json"])).unwrap();
     // Still none: the last successful edit was text only, which drops them.
     assert!(h[0]["flags"]["buttons"].is_null(), "{}", h[0]["flags"]);
 }
@@ -2415,8 +2414,7 @@ fn pin_and_edit_refuse_messages_that_are_not_the_bots_own() {
     // Another bot's message: its local id is not this bot's.
     let f = rig.dir.path().join("other.json");
     std::fs::write(&f, json!({"name":"other","project":"p"}).to_string()).unwrap();
-    rig.srv()
-        .ok(&["bot", "create", "--file", f.to_str().unwrap()]);
+    rig.srv().ok(&["bot", "add", "--file", f.to_str().unwrap()]);
     let (foreign, _) = bot::record_message(
         &mut rig.db(),
         "other",
@@ -2528,6 +2526,7 @@ fn last_edit(rig: &Rig, tg: i64) -> Option<Value> {
 
 fn escalate(rig: &Rig, id: &str) {
     rig.srv().ok(&[
+        "task",
         "escalate",
         id,
         "--blocked",
@@ -2817,7 +2816,7 @@ fn a_changed_board_is_reposted_at_its_cadence() {
     // Unchanged since it was posted: no repost, however old.
     two_days_ago(&rig, pin);
     rig.srv()
-        .ok(&["add", "--project", "other", "--title", "Nudge"]);
+        .ok(&["task", "add", "--project", "other", "--title", "Nudge"]);
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(board_pin(&rig).unwrap().0, pin);
     // Changed: a new pin, and the old one unpinned and pointed at it.
@@ -2928,7 +2927,7 @@ fn active_goals_are_lines_on_the_board() {
     let f = rig.dir.path().join("grow.json");
     std::fs::write(&f, json!({"name":"grow","project":"p","bots":["cos"],"intent":"Reach ten users.","budget_cost_week":10}).to_string()).unwrap();
     rig.srv()
-        .ok(&["goal", "propose", "--file", f.to_str().unwrap()]);
+        .ok(&["goal", "add", "--file", f.to_str().unwrap()]);
     std::thread::sleep(Duration::from_secs(1));
     assert!(
         !board_pin(&rig).unwrap().2.contains("grow"),
@@ -3003,7 +3002,7 @@ fn escalated_tasks_get_a_card_from_the_bot_or_a_fallback() {
 
     // An escalation wakes the bot to post its card, once, across a restart.
     rig.srv()
-        .ok(&["add", "--project", "p", "--title", "Pick a colour"]);
+        .ok(&["task", "add", "--project", "p", "--title", "Pick a colour"]);
     escalate(&rig, "1");
     let card_wakes = |rig: &Rig| -> Vec<(String, String)> {
         rig.db()
@@ -3065,8 +3064,9 @@ fn escalated_tasks_get_a_card_from_the_bot_or_a_fallback() {
 
     // Resuming the task closes its card: keyboard removed.
     let edits = rig.stub.calls("editMessageReplyMarkup").len();
-    rig.srv()
-        .ok(&["set", "1", "--state", "pending", "--note", "resolved"]);
+    rig.srv().ok(&[
+        "task", "set", "1", "--state", "pending", "--note", "resolved",
+    ]);
     wait_for("task card closed", 20, || {
         flags_of(&rig, card)["closed"].is_string()
     });
@@ -3077,7 +3077,7 @@ fn escalated_tasks_get_a_card_from_the_bot_or_a_fallback() {
 
     // Without a card in time the server posts a minimal one, once.
     rig.srv()
-        .ok(&["add", "--project", "p", "--title", "Rotate the key"]);
+        .ok(&["task", "add", "--project", "p", "--title", "Rotate the key"]);
     escalate(&rig, "2");
     wait_for("second card wake", 20, || card_wakes(&rig).len() == 2);
     let sends = rig.stub.calls("sendMessage").len();
@@ -3095,7 +3095,7 @@ fn escalated_tasks_get_a_card_from_the_bot_or_a_fallback() {
         .unwrap();
     // A change through the API runs a pass now (else the 60 s resync does).
     rig.srv()
-        .ok(&["add", "--project", "other", "--title", "Nudge"]);
+        .ok(&["task", "add", "--project", "other", "--title", "Nudge"]);
     wait_for("fallback card", 20, || {
         !rig.events("card_fallback").is_empty()
     });
@@ -3204,6 +3204,7 @@ fn an_escalated_task_gets_its_card_only_from_its_owner_bot() {
 
     // Owned by aux: only aux is asked, and only aux posts the fallback.
     rig.srv().ok(&[
+        "task",
         "add",
         "--project",
         "p",
@@ -3222,7 +3223,7 @@ fn an_escalated_task_gets_its_card_only_from_its_owner_bot() {
         )
         .unwrap();
     rig.srv()
-        .ok(&["add", "--project", "other", "--title", "Nudge"]);
+        .ok(&["task", "add", "--project", "other", "--title", "Nudge"]);
     wait_for("owner fallback card", 20, || fallbacks(AUX_TOKEN, 1) == 1);
     std::thread::sleep(Duration::from_secs(2));
     assert_eq!(fallbacks(TG_TOKEN, 1), 0, "no card in cos's chat");
@@ -3231,7 +3232,7 @@ fn an_escalated_task_gets_its_card_only_from_its_owner_bot() {
 
     // No bot owner: the project's bot (cos, active; aux is paused) alone.
     rig.srv()
-        .ok(&["add", "--project", "p", "--title", "Nobody's"]);
+        .ok(&["task", "add", "--project", "p", "--title", "Nobody's"]);
     escalate(&rig, "3");
     wait_for("project bot card wake", 20, || card_wakes("cos").len() == 1);
     std::thread::sleep(Duration::from_secs(2));
@@ -3246,7 +3247,7 @@ fn clearing_buttons_telegram_already_dropped_closes_the_card() {
         "editMessageReplyMarkup".into(),
         "Bad Request: message is not modified: specified new message content and reply markup are exactly the same".into(),
     );
-    rig.tg_ok(&["edit", "1", "--clear-buttons"]);
+    rig.tg_ok(&["set", "1", "--clear-buttons"]);
     let v: Value = serde_json::from_str(&board_ok(&rig, &["show", "--json"])).unwrap();
     assert_eq!(v["sections"], json!([]), "{v}");
 }
@@ -3265,6 +3266,7 @@ fn the_retro_card_rates_each_ask_in_place_without_waking_the_bot() {
     // Two decisions (escalations) and two yes/no cards.
     for title in ["pick a region", "pick a name"] {
         rig.srv().ok(&[
+            "task",
             "add",
             "--project",
             "p",
@@ -3280,14 +3282,14 @@ fn the_retro_card_rates_each_ask_in_place_without_waking_the_bot() {
     let card = rig.messages().len() as i64;
     assert_eq!(flags_of(&rig, card)["ask"], true, "a card is marked an ask");
     // Closing the card by a text edit keeps it an ask.
-    rig.tg_ok(&["edit", &card.to_string(), "Rotated it: yes"]);
+    rig.tg_ok(&["set", &card.to_string(), "Rotated it: yes"]);
     assert_eq!(flags_of(&rig, card)["ask"], true);
     assert!(flags_of(&rig, card)["buttons"].is_null());
     // Unless the edit settles it ("Decided:" or "Closed:", never pressed):
     // then it is no ask at all.
     rig.tg_ok(&["send", "--buttons", "Yes=y,No=n", "Restart the worker?"]);
     let settled = rig.messages().len() as i64;
-    rig.tg_ok(&["edit", &settled.to_string(), "Decided: restarted it myself"]);
+    rig.tg_ok(&["set", &settled.to_string(), "Decided: restarted it myself"]);
     let all = rig.srv().ok(&["ask", "list", "--json"]);
     assert!(!all.contains(&format!("\"m{settled}\"")), "{all}");
     rig.tg_ok(&["send", "--buttons", "Yes=y,No=n", "Archive the logs?"]);
@@ -3427,6 +3429,7 @@ fn the_retro_card_accepts_a_pages_recs_in_one_tap() {
     let rig = Rig::new();
     for title in ["pick a region", "pick a name", "pick a host"] {
         rig.srv().ok(&[
+            "task",
             "add",
             "--project",
             "p",
@@ -3520,7 +3523,7 @@ fn the_retro_card_is_never_pinned_and_dismiss_closes_it_unrated() {
     let card = rig.tg_ok(&["send", "--buttons", "Yes=y,No=n", "Rotate the key?"]);
     let card: i64 = card.trim().trim_start_matches("sent #").parse().unwrap();
     wait_board(&rig, "card on the board", |t| t.contains("Rotate the key?"));
-    rig.tg_ok(&["edit", &card.to_string(), "Rotated it: yes"]);
+    rig.tg_ok(&["set", &card.to_string(), "Rotated it: yes"]);
     wait_board(&rig, "card off the board", |t| {
         !t.contains("Rotate the key?")
     });
@@ -3604,6 +3607,7 @@ fn each_bot_retro_holds_only_its_own_asks_paged() {
     // 12 asks of aux, one of cos, one no bot raised (no owner, no card).
     for i in 1..=12 {
         rig.srv().ok(&[
+            "task",
             "add",
             "--project",
             "p",
@@ -3614,6 +3618,7 @@ fn each_bot_retro_holds_only_its_own_asks_paged() {
         ]);
     }
     rig.srv().ok(&[
+        "task",
         "add",
         "--project",
         "p",
@@ -3623,7 +3628,7 @@ fn each_bot_retro_holds_only_its_own_asks_paged() {
         "bot:cos",
     ]);
     rig.srv()
-        .ok(&["add", "--project", "p", "--title", "nobody 14"]);
+        .ok(&["task", "add", "--project", "p", "--title", "nobody 14"]);
     for i in 1..=14 {
         escalate(&rig, &i.to_string());
     }
@@ -3664,7 +3669,7 @@ fn each_bot_retro_holds_only_its_own_asks_paged() {
     assert!(aux.contains("[next ›]") && !aux.contains("prev"), "{aux}");
     // The bot's retro size is the default limit.
     rig.srv()
-        .ok(&["bot", "edit", "aux", "--retro-size", "12", "--why", "test"]);
+        .ok(&["bot", "set", "aux", "--retro-size", "12", "--why", "test"]);
     let sized = rig.srv().ok(&["ask", "retro", "--dry", "--bot", "aux"]);
     assert_eq!(sized, aux);
     // cos is the ops bot, but its retro holds only its own ask: the ask no
@@ -3712,6 +3717,7 @@ fn each_bot_retro_holds_only_its_own_asks_paged() {
 fn a_retro_card_sent_by_kind_re_renders_one_line_per_ask() {
     let rig = Rig::new();
     rig.srv().ok(&[
+        "task",
         "add",
         "--project",
         "p",
@@ -3786,8 +3792,16 @@ fn each_bot_retro_goes_out_at_its_own_slot_once_with_its_size_and_only_when_on()
         ("ask aux again", "bot:aux"),
         ("ask grp", "bot:grp"),
     ] {
-        rig.srv()
-            .ok(&["add", "--project", "p", "--title", title, "--owner", owner]);
+        rig.srv().ok(&[
+            "task",
+            "add",
+            "--project",
+            "p",
+            "--title",
+            title,
+            "--owner",
+            owner,
+        ]);
     }
     for i in 1..=4 {
         escalate(&rig, &i.to_string());
@@ -3847,6 +3861,7 @@ fn a_closed_retro_card_wakes_its_bot_once_and_an_open_one_at_the_next_slot() {
     let mut rig = Rig::new();
     for title in ["one", "two", "three"] {
         rig.srv().ok(&[
+            "task",
             "add",
             "--project",
             "p",
@@ -4036,8 +4051,8 @@ fn runtimes_command_and_one_card_per_runtime_alert() {
         reply.contains("codex-1 (Codex): Logged in. Not used"),
         "{reply}"
     );
-    // `axe runtimes` keeps the technical line, with the uses.
-    let cli = rig.srv().ok(&["runtimes"]);
+    // `axe runtimes list` keeps the technical line, with the uses.
+    let cli = rig.srv().ok(&["runtimes", "list"]);
     assert!(
         cli.contains(
             "claude-1 (claude-code): needs login (last failure auth_invalid at \
@@ -4470,8 +4485,8 @@ fn sealed_forms_go_out_as_a_mini_app_button_and_come_back_as_ciphertext() {
 
     // /runtimes shows the node key's fingerprint.
     let fp = v["fingerprint"].as_str().unwrap().to_string();
-    wait_for("the key in axe runtimes", 20, || {
-        rig.srv().ok(&["runtimes"]).contains(&fp)
+    wait_for("the key in axe runtimes list", 20, || {
+        rig.srv().ok(&["runtimes", "list"]).contains(&fp)
     });
 }
 
@@ -4718,7 +4733,7 @@ fn runtimes_log_in_from_telegram_through_a_sealed_form() {
     let _disp = rig.srv().dispatcher(&[], &[]);
     wait_for("the runtime report", 30, || {
         rig.srv()
-            .ok(&["runtimes"])
+            .ok(&["runtimes", "list"])
             .contains("claude-1 (claude-code)")
     });
 
@@ -4875,7 +4890,7 @@ fn runtimes_log_in_from_telegram_through_a_sealed_form() {
     );
     wait_for("the runtime report", 20, || {
         rig.srv()
-            .ok(&["runtimes"])
+            .ok(&["runtimes", "list"])
             .contains("claude-1 (claude-code): ok")
     });
     assert!(rig.message_wakes().is_empty(), "no bot was woken");
@@ -4906,7 +4921,7 @@ fn runtimes_log_in_from_telegram_through_a_sealed_form() {
     let toml = std::fs::read_to_string(reg.join("claude-2/runtime.toml")).unwrap();
     assert!(toml.contains("claude-2/home"), "{toml}");
     wait_for("both runtimes reported", 20, || {
-        let out = rig.srv().ok(&["runtimes"]);
+        let out = rig.srv().ok(&["runtimes", "list"]);
         out.contains("claude-1 (claude-code): ok")
             && out.contains("claude-2 (claude-code): not logged in, 0 live")
     });
@@ -5009,7 +5024,7 @@ fn runtimes_log_in_from_telegram_through_a_sealed_form() {
         .iter()
         .any(|c| c.params["message_id"] == confirm_tg));
     wait_for("claude-2 gone from the report", 20, || {
-        !rig.srv().ok(&["runtimes"]).contains("claude-2")
+        !rig.srv().ok(&["runtimes", "list"]).contains("claude-2")
     });
     assert!(rig.message_wakes().is_empty(), "no bot was woken");
 
@@ -5232,7 +5247,7 @@ fn a_renamed_bot_keeps_its_telegram_bot_across_a_restart() {
         });
         let history = rig
             .srv()
-            .ok(&["bot", "tg", "--bot", "chief", "history", "--limit", "10"]);
+            .ok(&["bot", "tg", "--bot", "chief", "log", "--limit", "10"]);
         assert!(history.contains(&format!("in {text}")), "{history}");
         assert_eq!(
             rig.srv().get("/api/config")["config"]["telegram"],
@@ -5255,7 +5270,7 @@ fn read_only_views_reply_without_waking_the_bot() {
     let rig = Rig::new();
     let id: i64 = rig
         .srv()
-        .ok(&["add", "--project", "p", "--title", "Ship <it>"])
+        .ok(&["task", "add", "--project", "p", "--title", "Ship <it>"])
         .trim()
         .trim_start_matches('#')
         .split_whitespace()
@@ -5445,7 +5460,9 @@ fn runtimes_log_in_first_then_set_the_bots_primary_and_backup() {
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let _disp = rig.srv().dispatcher(&[], &[("PATH", &path)]);
     wait_for("the empty report", 30, || {
-        rig.srv().ok(&["runtimes"]).contains("none reported")
+        rig.srv()
+            .ok(&["runtimes", "list"])
+            .contains("none reported")
     });
     let press_on = |update: i64, tg: i64, data: &str| {
         rig.stub.push_to(AUX_TOKEN, press(update, tg, data));
@@ -5578,7 +5595,7 @@ fn runtimes_log_in_first_then_set_the_bots_primary_and_backup() {
     // Log in Codex with an API key: codex-1, logged in, is listed too.
     wait_for("claude-1 ok", 20, || {
         rig.srv()
-            .ok(&["runtimes"])
+            .ok(&["runtimes", "list"])
             .contains("claude-1 (claude-code): ok")
     });
     let n = rig.sent_to(OWNER).len();
@@ -5621,7 +5638,9 @@ fn runtimes_log_in_first_then_set_the_bots_primary_and_backup() {
     );
     rig.stub.wait_confirmed(108);
     wait_for("codex-1 ok", 30, || {
-        rig.srv().ok(&["runtimes"]).contains("codex-1 (codex): ok")
+        rig.srv()
+            .ok(&["runtimes", "list"])
+            .contains("codex-1 (codex): ok")
     });
 
     // Each runtime's use; aux's buttons on the one it does not use.
@@ -5701,7 +5720,7 @@ fn runtimes_log_in_first_then_set_the_bots_primary_and_backup() {
     );
     assert!(rig
         .srv()
-        .ok(&["runtimes"])
+        .ok(&["runtimes", "list"])
         .contains("codex-1 (codex): ok, 0 live; primary of aux"));
     assert!(rig.message_wakes().is_empty(), "no bot was woken");
 }
@@ -5837,7 +5856,7 @@ fn ok_runtimes(dir: &Path) -> String {
 }
 
 /// Contract: the /runtimes Backup, Primary and No backup buttons record the
-/// same bot edits as `axe bot edit --backup|--agent`.
+/// same bot edits as `axe bot set --backup|--agent`.
 #[test]
 fn runtime_buttons_and_bot_edit_record_the_same_actions() {
     let rts = tempfile::tempdir().unwrap();
@@ -5846,7 +5865,9 @@ fn runtime_buttons_and_bot_edit_record_the_same_actions() {
     tg.srv().ok(&["bot", "pause", "cos"]);
     let _node = tg.srv().dispatcher(&[], &[]);
     wait_for("codex-1 reported", 30, || {
-        tg.srv().ok(&["runtimes"]).contains("codex-1 (codex): ok")
+        tg.srv()
+            .ok(&["runtimes", "list"])
+            .contains("codex-1 (codex): ok")
     });
     let tg_from = last_event(&tg);
     let mut update = 300;
@@ -5874,15 +5895,17 @@ fn runtime_buttons_and_bot_edit_record_the_same_actions() {
     api.srv().ok(&["bot", "pause", "cos"]);
     let _node = api.srv().dispatcher(&[], &[]);
     wait_for("codex-1 reported", 30, || {
-        api.srv().ok(&["runtimes"]).contains("codex-1 (codex): ok")
+        api.srv()
+            .ok(&["runtimes", "list"])
+            .contains("codex-1 (codex): ok")
     });
     let api_from = last_event(&api);
     let why = "owner via /runtimes";
     for a in [
-        &["bot", "edit", "cos", "--backup", "codex-1", "--why", why][..],
-        &["bot", "edit", "cos", "--backup", "none", "--why", why],
-        &["bot", "edit", "cos", "--backup", "codex-1", "--why", why],
-        &["bot", "edit", "cos", "--agent", "codex-1", "--why", why],
+        &["bot", "set", "cos", "--backup", "codex-1", "--why", why][..],
+        &["bot", "set", "cos", "--backup", "none", "--why", why],
+        &["bot", "set", "cos", "--backup", "codex-1", "--why", why],
+        &["bot", "set", "cos", "--agent", "codex-1", "--why", why],
     ] {
         api.srv().ok(a);
     }
@@ -5926,7 +5949,9 @@ fn registry_rig(dir: &Path) -> (Rig, Worker) {
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
     let node = rig.srv().dispatcher(&[], &[("PATH", &path)]);
     wait_for("the empty report", 30, || {
-        rig.srv().ok(&["runtimes"]).contains("none reported")
+        rig.srv()
+            .ok(&["runtimes", "list"])
+            .contains("none reported")
     });
     (rig, node)
 }
@@ -6002,7 +6027,7 @@ fn runtime_login_from_the_api_sends_the_sealed_form() {
     let (rig, _node) = registry_rig(dir.path());
     rig.srv().ok(&["runtimes", "add", "codex"]);
     wait_for("codex-1 reported", 30, || {
-        rig.srv().ok(&["runtimes"]).contains("codex-1")
+        rig.srv().ok(&["runtimes", "list"]).contains("codex-1")
     });
     let n = rig.sent_to(OWNER).len();
     let out = rig.srv().ok(&[

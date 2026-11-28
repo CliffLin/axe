@@ -473,7 +473,7 @@ fn diff(field: &str, old: &str, new: &str) -> String {
         .to_string()
 }
 
-/// `axe bot create --file bot.json`.
+/// `axe bot add --file bot.json`.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewBot {
@@ -680,7 +680,7 @@ pub fn rename(
     Ok((get(conn, new)?, moved))
 }
 
-/// Fields `axe bot edit` may change; `None` keeps the value.
+/// Fields `axe bot set` may change; `None` keeps the value.
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 pub struct Edit {
     pub identity: Option<String>,
@@ -1439,7 +1439,7 @@ pub struct Claimed {
 /// owner-message wakes so the bot can close the ones the owner answered.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OpenCard {
-    /// Local message id (`axe bot tg edit <id>`).
+    /// Local message id (`axe bot tg set <id>`).
     pub id: i64,
     /// First line, shortened.
     pub text: String,
@@ -1464,7 +1464,7 @@ fn open_cards_text(cards: &[OpenCard]) -> String {
     }
     s.push_str(
         "\nYour open cards (close each one an owner message answered or superseded: \
-         `axe bot tg edit <id> --clear-buttons \"Decided: X\"`):",
+         `axe bot tg set <id> --clear-buttons \"Decided: X\"`):",
     );
     for c in cards {
         let day = c.at.get(..10).unwrap_or("");
@@ -2152,15 +2152,15 @@ pub fn render_prompt(c: &Claimed, resumed: bool) -> String {
     if !resumed && rotation.inline_notes {
         let notes = c.bot.notes.trim();
         s.push_str(&format!(
-            "\nFresh session. Your notes (`axe bot notes`) as of this run:\n<notes>\n{}\n</notes>\n\
-             Read `axe bot log --limit 50`, `axe bot tg history --limit 20` and \
+            "\nFresh session. Your notes (`axe bot show --notes`) as of this run:\n<notes>\n{}\n</notes>\n\
+             Read `axe bot log --limit 50`, `axe bot tg log --limit 20` and \
              `axe goal list --bot $AXE_BOT` first.",
             if notes.is_empty() { "(empty)" } else { notes }
         ));
     } else if !resumed {
         s.push_str(
-            "\nFresh session: read `axe bot notes`, `axe bot log --limit 50`, \
-             `axe bot tg history --limit 20` and `axe goal list --bot $AXE_BOT` first.",
+            "\nFresh session: read `axe bot show --notes`, `axe bot log --limit 50`, \
+             `axe bot tg log --limit 20` and `axe goal list --bot $AXE_BOT` first.",
         );
     } else if let Some(t) = c.context_tokens.filter(|t| *t >= rotation.warn_at()) {
         s.push_str(&format!(
@@ -2246,7 +2246,7 @@ pub fn hook_output(hook: &str, inbox: &Inbox) -> Option<String> {
         text.push_str(&open_cards_text(&inbox.open_cards));
     }
     let cap = |mut t: String| {
-        const MORE: &str = "\n… truncated; run `axe bot tg history` for the full messages.";
+        const MORE: &str = "\n… truncated; run `axe bot tg log` for the full messages.";
         if t.chars().count() > HOOK_CONTEXT_CAP {
             let keep = HOOK_CONTEXT_CAP - MORE.chars().count();
             let end = t.char_indices().nth(keep).map_or(t.len(), |(i, _)| i);

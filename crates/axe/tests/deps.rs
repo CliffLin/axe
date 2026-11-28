@@ -607,11 +607,12 @@ fn cli_and_api_fan_in_fixture_with_separate_manual_hold() {
     let srv = Server::start(dir.path());
     let id = |out: String| out.trim().parse::<i64>().unwrap();
     // Several tasks created together; C waits on A and B and also has a manual hold.
-    let a = id(srv.ok(&["add", "--project", "orchid", "--title", "A"]));
-    let b = id(srv.ok(&["add", "--project", "fern", "--title", "B"]));
+    let a = id(srv.ok(&["task", "add", "--project", "orchid", "--title", "A"]));
+    let b = id(srv.ok(&["task", "add", "--project", "fern", "--title", "B"]));
     let c = id(srv.ok(&[
         "--actor",
         "ops",
+        "task",
         "add",
         "--project",
         "orchid",
@@ -623,11 +624,13 @@ fn cli_and_api_fan_in_fixture_with_separate_manual_hold() {
         &format!("{a},{b}"),
     ]));
     srv.ok(&[
+        "task",
         "note",
         &c.to_string(),
-        "blocked: owner must confirm scope\nresolver: ops\nresume: axe set C --state pending",
+        "blocked: owner must confirm scope\nresolver: ops\nresume: axe task set C --state pending",
     ]);
     let d = id(srv.ok(&[
+        "task",
         "add",
         "--project",
         "fern",
@@ -637,7 +640,7 @@ fn cli_and_api_fan_in_fixture_with_separate_manual_hold() {
         &a.to_string(),
     ]));
 
-    let show = srv.ok(&["show", &c.to_string()]);
+    let show = srv.ok(&["task", "show", &c.to_string()]);
     assert!(
         show.contains(&format!("state: blocked (hold+deps #{a}, #{b})\n")),
         "{show}"
@@ -652,26 +655,26 @@ fn cli_and_api_fan_in_fixture_with_separate_manual_hold() {
         show.contains("waiting: hold (resolve it explicitly) and waiting on prerequisites"),
         "{show}"
     );
-    let deps = srv.ok(&["deps", &a.to_string()]);
+    let deps = srv.ok(&["task", "deps", &a.to_string()]);
     assert!(
         deps.contains(&format!(
             "blocks:\n  #{c} [orchid] blocked C\n  #{d} [fern] blocked D"
         )),
         "{deps}"
     );
-    let list = srv.ok(&["list"]);
+    let list = srv.ok(&["task", "list"]);
     assert!(
         list.contains(&format!("blocked (hold+deps #{a}, #{b})")),
         "{list}"
     );
     assert!(list.contains(&format!("blocked (deps #{a})")), "{list}");
-    let blocked = srv.ok(&["list", "--state", "blocked"]);
+    let blocked = srv.ok(&["task", "list", "--state", "blocked"]);
     assert_eq!(blocked.lines().count(), 3, "{blocked}");
 
     // Independent tasks are claimed; dependents are not.
-    assert_eq!(id(srv.ok(&["claim", "--by", "w1"])), a);
-    assert_eq!(id(srv.ok(&["claim", "--by", "w2"])), b);
-    let none = srv.run(&["claim", "--by", "w3"]);
+    assert_eq!(id(srv.ok(&["task", "claim", "--by", "w1"])), a);
+    assert_eq!(id(srv.ok(&["task", "claim", "--by", "w2"])), b);
+    let none = srv.run(&["task", "claim", "--by", "w3"]);
     assert_eq!(none.status.code(), Some(1));
 
     // Overview distinguishes the actionable hold from the dependency-only wait.
@@ -748,11 +751,11 @@ fn cli_and_api_fan_in_fixture_with_separate_manual_hold() {
     assert_eq!(tasks.as_array().unwrap().len(), 4);
 
     // A finishes first: C still waits on B; D becomes ready on its own.
-    srv.ok(&["set", &a.to_string(), "--state", "done"]);
+    srv.ok(&["task", "set", &a.to_string(), "--state", "done"]);
     let t = srv.get(&format!("/api/tasks/{c}"));
     assert_eq!(t["waiting_on"], serde_json::json!([b]));
     assert_eq!(srv.get(&format!("/api/tasks/{d}"))["status"], "pending");
-    srv.ok(&["set", &b.to_string(), "--state", "done"]);
+    srv.ok(&["task", "set", &b.to_string(), "--state", "done"]);
 
     // Every prerequisite done: the manual hold remains and still needs ops.
     let t = srv.get(&format!("/api/tasks/{c}"));
@@ -761,8 +764,8 @@ fn cli_and_api_fan_in_fixture_with_separate_manual_hold() {
     assert!(t["owner"].is_null());
     assert_eq!(t["waiting_on"], serde_json::json!([]));
     // Only D is ready: the hold on C is never claimed.
-    assert_eq!(id(srv.ok(&["claim", "--by", "w4"])), d);
-    let none = srv.run(&["claim", "--by", "w5"]);
+    assert_eq!(id(srv.ok(&["task", "claim", "--by", "w4"])), d);
+    let none = srv.run(&["task", "claim", "--by", "w5"]);
     assert_eq!(none.status.code(), Some(1));
     let ov = srv.get("/api/overview");
     assert_eq!(ov["ops_queue"].as_array().unwrap().len(), 1);
@@ -772,6 +775,7 @@ fn cli_and_api_fan_in_fixture_with_separate_manual_hold() {
     srv.ok(&[
         "--actor",
         "ops",
+        "task",
         "set",
         &c.to_string(),
         "--state",
@@ -781,7 +785,7 @@ fn cli_and_api_fan_in_fixture_with_separate_manual_hold() {
     ]);
     let claimers: Vec<_> = (0..8)
         .map(|i| {
-            srv.cli(&["claim", "--by", &format!("v{i}")])
+            srv.cli(&["task", "claim", "--by", &format!("v{i}")])
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .spawn()
@@ -805,20 +809,28 @@ fn cli_and_api_fan_in_fixture_with_separate_manual_hold() {
     srv.ok(&[
         "--actor",
         "ops",
+        "task",
         "deps",
         &d.to_string(),
         "--remove",
         &a.to_string(),
     ]);
-    let again = srv.ok(&["deps", &d.to_string(), "--remove", &a.to_string(), "--json"]);
+    let again = srv.ok(&[
+        "task",
+        "deps",
+        &d.to_string(),
+        "--remove",
+        &a.to_string(),
+        "--json",
+    ]);
     let v: serde_json::Value = serde_json::from_str(&again).unwrap();
     assert!(v["deps"]["blocked_by"].as_array().unwrap().is_empty());
-    let log = srv.ok(&["log", &d.to_string()]);
+    let log = srv.ok(&["task", "log", &d.to_string()]);
     assert!(
         log.contains(&format!("ops dep_remove {a}: blocked_by #{a}")),
         "{log}"
     );
-    let log = srv.ok(&["log", &a.to_string()]);
+    let log = srv.ok(&["task", "log", &a.to_string()]);
     assert!(
         log.contains(&format!("ops dep_add {c}: blocks #{c}")),
         "{log}"

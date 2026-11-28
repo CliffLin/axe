@@ -46,9 +46,9 @@ if [ -e "$first" ]; then out="$RECORD/$AXE_TASK-2"; else out="$first"; fi
 { echo "actor=$AXE_ACTOR"; echo "pwd=$PWD"; echo "worktree=$AXE_WORKTREE"; } > "$out"
 if [ "$out" = "$first" ]; then
   echo uncommitted > "$AXE_WORKTREE/local"
-  "$AXE_BIN" set "$AXE_TASK" --state pending
+  "$AXE_BIN" task set "$AXE_TASK" --state pending
 else
-  "$AXE_BIN" set "$AXE_TASK" --state done
+  "$AXE_BIN" task set "$AXE_TASK" --state done
 fi
 "#,
         )
@@ -236,13 +236,13 @@ url = "https://example.com/local.git"
         clone_url(&cfg, "bad", &server),
         CloneUrl::Unknown(_)
     ));
-    // Neither: the gap names `axe repo add`.
+    // Neither: the gap names `axe repo set`.
     let none = clone_url(&cfg, "ghost", &server);
     assert_eq!(none, CloneUrl::None);
     let gap = repo_readiness_with(&cfg, "ghost", &none).unwrap_err();
     assert!(
         gap.starts_with("repo ghost has no worktree base: ")
-            && gap.contains("register one with `axe repo add ghost <url>`"),
+            && gap.contains("register one with `axe repo set ghost <url>`"),
         "{gap}"
     );
     // An unreachable server: the gap names that cause.

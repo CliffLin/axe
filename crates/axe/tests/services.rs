@@ -62,7 +62,7 @@ bot_args = []
                 .to_string(),
         )
         .unwrap();
-        srv.ok(&["bot", "create", "--file", f.to_str().unwrap()]);
+        srv.ok(&["bot", "add", "--file", f.to_str().unwrap()]);
         Rig { dir, srv }
     }
 
@@ -99,7 +99,7 @@ bot_args = []
     fn add(&self, command: &str) {
         self.srv.ok(&[
             "service",
-            "add",
+            "set",
             "s",
             "--bot",
             "b",
@@ -131,7 +131,7 @@ fn cli_declares_lists_starts_stops_and_removes_services() {
     let s = &r.srv;
     let out = s.ok(&[
         "service",
-        "add",
+        "set",
         "s",
         "--bot",
         "b",
@@ -162,19 +162,19 @@ fn cli_declares_lists_starts_stops_and_removes_services() {
     assert_eq!(r.service()["enabled"], true);
     // Replacing keeps the switch and records an update.
     s.ok(&["service", "stop", "s", "--bot", "b"]);
-    s.ok(&["service", "add", "s", "--bot", "b", "--command", "sleep 60"]);
+    s.ok(&["service", "set", "s", "--bot", "b", "--command", "sleep 60"]);
     assert_eq!(
         (&r.service()["command"], &r.service()["enabled"]),
         (&json!("sleep 60"), &json!(false))
     );
-    assert!(s.ok(&["service", "ls", "--all"]).contains("b/s\t"));
+    assert!(s.ok(&["service", "list", "--all"]).contains("b/s\t"));
     // Invalid declarations are refused.
     for args in [
-        &["service", "add", "bad/name", "--bot", "b", "--command", "x"][..],
-        &["service", "add", "t", "--bot", "b", "--command", " "],
+        &["service", "set", "bad/name", "--bot", "b", "--command", "x"][..],
+        &["service", "set", "t", "--bot", "b", "--command", " "],
         &[
             "service",
-            "add",
+            "set",
             "t",
             "--bot",
             "b",
@@ -185,7 +185,7 @@ fn cli_declares_lists_starts_stops_and_removes_services() {
         ],
         &[
             "service",
-            "add",
+            "set",
             "t",
             "--bot",
             "b",
@@ -196,7 +196,7 @@ fn cli_declares_lists_starts_stops_and_removes_services() {
         ],
         &[
             "service",
-            "add",
+            "set",
             "t",
             "--bot",
             "b",
@@ -205,7 +205,7 @@ fn cli_declares_lists_starts_stops_and_removes_services() {
             "--restart",
             "sometimes",
         ],
-        &["service", "add", "t", "--bot", "nobody", "--command", "x"],
+        &["service", "set", "t", "--bot", "nobody", "--command", "x"],
     ] {
         assert!(!s.run(args).status.success(), "{args:?}");
     }
@@ -229,10 +229,10 @@ fn cli_declares_lists_starts_stops_and_removes_services() {
         assert!(actions.contains(&a), "{a}: {actions:?}");
     }
     assert!(s
-        .ok(&["service", "remove", "s", "--bot", "b"])
+        .ok(&["service", "rm", "s", "--bot", "b"])
         .contains("removed"));
     assert!(!s
-        .run(&["service", "remove", "s", "--bot", "b"])
+        .run(&["service", "rm", "s", "--bot", "b"])
         .status
         .success());
     assert!(s
@@ -399,7 +399,7 @@ fn a_scheduled_service_catches_up_once_reports_its_run_and_a_node_restart_replay
         .srv
         .run(&[
             "service",
-            "add",
+            "set",
             "s",
             "--bot",
             "b",
@@ -415,7 +415,7 @@ fn a_scheduled_service_catches_up_once_reports_its_run_and_a_node_restart_replay
     // Yearly: no run time comes during the test, so a run is the catch-up.
     r.srv.ok(&[
         "service",
-        "add",
+        "set",
         "s",
         "--bot",
         "b",
@@ -452,7 +452,7 @@ fn a_scheduled_service_catches_up_once_reports_its_run_and_a_node_restart_replay
             .ends_with("-01-01T00:00:00Z"),
         "{st}"
     );
-    let logs = r.srv.ok(&["service", "logs", "s", "--bot", "b", "-n", "5"]);
+    let logs = r.srv.ok(&["service", "log", "s", "--bot", "b", "-n", "5"]);
     assert!(
         logs.contains("ran-s") && logs.contains("exit 3 ---"),
         "{logs}"
@@ -506,13 +506,13 @@ fn services_start_with_the_dispatcher_stop_with_sigterm_and_start_again() {
     let st = r.service()["status"].clone();
     assert_eq!(st["pid"].as_u64().unwrap().to_string(), lines(&starts)[0]);
     assert!(st["dispatcher"].is_string() && st["started_at"].is_string());
-    let logs = r.srv.ok(&["service", "logs", "s", "--bot", "b", "-n", "5"]);
+    let logs = r.srv.ok(&["service", "log", "s", "--bot", "b", "-n", "5"]);
     assert!(logs.contains("started-s"), "{logs}");
     // `axe bot show` lists the bot's services with kind, state and uptime.
     let show = r.srv.ok(&["bot", "show", "b"]);
     assert!(
         show.contains("# Services\n\ns (long-running): running, up ")
-            && show.contains("logs: axe service logs <name> --bot b"),
+            && show.contains("logs: axe service log <name> --bot b"),
         "{show}"
     );
     let v: Value = serde_json::from_str(&r.srv.ok(&["bot", "show", "b", "--json"])).unwrap();

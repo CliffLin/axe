@@ -126,7 +126,7 @@ impl Laptop {
             }
             src.path().to_path_buf()
         };
-        self.ok(&["doc", "put", path, arg.to_str().unwrap()]);
+        self.ok(&["doc", "set", path, arg.to_str().unwrap()]);
         self.ok(&["doc", "attach", path, scope]);
     }
 
@@ -137,6 +137,7 @@ impl Laptop {
 
     fn task(&self, repos: &str) -> String {
         self.ok(&[
+            "task",
             "add",
             "--project",
             "proj",
@@ -255,7 +256,7 @@ fn task_workspace_has_both_worktrees_on_the_task_branch() {
     assert_eq!(locals, ["skills/review", "docs/store/notes/plan.md"]);
 
     // Nothing claimed, no run recorded.
-    let t: Value = serde_json::from_str(&l.ok(&["show", &id, "--json"])).unwrap();
+    let t: Value = serde_json::from_str(&l.ok(&["task", "show", &id, "--json"])).unwrap();
     assert_eq!(
         (t["state"].as_str(), t["runs"].as_i64()),
         (Some("pending"), Some(0))
@@ -271,7 +272,7 @@ fn task_workspace_has_both_worktrees_on_the_task_branch() {
 fn in_progress_task_is_refused() {
     let l = Laptop::new();
     let id = l.task("one");
-    l.ok(&["set", &id, "--state", "in_progress"]);
+    l.ok(&["task", "set", &id, "--state", "in_progress"]);
     let out = l.axe(&["workspace", &id]);
     assert!(!out.status.success(), "{out:?}");
     let err = String::from_utf8_lossy(&out.stderr);
@@ -282,10 +283,10 @@ fn in_progress_task_is_refused() {
     assert!(!l.base.join(format!("home/axe/task-{id}")).exists());
 
     // Built while held, then picked up: sync is refused too.
-    l.ok(&["set", &id, "--state", "blocked"]);
+    l.ok(&["task", "set", &id, "--state", "blocked"]);
     let dir = l.base.join("w");
     l.ok(&["workspace", &id, "--dir", dir.to_str().unwrap()]);
-    l.ok(&["set", &id, "--state", "in_progress"]);
+    l.ok(&["task", "set", &id, "--state", "in_progress"]);
     let out = l.axe(&["workspace", "sync", dir.to_str().unwrap()]);
     assert!(!out.status.success(), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stderr).contains("in_progress"));
@@ -341,10 +342,10 @@ fn sync_writes_edits_back_once_and_a_conflict_keeps_the_local_edit() {
         (l.versions("s/review"), l.versions("notes/plan.md")),
         (2, 2)
     );
-    assert!(l.ok(&["doc", "get", "s/review"]).contains("more"));
-    assert!(l.ok(&["doc", "get", "s/review"]).contains("echo ok"));
+    assert!(l.ok(&["doc", "show", "s/review"]).contains("more"));
+    assert!(l.ok(&["doc", "show", "s/review"]).contains("echo ok"));
     assert_eq!(
-        l.ok(&["doc", "get", "notes/plan.md"]),
+        l.ok(&["doc", "show", "notes/plan.md"]),
         "# The plan\nbody v2\n"
     );
     // Rebuilt: AGENTS.md is generated again.
@@ -362,7 +363,7 @@ fn sync_writes_edits_back_once_and_a_conflict_keeps_the_local_edit() {
     // The store moves on while the doc is edited here: a conflict.
     let theirs = l.base.join("theirs.md");
     std::fs::write(&theirs, "# The plan\ntheir change\n").unwrap();
-    l.ok(&["doc", "put", "notes/plan.md", theirs.to_str().unwrap()]);
+    l.ok(&["doc", "set", "notes/plan.md", theirs.to_str().unwrap()]);
     std::fs::write(&plan, "# The plan\nmy change\n").unwrap();
     let out = l.axe(&["workspace", "sync", dir.to_str().unwrap()]);
     assert!(!out.status.success(), "{out:?}");
@@ -381,7 +382,7 @@ fn sync_writes_edits_back_once_and_a_conflict_keeps_the_local_edit() {
     );
     assert_eq!(l.versions("notes/plan.md"), 3);
     assert_eq!(
-        l.ok(&["doc", "get", "notes/plan.md"]),
+        l.ok(&["doc", "show", "notes/plan.md"]),
         "# The plan\ntheir change\n"
     );
     // Open: neither a rebuild nor another sync touches it.
@@ -405,7 +406,7 @@ fn sync_writes_edits_back_once_and_a_conflict_keeps_the_local_edit() {
     l.ok(&["workspace", "sync", dir.to_str().unwrap()]);
     assert_eq!(l.versions("notes/plan.md"), 4);
     assert_eq!(
-        l.ok(&["doc", "get", "notes/plan.md"]),
+        l.ok(&["doc", "show", "notes/plan.md"]),
         "# The plan\ntheir change\nmy change\n"
     );
 
@@ -420,7 +421,7 @@ fn sync_writes_edits_back_once_and_a_conflict_keeps_the_local_edit() {
     );
     assert!(err.contains("not rebuilt"), "{err}");
     assert!(dir.join("docs/store/notes/new.md").is_file());
-    assert!(!l.ok(&["doc", "ls"]).contains("notes/new.md"));
+    assert!(!l.ok(&["doc", "list"]).contains("notes/new.md"));
 }
 
 #[test]
@@ -467,12 +468,12 @@ fn a_repo_registered_only_on_the_server_is_cloned_and_built() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         err.contains("repo three has no worktree base")
-            && err.contains("`axe repo add three <url>`"),
+            && err.contains("`axe repo set three <url>`"),
         "{err}"
     );
 
-    l.ok(&["repo", "add", "three", origin.to_str().unwrap()]);
-    let ls = l.ok(&["repo", "ls"]);
+    l.ok(&["repo", "set", "three", origin.to_str().unwrap()]);
+    let ls = l.ok(&["repo", "list"]);
     assert_eq!(ls, format!("three\t{}\n", origin.display()));
     let dir = l.base.join("dir-three");
     l.ok(&["workspace", &id, "--dir", dir.to_str().unwrap()]);
@@ -499,7 +500,7 @@ fn repo_registry_cli_and_api() {
     let l = Laptop::new();
     l.ok(&[
         "repo",
-        "add",
+        "set",
         "a",
         "https://example.com/a.git",
         "--default-branch",
@@ -510,10 +511,10 @@ fn repo_registry_cli_and_api() {
         (r["url"].as_str(), r["default_branch"].as_str()),
         (Some("https://example.com/a.git"), Some("trunk"))
     );
-    let all: Value = serde_json::from_str(&l.ok(&["repo", "ls", "--json"])).unwrap();
+    let all: Value = serde_json::from_str(&l.ok(&["repo", "list", "--json"])).unwrap();
     assert_eq!(all.as_array().unwrap().len(), 1);
     // The CLI refuses credentials before sending; so does the server.
-    let out = l.axe(&["repo", "add", "b", "https://u:p@example.com/b.git"]);
+    let out = l.axe(&["repo", "set", "b", "https://u:p@example.com/b.git"]);
     assert!(!out.status.success());
     let url = |p: &str| format!("{}{p}", l.srv.url);
     let put = |path: &str, auth: Option<&str>, body: Value| {
@@ -547,8 +548,8 @@ fn repo_registry_cli_and_api() {
     assert!(l.axe(&["repo", "show", "b"]).status.code() != Some(0));
     l.ok(&["repo", "rm", "a"]);
     assert_eq!(
-        l.ok(&["repo", "ls"]),
-        "no repos registered: add one with `axe repo add <name> <url>`\n"
+        l.ok(&["repo", "list"]),
+        "no repos registered: add one with `axe repo set <name> <url>`\n"
     );
     assert!(!l.axe(&["repo", "rm", "a"]).status.success());
     match ureq::get(&url("/api/repos/a"))

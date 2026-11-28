@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 /// Records its arguments (NUL-separated) per run, then finishes its task.
 const FAKE: &str = r#"#!/bin/sh
 for a in "$@"; do printf '%s\0' "$a"; done > "$PICK_OUT/args-${AXE_TASK:-bot}-${AXE_BOT_RUN:-0}"
-if [ -n "$AXE_TASK" ]; then "$AXE_BIN" set "$AXE_TASK" --state done; fi
+if [ -n "$AXE_TASK" ]; then "$AXE_BIN" task set "$AXE_TASK" --state done; fi
 "#;
 
 /// Runtimes on the node: (name, harness, agent template).
@@ -344,7 +344,7 @@ fn task_runs_pick_their_runtime_model_and_effort() {
         for (name, state) in case.health {
             rig.health(name, state);
         }
-        let mut a = vec!["add", "--title", "t"];
+        let mut a = vec!["task", "add", "--title", "t"];
         a.extend_from_slice(case.task);
         let id: i64 = rig.ok(&a).trim().parse().unwrap();
         rig.dispatch_once();
@@ -452,9 +452,9 @@ fn bot_runs_pick_their_runtime_model_and_effort() {
             json!({"name":"b","project":"a","agent":case.primary}).to_string(),
         )
         .unwrap();
-        rig.ok(&["bot", "create", "--file", f.to_str().unwrap()]);
+        rig.ok(&["bot", "add", "--file", f.to_str().unwrap()]);
         if let Some(b) = case.backup {
-            rig.ok(&["bot", "edit", "b", "--backup", b, "--why", "test"]);
+            rig.ok(&["bot", "set", "b", "--backup", b, "--why", "test"]);
         }
         for (name, state) in case.health {
             rig.health(name, state);

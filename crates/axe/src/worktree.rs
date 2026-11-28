@@ -92,7 +92,7 @@ pub fn repo_readiness_with(cfg: &Config, name: &str, url: &CloneUrl) -> Result<R
             CloneUrl::None => {
                 return Err(gap(format!(
                     "{} does not exist and no clone URL is known: register one with \
-                     `axe repo add {name} <url>` (or set [repos.{name}] url in this \
+                     `axe repo set {name} <url>` (or set [repos.{name}] url in this \
                      machine's config)",
                     canonical.display()
                 )))

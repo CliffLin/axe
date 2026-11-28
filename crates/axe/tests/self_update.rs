@@ -132,7 +132,7 @@ fn install_writes_the_skill_stamp_and_link_and_is_idempotent() {
     assert!(again.status.success(), "{again:?}");
     assert!(stdout(&again).contains("up to date"), "{again:?}");
     assert_eq!(files(&h.skill()), before);
-    let status = h.axe(&["skill", "status"], &[]);
+    let status = h.axe(&["skill", "show"], &[]);
     assert!(stdout(&status).contains("up to date"), "{status:?}");
 }
 

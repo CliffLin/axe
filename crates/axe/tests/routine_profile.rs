@@ -74,7 +74,7 @@ impl Fixture {
             &script,
             r#"set -e
 { echo "args=$*"; echo "pwd=$PWD"; echo "skills=$(ls skills | tr '\n' ' ')"; } > "$RECORD/$AXE_TASK"
-"$AXE_BIN" set "$AXE_TASK" --state done
+"$AXE_BIN" task set "$AXE_TASK" --state done
 "#,
         )
         .unwrap();
@@ -119,7 +119,7 @@ harness = "claude-code"
         std::fs::write(&file, t.to_string()).unwrap();
         let r: Value = serde_json::from_str(&self.srv.ok(&[
             "routine",
-            "save",
+            "add",
             "--file",
             file.to_str().unwrap(),
         ]))
@@ -142,11 +142,12 @@ harness = "claude-code"
     }
 
     fn events(&self, task: &str) -> Vec<Value> {
-        serde_json::from_str(&self.srv.ok(&["log", task, "--json"])).unwrap()
+        serde_json::from_str(&self.srv.ok(&["task", "log", task, "--json"])).unwrap()
     }
 
     fn state(&self, task: &str) -> String {
-        let v: Value = serde_json::from_str(&self.srv.ok(&["show", task, "--json"])).unwrap();
+        let v: Value =
+            serde_json::from_str(&self.srv.ok(&["task", "show", task, "--json"])).unwrap();
         v["state"].as_str().unwrap().to_string()
     }
 }
@@ -185,7 +186,7 @@ fn pre_check_exit_zero_marks_the_task_done_without_an_agent() {
     );
     // The routine records the skip.
     let revents: Vec<Value> =
-        serde_json::from_str(&f.srv.ok(&["routine", "events", &routine])).unwrap();
+        serde_json::from_str(&f.srv.ok(&["routine", "log", &routine])).unwrap();
     let skipped = revents
         .iter()
         .find(|e| e["kind"] == "pre-check-skipped")
@@ -233,7 +234,7 @@ fn pre_check_nonzero_starts_the_agent_with_the_profile() {
     assert_eq!(body["routine"]["routine"].to_string(), routine);
     assert_eq!(body["routine"]["skills"], json!(["lint"]));
     // A later run of the same task does not run the pre-check again.
-    f.srv.ok(&["set", &task, "--state", "pending"]);
+    f.srv.ok(&["task", "set", &task, "--state", "pending"]);
     f.dispatch();
     let events = f.events(&task);
     assert_eq!(kinds(&events, "run_start").len(), 2);

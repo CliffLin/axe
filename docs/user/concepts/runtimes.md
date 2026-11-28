@@ -23,7 +23,7 @@ status` / `codex login status` until it passes. A runtime with no
 takes a run (no card); one that never passed a login and never failed a run
 shows as "not logged in". The node reports each
 runtime's state, last failure and quota with its admission report, never a
-login directory or credential: `axe runtimes`, `GET /api/runtimes` and the
+login directory or credential: `axe runtimes list`, `GET /api/runtimes` and the
 Telegram owner command `/runtimes` show them, and a runtime turning limited
 or needs_login sends the owner one card (`[telegram] ops_bot`, default the
 first bot). Without `[runtimes]`, every agent is a runtime on the default

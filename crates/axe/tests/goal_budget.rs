@@ -456,9 +456,18 @@ fn cli_shows_spend_and_reports_the_gate() {
         r#"{"name":"g","project":"p","budget_cost_week":1}"#,
     )
     .unwrap();
-    srv.ok(&["goal", "propose", "--file", goal_file.to_str().unwrap()]);
+    srv.ok(&["goal", "add", "--file", goal_file.to_str().unwrap()]);
     srv.ok(&["goal", "activate", "g", "--why", "go"]);
-    let id = srv.ok(&["add", "--project", "p", "--title", "t", "--goal", "g"]);
+    let id = srv.ok(&[
+        "task",
+        "add",
+        "--project",
+        "p",
+        "--title",
+        "t",
+        "--goal",
+        "g",
+    ]);
     {
         let c = Connection::open(dir.path().join("t.db")).unwrap();
         task_run(&c, 1, id.trim().parse().unwrap(), now(), 2.5);
@@ -477,20 +486,38 @@ fn cli_shows_spend_and_reports_the_gate() {
     let listed = srv.ok(&["goal", "list"]);
     assert!(listed.contains("cost=$2.50/$1.00  attention=-"), "{listed}");
 
-    let out = srv.run(&["add", "--project", "p", "--title", "t2", "--goal", "g"]);
+    let out = srv.run(&[
+        "task",
+        "add",
+        "--project",
+        "p",
+        "--title",
+        "t2",
+        "--goal",
+        "g",
+    ]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("cost $2.50 of $1.00"), "{err}");
     srv.ok(&[
         "goal",
-        "edit",
+        "set",
         "g",
         "--budget-cost-week",
         "5",
         "--why",
         "more",
     ]);
-    srv.ok(&["add", "--project", "p", "--title", "t2", "--goal", "g"]);
+    srv.ok(&[
+        "task",
+        "add",
+        "--project",
+        "p",
+        "--title",
+        "t2",
+        "--goal",
+        "g",
+    ]);
 
     // The run ended this second; the default `until` (now) is exclusive.
     let cost = srv.get(&format!(
@@ -505,8 +532,8 @@ fn cli_shows_spend_and_reports_the_gate() {
 fn stats_origin_splits_routine_tasks_from_normal_tasks() {
     let dir = tempfile::tempdir().unwrap();
     let srv = common::Server::start(dir.path());
-    let normal = srv.ok(&["add", "--project", "p", "--title", "n"]);
-    let routine = srv.ok(&["add", "--project", "p", "--title", "r"]);
+    let normal = srv.ok(&["task", "add", "--project", "p", "--title", "n"]);
+    let routine = srv.ok(&["task", "add", "--project", "p", "--title", "r"]);
     {
         let c = Connection::open(dir.path().join("t.db")).unwrap();
         c.execute(

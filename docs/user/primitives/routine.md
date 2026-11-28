@@ -23,13 +23,14 @@ task, a scheduled [service](service.md).
 
 | Command | What it does |
 |---|---|
-| `axe routine save --file r.json` | Create a routine (`--id N` replaces one) |
+| `axe routine add --file r.json` | Create a routine |
+| `axe routine set ID --file r.json` | Replace its template |
 | `axe routine list` / `axe routine show ID` | See routines and their next run |
 | `axe routine trigger ID --key K` | Fire it now; the same key returns the same task |
-| `axe routine pause ID` / `resume ID` / `archive ID` | Stop or retire it |
-| `axe routine history ID` | The tasks it created |
+| `axe routine pause ID` / `resume ID` / `rm ID` | Stop or retire it |
+| `axe routine tasks ID` | The tasks it created |
 
-Template fields are in `axe routine save --help`: `name`, `project`, `cron`,
+Template fields are in `axe routine add --help`: `name`, `project`, `cron`,
 `timezone`, `title`, `detail`, and optionally `agent`, `owner`, `repos`,
 `labels`, `pre_check`, `model`, `effort` and `skills`.
 
@@ -47,7 +48,7 @@ cat > r.json <<'JSON'
   "detail": "## Outcome\nOutdated dependencies are listed in a task note, with a PR for safe patch bumps.\n## Verify\n- CI passes on the PR."
 }
 JSON
-axe routine save --file r.json
+axe routine add --file r.json
 axe routine trigger 1 --key first-try
 ```
 

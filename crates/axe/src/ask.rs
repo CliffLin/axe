@@ -484,7 +484,7 @@ fn first_line(text: &str, html: bool) -> String {
 
 /// Whether a card was settled by its bot, not the owner: its buttons are
 /// gone, the owner never pressed one, and its text now starts `Decided:` or
-/// `Closed:` (`axe bot tg edit <id> --clear-buttons "Decided: X"`). Such a
+/// `Closed:` (`axe bot tg set <id> --clear-buttons "Decided: X"`). Such a
 /// card is not an ask. A card the owner pressed stays one, and so does a
 /// card with live buttons whatever its text.
 fn settled(text: &str, flags: &Value) -> bool {
@@ -1089,7 +1089,7 @@ pub fn previous_retro(conn: &Connection, bot: &str, before: i64) -> Result<Optio
 
 /// A bot's retro card settings (`bots.retro`; NULL is [`Default`]): whether
 /// it goes out, how often and from when, and how many asks it holds. It is
-/// the owner's attention budget for that bot, set with `axe bot edit
+/// the owner's attention budget for that bot, set with `axe bot set
 /// --retro*`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -2202,7 +2202,7 @@ mod tests {
             question: "Merge decision for https://github.com/acme/web/pull/1814 at head \
                        d12b8497183262fe63119d6601f3804c3bd87a80 (all checks green)."
                 .into(),
-            asked: "owner (Sam): approve with axe approve 452 --scope pr-merge, \
+            asked: "owner (Sam): approve with axe task approve 452 --scope pr-merge, \
                     or request changes"
                 .into(),
             ..ask("t452.1")
@@ -2212,7 +2212,7 @@ mod tests {
         assert_eq!(
             l2,
             "Merge decision for web#1814 at head d12b849 (all checks green). \
-             Ask: approve with axe approve 452 --scope pr-merge, or request changes"
+             Ask: approve with axe task approve 452 --scope pr-merge, or request changes"
         );
         // A later episode is `#<task>.<n>`; a long blocker is cut at a
         // sentence and keeps room for the ask.

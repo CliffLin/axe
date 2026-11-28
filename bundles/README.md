@@ -19,7 +19,7 @@ bot with no bundles still works fully.
 Load and attach one, for example to every bot:
 
 ```bash
-axe doc put bundles/responsive bundles/responsive
+axe doc set bundles/responsive bundles/responsive
 axe doc attach bundles/responsive global
 ```
 
