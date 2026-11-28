@@ -697,6 +697,25 @@ pub fn accept(conn: &mut Connection, actor: &Actor, items: &[RetroItem]) -> Resu
     Ok(n)
 }
 
+/// The asks `ids` name (`t<task>.<episode>`, a task id for its latest
+/// episode, or `m<message>`), each with the rating its bot recommends now
+/// (empty for none), for [`accept`]. An id that names no ask fails.
+pub fn recs_of(conn: &Connection, ids: &[String]) -> Result<Vec<RetroItem>> {
+    if ids.is_empty() {
+        bail!("no asks given");
+    }
+    ids.iter()
+        .map(|id| {
+            let a = find(conn, &resolve(conn, id)?.id())?;
+            Ok(RetroItem {
+                ask: a.id,
+                rec: a.rec.unwrap_or_default(),
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
 /// The ask an id names, checked to exist.
 enum Target {
     Task(i64, i64),
