@@ -130,6 +130,8 @@ struct State {
     relay: remote::Relay,
     /// The node's last admission report and when it arrived.
     admission: Mutex<Option<(serde_json::Value, Instant)>>,
+    /// The current pause episode of task admission, if any.
+    pause: Mutex<Option<PauseEpisode>>,
     /// Telegram gateway, when `[telegram]` is configured.
     telegram: Option<Arc<Gateway>>,
     blobs: blob::Store,
@@ -418,6 +420,7 @@ pub fn run(opts: Options, cfg: Config, stop: Arc<AtomicBool>) -> Result<()> {
         last_replay_prune: std::sync::atomic::AtomicI64::new(0),
         relay: Mutex::new(None),
         admission: Mutex::new(None),
+        pause: Mutex::new(None),
         #[cfg(feature = "telegram")]
         telegram: cfg
             .telegram
@@ -1947,8 +1950,149 @@ struct RuntimeLoginBody {
 struct HoldBody {
     until: String,
     reason: Option<String>,
+    /// Allows a hold past `admission::HOLD_MAX` (needs a reason).
+    #[serde(default)]
+    long: bool,
+    /// The task whose session sets the hold; told when it lapses.
+    #[serde(default)]
+    task: Option<i64>,
     #[serde(flatten)]
     who: Who,
+}
+
+/// A stretch of time task admission has been paused or held, as the server
+/// sees the node's reports.
+struct PauseEpisode {
+    since: Instant,
+    /// RFC3339 start; keys the episode's bot wakes.
+    since_at: String,
+    /// When owning bots were last looked up (at most every `PAUSE_RECHECK`).
+    checked: Option<Instant>,
+}
+
+/// How often a long pause looks for newly ready bot-owned tasks.
+const PAUSE_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Tracks the pause episode from the latest admission view; once it has
+/// lasted `pause_wake_seconds`, wakes the owning bot of each ready pending
+/// task once for the episode (a keyed wake), naming the cause.
+fn watch_pause(st: &State) -> Result<()> {
+    let view = st.admission();
+    let paused = view["admitting"] == false;
+    let due = {
+        let mut p = st.pause.lock().unwrap_or_else(|e| e.into_inner());
+        if !paused {
+            *p = None;
+            return Ok(());
+        }
+        let e = p.get_or_insert_with(|| PauseEpisode {
+            since: Instant::now(),
+            since_at: db::now(),
+            checked: None,
+        });
+        let after = std::time::Duration::from_secs(st.cfg.server.pause_wake_seconds);
+        let fresh = e.checked.is_none_or(|c| c.elapsed() >= PAUSE_RECHECK);
+        if e.since.elapsed() < after || !fresh {
+            return Ok(());
+        }
+        e.checked = Some(Instant::now());
+        (e.since_at.clone(), e.since.elapsed().as_secs())
+    };
+    let (since_at, secs) = due;
+    let cause = view["reason"].as_str().unwrap_or("unknown").to_string();
+    let mut by_bot: std::collections::BTreeMap<String, Vec<i64>> = Default::default();
+    for (bot, id) in db::ready_bot_owned(&st.conn())? {
+        by_bot.entry(bot).or_default().push(id);
+    }
+    if by_bot.is_empty() {
+        return Ok(());
+    }
+    let key = format!("admission-pause:{since_at}");
+    let mut woke = false;
+    for (bot, ids) in by_bot {
+        let mut conn = st.conn();
+        if bot::has_wake(&conn, &bot, &key).unwrap_or(true) {
+            continue;
+        }
+        let note = format!(
+            "Task admission paused for {} min (since {since_at}): {cause}. Your ready tasks are not starting: {}. They start by themselves when it clears; act only if one cannot wait. One wake per pause.",
+            secs / 60,
+            db::ids(&ids)
+        );
+        let now = remote::epoch();
+        match bot::add_wake(
+            &mut conn,
+            &Actor::new("server"),
+            &bot,
+            now,
+            &note,
+            Some(&key),
+            now,
+        ) {
+            Ok(_) => woke = true,
+            Err(e) => eprintln!("axe server: pause wake for {bot}: {e:#}"),
+        }
+    }
+    if woke {
+        st.notifier.bump();
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct LapsedBody {
+    hold: admission::Hold,
+    #[serde(default)]
+    live_tasks: u64,
+}
+
+/// Tells a lapsed hold's holder: a note on its task (a waiting task is woken
+/// to read it) and a wake for its bot (keyed by the hold's start and end, so
+/// a repeated report wakes it once). The node reports each lapse once.
+fn hold_lapsed(st: &State, b: LapsedBody) -> Result<serde_json::Value> {
+    let h = &b.hold;
+    let note = admission::lapse_note(h, b.live_tasks);
+    eprintln!("axe server: {note}");
+    let key = format!(
+        "admission-lapsed:{}:{}",
+        h.set_at.as_deref().unwrap_or(""),
+        h.until
+    );
+    let actor = Actor::new("dispatcher");
+    let mut told = Vec::new();
+    // A holder that is gone is logged, never an error: the node reports once.
+    if let Some(id) = h.task {
+        let tell = || -> Result<()> {
+            let mut conn = st.conn();
+            let t = db::get_task(&conn, id)?;
+            if t.state == "pending" && t.not_before.is_some() {
+                // A timed wait (the holder waiting for its drain) wakes now.
+                let c = Changes {
+                    state: Some("pending".into()),
+                    note: Some(note.clone()),
+                    not_before: Some("2000-01-01T00:00:00Z".into()),
+                    ..Default::default()
+                };
+                db::set_task(&mut conn, &actor, id, &c)?;
+            } else {
+                db::append(&mut conn, &actor, id, "note", &note)?;
+            }
+            Ok(())
+        };
+        match tell() {
+            Ok(()) => told.push(format!("task {id}")),
+            Err(e) => eprintln!("axe server: lapsed hold: task {id}: {e:#}"),
+        }
+    }
+    if let Some(bot) = h.set_by.as_deref().and_then(|a| a.strip_prefix("bot:")) {
+        let now = remote::epoch();
+        match bot::add_wake(&mut st.conn(), &actor, bot, now, &note, Some(&key), now) {
+            Ok(_) => told.push(format!("bot:{bot}")),
+            Err(e) => eprintln!("axe server: lapsed hold: bot {bot}: {e:#}"),
+        }
+    }
+    st.notifier.bump();
+    Ok(json!({"ok": true, "told": told}))
 }
 
 #[derive(Deserialize)]
@@ -2573,6 +2717,9 @@ fn route(st: &State, req: &Request) -> Result<Response> {
             )?;
             *st.admission.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some((b["admission"].clone(), Instant::now()));
+            if let Err(e) = watch_pause(st) {
+                eprintln!("axe server: pause watch: {e:#}");
+            }
             // A node sample (`node_metrics.rs`); a bad one never fails the report.
             if b["sample"].is_object() {
                 let stored = serde_json::from_value(b["sample"].clone())
@@ -2646,20 +2793,26 @@ fn route(st: &State, req: &Request) -> Result<Response> {
                 &until,
                 &time::format_description::well_known::Rfc3339,
             )?;
-            if at <= time::OffsetDateTime::now_utc() {
-                bail!("--until {until} is not in the future");
-            }
+            let reason = b.reason.filter(|r| !r.trim().is_empty());
+            admission::check_window(
+                time::OffsetDateTime::now_utc(),
+                at,
+                b.long,
+                reason.as_deref(),
+            )?;
             let hold = admission::Hold {
                 until,
-                reason: b.reason,
+                reason,
                 set_at: Some(db::now()),
                 set_by: Some(b.who.actor().name),
+                task: b.task,
             };
             ok(
                 200,
                 &node_admission_job(st, json!({"kind": "admission_hold", "hold": hold}))?,
             )
         }
+        ("POST", ["api", "admission", "lapsed"]) => ok(200, &hold_lapsed(st, req.json()?)?),
         ("DELETE", ["api", "admission", "hold"]) => ok(
             200,
             &node_admission_job(st, json!({"kind": "admission_release"}))?,

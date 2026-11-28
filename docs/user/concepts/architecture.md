@@ -57,7 +57,10 @@ refunded and the class named in its note (`failure.rs`).
 optional resource gate is open, and no admission hold is set
 (`admission.rs`). Bots have their own pool and are held only at the resource
 gate's hard floor, so a full task queue never delays a bot's reply. Waiting
-tasks stay `pending` and spend nothing. `axe admission` shows why.
+tasks stay `pending` and spend nothing. `axe admission`, `axe task show` and
+`axe task list` show why; a pause or hold lasting past `[server]
+pause_wake_seconds` (10 min) wakes the owning bot of each ready task once per
+episode, naming the cause (`server.rs` `watch_pause`).
 
 **Node observability.** The node samples host CPU, memory, load, the run
 volume's free disk and its running runs by kind (task runs per project, bot
@@ -73,8 +76,12 @@ the same session. `axe task protect ID` marks the live run as inside a
 non-repeatable step (merge, deploy, migration) so the drain waits for it;
 `--clear` ends it. `axe task abort ID` force-stops a run remotely and exits zero
 only once termination is confirmed. An admission hold
-(`axe admission hold --until T`) gives a quiet queue without aborting
-anything.
+(`axe admission hold --for 10m`) gives a quiet queue without aborting
+anything. It stops every project's queue, so it is short: 30 min by default
+and at most, or up to 24 h with `--long` and a `--reason`. When it lapses the
+holder (its task or bot) is told (`admission.rs` `check_window`,
+`lapse_note`). For a non-urgent restart, wait for an idle queue without a
+hold and drain only then.
 
 **Agent environment.** Sessions get `AXE_ACTOR=agent`, `AXE_SESSION`,
 `AXE_TASK`, `AXE_SERVER`, `AXE_WORKTREE` and OpenTelemetry resource

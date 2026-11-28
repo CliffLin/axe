@@ -1084,14 +1084,23 @@ pub struct ServerConfig {
     /// Browser origins allowed to read the GET API.
     #[serde(default = "default_cors_origins")]
     pub cors_origins: Vec<String>,
+    /// How long task admission may stay paused or held before the owning
+    /// bot of each ready pending task gets one wake naming the cause.
+    #[serde(default = "default_pause_wake_seconds")]
+    pub pause_wake_seconds: u64,
 }
 
 impl Default for ServerConfig {
     fn default() -> Self {
         ServerConfig {
             cors_origins: default_cors_origins(),
+            pause_wake_seconds: default_pause_wake_seconds(),
         }
     }
+}
+
+fn default_pause_wake_seconds() -> u64 {
+    600
 }
 
 /// Effective dispatch settings for one project.

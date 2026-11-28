@@ -758,6 +758,11 @@ fn describe(cfg: &Resources, s: &Signal, path: &Path) -> String {
 /// the server relays `POST /api/admission/hold` (`Dispatcher::runtime_jobs`),
 /// so it survives restarts of either process; it ends by itself at `until`,
 /// or when `axe admission release` has the node remove the file.
+///
+/// A hold is bounded ([`check_window`]): at most [`HOLD_MAX`], or with `long`
+/// and a reason, [`HOLD_LONG_MAX`]. When it lapses the node reports it once
+/// (`POST /api/admission/lapsed`) so the holder (its task or bot) is told,
+/// then removes the file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
 pub struct Hold {
     /// RFC3339 instant the hold ends.
@@ -768,6 +773,65 @@ pub struct Hold {
     pub set_at: Option<String>,
     #[serde(default)]
     pub set_by: Option<String>,
+    /// The task whose session set the hold (`$AXE_TASK`); told when it lapses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<i64>,
+}
+
+/// The longest hold without `--long`.
+pub const HOLD_MAX: Duration = Duration::from_secs(30 * 60);
+/// The longest hold with `--long` (which also needs a reason).
+pub const HOLD_LONG_MAX: Duration = Duration::from_secs(24 * 3600);
+
+/// Refuses a hold window that is not in the future, longer than [`HOLD_MAX`]
+/// without `long`, longer than [`HOLD_LONG_MAX`], or `long` without a reason.
+pub fn check_window(
+    now: time::OffsetDateTime,
+    until: time::OffsetDateTime,
+    long: bool,
+    reason: Option<&str>,
+) -> Result<()> {
+    let secs = (until - now).whole_seconds();
+    if secs <= 0 {
+        bail!("the hold end {until} is not in the future");
+    }
+    let max = if long { HOLD_LONG_MAX } else { HOLD_MAX };
+    if secs as u64 > max.as_secs() {
+        if long {
+            bail!(
+                "a hold lasts at most {} h even with --long",
+                HOLD_LONG_MAX.as_secs() / 3600
+            );
+        }
+        bail!(
+            "a hold lasts at most {} min; it stops every project's queue. Wait for idle \
+             without a hold, or pass --long with a --reason for a longer one",
+            HOLD_MAX.as_secs() / 60
+        );
+    }
+    if long && reason.is_none_or(|r| r.trim().is_empty()) {
+        bail!("--long needs a --reason");
+    }
+    Ok(())
+}
+
+/// What the holder is told when its hold lapses with `live` task runs still
+/// running.
+pub fn lapse_note(h: &Hold, live: u64) -> String {
+    let why = h
+        .reason
+        .as_deref()
+        .map_or(String::new(), |r| format!(" ({r})"));
+    let runs = match live {
+        0 => "no task run was live".to_string(),
+        1 => "1 task run was still live".to_string(),
+        n => format!("{n} task runs were still live"),
+    };
+    format!(
+        "Admission hold{why} lapsed at {}; {runs}. The queue admits tasks again. \
+         If you still need a quiet node, wait for idle without a hold, or set a new short hold.",
+        h.until
+    )
 }
 
 /// The hold file: `$AXE_ADMISSION_HOLD`, else
@@ -810,7 +874,7 @@ impl HoldState {
         match self {
             HoldState::Active(h) => json!({
                 "until": h.until, "reason": h.reason, "set_at": h.set_at,
-                "set_by": h.set_by, "error": null,
+                "set_by": h.set_by, "task": h.task, "error": null,
             }),
             HoldState::Invalid(e) => json!({
                 "until": null, "reason": null, "set_at": null, "set_by": null, "error": e,

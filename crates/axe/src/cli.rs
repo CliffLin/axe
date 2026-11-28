@@ -1105,6 +1105,12 @@ fn admission_wait(a: &Value) -> Option<String> {
             a["reason"].as_str().unwrap_or("admission hold")
         ));
     }
+    if a["draining"] == true && a["admitting"] == false {
+        return Some(format!(
+            "{}; starts automatically after the restart",
+            a["reason"].as_str().unwrap_or("node draining")
+        ));
+    }
     if a["enabled"] != true || a["admitting"] == true {
         return None;
     }
@@ -1167,6 +1173,9 @@ fn format_hold(a: &Value) -> String {
     if let Some(by) = h["set_by"].as_str() {
         s.push_str(&format!(", set by {by}"));
     }
+    if let Some(t) = h["task"].as_i64() {
+        s.push_str(&format!(" for task {t}"));
+    }
     if let Some(at) = h["set_at"].as_str() {
         s.push_str(&format!(" at {at}"));
     }
@@ -1179,7 +1188,7 @@ fn format_admission(a: &Value) -> String {
         return format!("admission: {}\n", a["reason"].as_str().unwrap_or("unknown"));
     }
     if a["enabled"] != true {
-        let head = if a["hold"].is_null() {
+        let head = if a["hold"].is_null() && a["admitting"] != false {
             "admission: not gated (no [resources] in the node config)\n".to_string()
         } else {
             format!(
@@ -2624,16 +2633,26 @@ enum BotCmd {
 
 #[derive(Subcommand)]
 enum AdmissionCmd {
-    /// Admit no new task sessions until a time. Running sessions continue and
-    /// bot runs are unaffected. The server has the node write it: a file on
-    /// the node host ($AXE_ADMISSION_HOLD, default
-    /// ~/.local/state/axe/admission-hold.json). Replaces any current hold
+    /// Admit no new task sessions for a short window (default and most 30
+    /// min; --long with a --reason for up to 24 h). It stops every project's
+    /// queue: to restart when idle, wait for idle without a hold and hold only
+    /// for the final drain. Running sessions continue and bot runs are
+    /// unaffected. The server has the node write it: a file on the node host
+    /// ($AXE_ADMISSION_HOLD, default ~/.local/state/axe/admission-hold.json).
+    /// When it lapses, the holder (the task in $AXE_TASK, or the bot) is
+    /// told. Replaces any current hold
     Hold {
+        /// How long the hold lasts (e.g. 10m, 1h; default 30m)
+        #[arg(long = "for", conflicts_with = "until")]
+        for_: Option<String>,
         /// When the hold ends by itself (RFC3339, e.g. 2026-11-10T23:00Z, or +<n>[smhd])
         #[arg(long)]
-        until: String,
+        until: Option<String>,
         #[arg(long)]
         reason: Option<String>,
+        /// Allow a hold longer than 30 min (up to 24 h); needs --reason
+        #[arg(long)]
+        long: bool,
     },
     /// End the hold now
     Release,
@@ -5105,11 +5124,24 @@ fn run_cmd(cli: &Cli) -> Result<()> {
             ..
         } => {
             let want = match command {
-                AdmissionCmd::Hold { until, reason } => {
+                AdmissionCmd::Hold {
+                    for_,
+                    until,
+                    reason,
+                    long,
+                } => {
+                    let until = match (for_, until) {
+                        (Some(f), _) => format!("+{}", f.trim_start_matches('+')),
+                        (None, Some(u)) => u.clone(),
+                        (None, None) => format!("+{}m", crate::admission::HOLD_MAX.as_secs() / 60),
+                    };
+                    let task = std::env::var("AXE_TASK")
+                        .ok()
+                        .and_then(|t| t.parse::<i64>().ok());
                     let v: Value = client().send(
                         "POST",
                         "/api/admission/hold",
-                        json!({"until": until, "reason": reason}),
+                        json!({"until": until, "reason": reason, "long": long, "task": task}),
                     )?;
                     println!(
                         "admission hold set until {} ({})",
@@ -5357,6 +5389,15 @@ fn run_task(client: &dyn Fn() -> Client, command: &TaskCmd) -> Result<()> {
                 print_json(&tasks)?;
             } else {
                 print_table(&tasks);
+                let ready = tasks.iter().filter(|t| t.status == "pending").count();
+                if ready > 0 {
+                    // Older servers have no admission endpoint; say nothing then.
+                    if let Ok(a) = client().get::<Value>("/api/admission", &[]) {
+                        if let Some(line) = admission_wait(&a) {
+                            println!("\n{ready} pending not starting: {line}");
+                        }
+                    }
+                }
             }
         }
         TaskCmd::Show { id, json } => {

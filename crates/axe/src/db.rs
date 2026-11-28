@@ -1780,6 +1780,17 @@ pub fn pending_projects(conn: &Connection) -> Result<Vec<String>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
+/// Ready pending tasks (no unmet prerequisite, awake) owned by a bot:
+/// `(bot name, task id)` in id order.
+pub fn ready_bot_owned(conn: &Connection) -> Result<Vec<(String, i64)>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT substr(owner, 5), id FROM tasks WHERE state = 'pending' AND owner LIKE 'bot:%'
+           AND {NO_UNMET} AND {AWAKE} ORDER BY id"
+    ))?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn in_progress_claims(conn: &Connection, prefix: &str) -> Result<Vec<(i64, String)>> {
     let mut stmt = conn.prepare(
         "SELECT id, claimed_by FROM tasks

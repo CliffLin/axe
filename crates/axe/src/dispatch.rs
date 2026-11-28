@@ -122,6 +122,8 @@ pub struct Dispatcher {
     hold_path: PathBuf,
     /// Hold reason last written to the journal, so only changes are logged.
     hold_logged: Option<String>,
+    /// When to retry reporting a lapsed hold after a failed report.
+    lapse_retry: Option<Instant>,
     /// Live bot runs, in their own pool (see `dispatch/bots.rs`).
     bots: Vec<bots::BotRun>,
     /// Claimed bot runs whose voice messages are being transcribed before
@@ -389,6 +391,7 @@ impl Dispatcher {
             reported: None,
             hold_path: admission::hold_path(),
             hold_logged: None,
+            lapse_retry: None,
             bots: Vec::new(),
             preparing: Vec::new(),
             stt_dir: crate::transcribe::default_dir(),
@@ -845,7 +848,38 @@ impl Dispatcher {
             }
             self.hold_logged = reason;
         }
+        if let admission::HoldState::Expired(h) = &hold {
+            self.hold_lapsed(h);
+        }
         hold
+    }
+
+    /// Reports a lapsed hold to the server once, so its holder is told, then
+    /// removes the file. A failed report is retried a minute later; the
+    /// expired file admits meanwhile.
+    fn hold_lapsed(&mut self, h: &admission::Hold) {
+        if self.lapse_retry.is_some_and(|at| Instant::now() < at) {
+            return;
+        }
+        let body = json!({"hold": h, "live_tasks": self.live_tasks()});
+        match self
+            .store
+            .client
+            .send::<serde_json::Value>("POST", "/api/admission/lapsed", body)
+        {
+            Ok(_) => {
+                self.lapse_retry = None;
+                if let Err(e) = admission::remove_hold(&self.hold_path) {
+                    eprintln!("axe admission: {e:#}");
+                }
+            }
+            Err(e) => {
+                if self.lapse_retry.is_none() {
+                    eprintln!("axe admission: lapsed hold report failed: {e:#}");
+                }
+                self.lapse_retry = Some(Instant::now() + Duration::from_secs(60));
+            }
+        }
     }
 
     /// Latest resource admission status, as reported to the server.
@@ -952,7 +986,8 @@ impl Dispatcher {
         // So is a hold being set, released or expiring.
         let hold = self.hold();
         let runtimes = self.runtimes.heartbeat(|n| self.in_use(n), now_unix());
-        let held = json!([hold.json(), runtimes]);
+        let draining = self.store.draining.load(Ordering::SeqCst);
+        let held = json!([hold.json(), runtimes, draining]);
         // A due node sample rides on the report (`node_metrics.rs`).
         let sample = self.node_sample();
         if sample.is_none()
@@ -968,6 +1003,20 @@ impl Dispatcher {
         };
         let mut view = admission::view(&self.admission);
         admission::apply_hold(&mut view, &hold);
+        if draining {
+            // A drain admits no new task session either: say so first.
+            let why = "node draining for a restart";
+            let reason = match view["reason"]
+                .as_str()
+                .filter(|_| view["admitting"] == false)
+            {
+                Some(r) => format!("{why}; {r}"),
+                None => why.to_string(),
+            };
+            view["admitting"] = json!(false);
+            view["reason"] = json!(reason);
+            view["draining"] = json!(true);
+        }
         view["pools"] = self.pools();
         view["runtimes"] = runtimes;
         view["forms"] = self.form_key.clone();
