@@ -2301,9 +2301,9 @@ enum RoutineCmd {
         #[arg(long)]
         file: PathBuf,
     },
-    /// Stop creating tasks; nothing accumulates while paused
+    /// Stop creating tasks until resumed
     Pause { id: i64 },
-    /// Create tasks again from the next occurrence
+    /// Create tasks again after a pause
     Resume { id: i64 },
     /// Archive a routine: it creates no more tasks; its history stays
     Rm { id: i64 },
