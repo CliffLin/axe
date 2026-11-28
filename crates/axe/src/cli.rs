@@ -2791,6 +2791,14 @@ enum AskCmd {
         #[arg(long)]
         file: Option<PathBuf>,
     },
+    /// Accept the current recommendation of each ask named that nobody
+    /// rated yet, as the owner's rating (the retro card's accept button);
+    /// asks without a recommendation stay unrated
+    Accept {
+        /// t<task>.<episode> (or a task id: its latest episode) or m<message>
+        #[arg(required = true)]
+        asks: Vec<String>,
+    },
     /// Asks, rated and wasted-ask share per bot, per kind and overall, per
     /// week, and how often recommendations were accepted, agreed with or
     /// overridden (JSON)
@@ -3137,6 +3145,11 @@ fn run_ask(c: &Client, command: &AskCmd) -> Result<()> {
             for a in &asks {
                 println!("{}", format_ask(a));
             }
+        }
+        AskCmd::Accept { asks } => {
+            let v: Value = c.send("POST", "/api/asks/accept", json!({ "asks": asks }))?;
+            let n = v["accepted"].as_u64().unwrap_or(0);
+            println!("accepted {n} rec{}", if n == 1 { "" } else { "s" });
         }
         AskCmd::Stats {
             since,

@@ -2386,6 +2386,22 @@ fn route(st: &State, req: &Request) -> Result<Response> {
                 .map_err(|e| HttpError(400, format!("{e:#}")))?;
             ok(200, &a)
         }
+        // The retro card's accept button: the owner takes the current
+        // recommendation of each unrated ask named (`Axe::accept_recs`).
+        ("POST", ["api", "asks", "accept"]) => {
+            #[derive(Deserialize)]
+            struct Accept {
+                asks: Vec<String>,
+                #[serde(flatten)]
+                who: Who,
+            }
+            let b: Accept = req.json()?;
+            let items = crate::ask::recs_of(&st.conn(), &b.asks)
+                .map_err(|e| HttpError(400, format!("{e:#}")))?;
+            let n = crate::core::Axe::accept_recs(st, &b.who.actor(), &items)
+                .map_err(|e| HttpError(400, format!("{e:#}")))?;
+            ok(200, &serde_json::json!({ "accepted": n }))
+        }
         ("GET", ["api", "stats", "flow"]) => {
             let now = crate::routine::now();
             let project = req

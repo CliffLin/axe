@@ -1088,6 +1088,32 @@ fn cli_recommends_one_or_many() {
     let v: Value = serde_json::from_str(&srv.ok(&["ask", "stats", "--since", "7d"])).unwrap();
     assert_eq!(v["overall"]["recommended"], 2);
     assert_eq!(v["overall"]["rated"], 0);
+
+    // The retro card's accept button over the API: the current recs become
+    // the owner's ratings; one already rated keeps its rating.
+    srv.ok(&["ask", "rate", &format!("t{}.1", ids[1]), "should_not_exist"]);
+    let out = srv.ok(&[
+        "ask",
+        "accept",
+        &format!("t{}.1", ids[0]),
+        &ids[1].to_string(),
+    ]);
+    assert_eq!(out.trim(), "accepted 1 rec", "{out}");
+    let list: Vec<Value> = serde_json::from_str(&srv.ok(&["ask", "list", "--json"])).unwrap();
+    let of = |id: i64| {
+        list.iter()
+            .find(|a| a["id"] == format!("t{id}.1"))
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(of(ids[0])["rating"], "could_decide");
+    assert_eq!(of(ids[0])["accepted"], true);
+    assert_eq!(of(ids[1])["rating"], "should_not_exist");
+    assert!(of(ids[1])["accepted"].is_null());
+    let again = srv.ok(&["ask", "accept", &format!("t{}.1", ids[0])]);
+    assert_eq!(again.trim(), "accepted 0 recs", "{again}");
+    let bad = srv.run(&["ask", "accept", "m999999"]);
+    assert!(!bad.status.success());
 }
 
 #[test]

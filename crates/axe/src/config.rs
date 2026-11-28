@@ -833,6 +833,13 @@ pub struct Telegram {
     /// or hit its limit); default the first `[[telegram.bot]]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ops_bot: Option<String>,
+    /// The web portal as the owner's phone reaches it, e.g.
+    /// `http://axe.example`: the board pin's "Web board" button and its
+    /// "+N more" links open the bot's Board tab there. Unset (the default):
+    /// the pin has no web links, for an install whose owner cannot reach the
+    /// web portal, even when `[blobs] public_url` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_url: Option<String>,
 }
 
 /// The retired `telegram.retro` table (one global retro slot, and a home

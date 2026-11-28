@@ -6,7 +6,8 @@
 //! The text fits Telegram's limit: when it would not, lines are left out in
 //! this order until it does: Done today, then the item sections from the
 //! bottom, then Review from the bottom, and Decide from the bottom only as a
-//! last resort. A "+N more" line links the web board, which has no limit.
+//! last resort. A "+N more" line links the web board, which has no limit,
+//! when the install has one (`[telegram] web_url`).
 use chrono::TimeZone;
 use serde_json::{json, Value};
 

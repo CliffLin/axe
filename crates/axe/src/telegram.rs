@@ -570,6 +570,9 @@ pub struct TgBot {
     id: Mutex<Option<i64>>,
     /// The server's public URL, for the goal pins' links to the web goal page.
     web: Option<String>,
+    /// `[telegram] web_url`: the web portal the board pin links to (its Web
+    /// board button and "+N more"); `None`: no such links.
+    board_web: Option<String>,
 }
 
 #[derive(Default)]
@@ -756,6 +759,7 @@ impl Gateway {
                     username: Mutex::new(None),
                     id: Mutex::new(None),
                     web: web.clone(),
+                    board_web: cfg.web_url.clone(),
                 }),
             );
         }
@@ -3203,9 +3207,10 @@ fn view_pin(
     };
     let model = store.board(&name, Some(since), web)?;
     let menu = cur.and_then(|m| m.flags["board_menu"].as_str());
-    let text = tg_board::render(&model, t, tz, web);
+    let board_web = b.board_web.as_deref();
+    let text = tg_board::render(&model, t, tz, board_web);
     let kb = if v.keyboard {
-        tg_board::keyboard(&model, menu, web)
+        tg_board::keyboard(&model, menu, board_web)
     } else {
         json!({"inline_keyboard": []})
     };

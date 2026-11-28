@@ -255,3 +255,159 @@ fn cli_reaches_the_server_only_through_the_api() {
     }
     assert!(errors.is_empty(), "{}", errors.join("\n"));
 }
+
+/// The `core::Axe` methods `core.rs` declares.
+fn axe_methods() -> Vec<String> {
+    let text = src("core.rs");
+    let start = text.find("pub trait Axe").expect("core.rs: pub trait Axe");
+    let body = &text[start..];
+    let end = body.find("\n}\n").expect("core.rs: end of trait Axe");
+    body[..end]
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix("fn "))
+        .map(|r| r.split(['(', '<']).next().unwrap_or("").to_string())
+        .collect()
+}
+
+/// Each `core::Axe` method `telegram.rs` calls (`store.<method>(`).
+fn telegram_axe_calls() -> std::collections::BTreeSet<String> {
+    let methods = axe_methods();
+    let mut called = std::collections::BTreeSet::new();
+    for (_, l) in code_lines("telegram.rs") {
+        for (i, _) in l.match_indices("store.") {
+            let rest = &l[i + "store.".len()..];
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .collect();
+            if rest[name.len()..].starts_with('(') && methods.contains(&name) {
+                called.insert(name);
+            }
+        }
+    }
+    called
+}
+
+/// `(Axe method, its HTTP route arm in server.rs)`: an action or query the
+/// owner can take in Telegram has a twin on the API, so the CLI and the web
+/// can do it too (store doc harvis/research/20261128-axe-core-interface-review.md,
+/// step P1).
+const TWINS: &[(&str, &str)] = &[
+    ("accept_recs", r#"("POST", ["api", "asks", "accept"])"#),
+    ("rate", r#"("POST", ["api", "asks", id, "rate"])"#),
+    ("ratings", r#"("GET", ["api", "asks"])"#),
+    ("bot_retro", r#"("GET", ["api", "asks", "retro"])"#),
+    ("bot_edit", r#"("PATCH", ["api", "bots", name])"#),
+    ("get_bot", r#"("GET", ["api", "bots", name])"#),
+    ("add_wake", r#"("POST", ["api", "bots", name, "wakes"])"#),
+    ("runtimes", r#"("GET", ["api", "runtimes"])"#),
+    ("runtime_add", r#"("POST", ["api", "runtimes"])"#),
+    ("runtime_remove", r#"("DELETE", ["api", "runtimes", name])"#),
+    ("view", r#"("GET", ["api", "views", view])"#),
+    ("form_submit", r#"("POST", ["api", "forms", id, "submit"])"#),
+    ("task_exists", r#"("GET", ["api", "tasks", id])"#),
+    ("board", r#"("GET", ["api", "bots", name, "board"])"#),
+    (
+        "board_state",
+        r#"("POST", ["api", "bots", name, "board", "items", id, action @ ("done" | "drop" | "reopen")])"#,
+    ),
+    (
+        "board_park",
+        r#"("POST", ["api", "bots", name, "board", "park"])"#,
+    ),
+    (
+        "board_view_set",
+        r#"("PUT", ["api", "bots", name, "board", "views", channel, chat])"#,
+    ),
+];
+
+/// `core::Axe` methods Telegram calls that are the channel's own
+/// bookkeeping (its messages, flags, cards, pins, voice acks, the board's
+/// pins and the loops' clock): no API twin.
+const CHANNEL_ONLY: &[&str] = &[
+    // Messages and their flags.
+    "bot_id",
+    "bound_name",
+    "message",
+    "message_at",
+    "record_message",
+    "record_inbound",
+    "record_press",
+    "record_reaction",
+    "record_edit",
+    "record_pin",
+    "mark_deleted",
+    "set_text_edited",
+    "set_flag",
+    "live_chats",
+    "last_bot_event",
+    "bot_event",
+    "attention_since",
+    "bot_timezone",
+    // Cards and voice acks.
+    "card_needs",
+    "close_card",
+    "claim_close",
+    "stale_task_cards",
+    "parked_cards",
+    "open_runtime_cards",
+    "mark_runtime_alert",
+    "due_voice_acks",
+    "settle_voice_ack",
+    "last_retro",
+    "previous_retro",
+    "form_close",
+    // Board pins.
+    "board_home",
+    "board_pins",
+    "board_view_default",
+    "set_board_text",
+    "drop_board_pin",
+    "legacy_pins",
+    "clear_legacy_pin",
+    // The gateway loops.
+    "stopping",
+    "seq",
+    "wait_changed",
+];
+
+#[test]
+fn every_core_action_telegram_calls_has_an_api_route() {
+    // Route arms, rustfmt's line breaks and trailing commas aside.
+    let flat = |s: &str| s.split_whitespace().collect::<String>().replace(",)", ")");
+    let server = flat(&src("server.rs"));
+    let called = telegram_axe_calls();
+    let mut errors = Vec::new();
+    for m in &called {
+        let twin = TWINS.iter().find(|(t, _)| t == m);
+        match (twin, CHANNEL_ONLY.contains(&m.as_str())) {
+            (Some(_), true) => errors.push(format!(
+                "{m}: in both TWINS and CHANNEL_ONLY in tests/layering.rs"
+            )),
+            (None, false) => errors.push(format!(
+                "telegram.rs calls Axe::{m} with no API twin: add its route to server.rs \
+                 and to TWINS (or, if it is channel bookkeeping, to CHANNEL_ONLY)"
+            )),
+            (Some((_, route)), false) => {
+                if !server.contains(&flat(route)) {
+                    errors.push(format!(
+                        "Axe::{m}, which telegram.rs calls, has no route {route} in server.rs"
+                    ));
+                }
+            }
+            (None, true) => {}
+        }
+    }
+    for m in TWINS
+        .iter()
+        .map(|(m, _)| *m)
+        .chain(CHANNEL_ONLY.iter().copied())
+    {
+        if !called.contains(m) {
+            errors.push(format!(
+                "stale entry {m}: telegram.rs no longer calls it; drop it from tests/layering.rs"
+            ));
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}
