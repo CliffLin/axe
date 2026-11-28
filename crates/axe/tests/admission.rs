@@ -627,6 +627,7 @@ fn hold_file_states_and_fail_closed_parsing() {
         reason: Some("cutover".into()),
         set_at: None,
         set_by: Some("agent".into()),
+        task: None,
     };
     write_hold(&path, &hold).unwrap();
     assert_eq!(read_hold(&path, now), HoldState::Active(hold.clone()));
@@ -681,4 +682,48 @@ fn hold_file_states_and_fail_closed_parsing() {
         }
     )
     .is_err());
+}
+
+#[test]
+fn hold_windows_are_bounded() {
+    use axe::admission::{check_window, lapse_note, Hold};
+    use time::macros::datetime;
+    let now = datetime!(2026-11-28 14:00 UTC);
+    let at = |m: i64| now + time::Duration::minutes(m);
+    assert!(check_window(now, at(30), false, None).is_ok());
+    assert!(check_window(now, at(1), false, Some("drain")).is_ok());
+    for (end, long, reason, want) in [
+        (at(0), false, None, "not in the future"),
+        (at(-5), false, None, "not in the future"),
+        (at(31), false, Some("x"), "at most 30 min"),
+        (at(7 * 60), false, Some("x"), "pass --long with a --reason"),
+        (at(60), true, None, "--long needs a --reason"),
+        (at(60), true, Some("  "), "--long needs a --reason"),
+        (at(25 * 60), true, Some("x"), "at most 24 h"),
+    ] {
+        let e = check_window(now, end, long, reason)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains(want), "{end} {long} {reason:?}: {e}");
+    }
+    assert!(check_window(now, at(24 * 60), true, Some("cutover")).is_ok());
+
+    let h = Hold {
+        until: "2026-11-28T14:30:00Z".into(),
+        reason: Some("drain".into()),
+        set_at: None,
+        set_by: Some("agent".into()),
+        task: Some(7),
+    };
+    assert_eq!(
+        lapse_note(&h, 2),
+        "Admission hold (drain) lapsed at 2026-11-28T14:30:00Z; 2 task runs were still live. \
+         The queue admits tasks again. If you still need a quiet node, wait for idle without a \
+         hold, or set a new short hold."
+    );
+    assert!(lapse_note(&h, 1).contains("; 1 task run was still live."));
+    // The holder task survives the file round trip; old files have none.
+    let v: Hold = serde_json::from_str(r#"{"until":"2026-11-28T14:30:00Z"}"#).unwrap();
+    assert_eq!(v.task, None);
+    assert_eq!(serde_json::to_value(&h).unwrap()["task"], 7);
 }
