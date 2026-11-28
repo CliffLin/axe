@@ -97,9 +97,14 @@ fn usage_errors_list_what_the_command_takes_and_its_help() {
         "{err}"
     );
 
-    // An unknown flag after a global flag with a value.
-    let err = stderr(&srv, &["--actor", "a", "task", "list", "--limit", "5"]);
-    assert!(err.contains("`axe task list` takes:"), "{err}");
+    // An unknown flag after a global flag with a value, before or after the noun.
+    for args in [
+        &["--actor", "a", "task", "list", "--limit", "5"][..],
+        &["task", "--actor", "a", "list", "--limit", "5"],
+    ] {
+        let err = stderr(&srv, args);
+        assert!(err.contains("`axe task list` takes:"), "{args:?}: {err}");
+    }
 
     // The top level: the help sections, names only.
     let err = stderr(&srv, &["finish", "7"]);

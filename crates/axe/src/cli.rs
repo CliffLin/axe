@@ -4908,7 +4908,11 @@ fn error_guide(root: &clap::Command, path: &[String]) -> String {
     }
     let args: Vec<&clap::Arg> = cmd
         .get_arguments()
-        .filter(|a| !a.is_hide_set() && !matches!(a.get_id().as_str(), "help" | "version"))
+        .filter(|a| {
+            !a.is_hide_set()
+                && !a.is_global_set()
+                && !matches!(a.get_id().as_str(), "help" | "version")
+        })
         .collect();
     if !args.is_empty() {
         out.push_str(&format!("`{full}` takes:\n"));
@@ -4951,7 +4955,9 @@ fn error_guide(root: &clap::Command, path: &[String]) -> String {
 /// Parses the command line. A usage error prints clap's message, then what
 /// the command takes and the `--help` to read, and exits 2.
 fn parse_cli() -> Cli {
-    let root = command();
+    let mut root = command();
+    // Built, so every subcommand also lists the global flags (`--actor`).
+    root.build();
     let matches = root
         .clone()
         .try_get_matches()
