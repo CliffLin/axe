@@ -2278,10 +2278,10 @@ fn run_service(c: &Client, command: ServiceCmd) -> Result<()> {
 
 #[derive(Subcommand)]
 enum RoutineCmd {
+    /// Every routine with its schedule and state
     List,
-    Show {
-        id: i64,
-    },
+    /// One routine: its template, schedule and state
+    Show { id: i64 },
     /// Create a routine from a complete JSON template. Fields: name,
     /// project, cron, timezone (default UTC), title, detail, and optionally
     /// agent, workload, owner, repos and labels. owner, repos and labels set
@@ -2301,26 +2301,25 @@ enum RoutineCmd {
         #[arg(long)]
         file: PathBuf,
     },
-    Pause {
-        id: i64,
-    },
-    Resume {
-        id: i64,
-    },
-    Rm {
-        id: i64,
-    },
+    /// Stop creating tasks; nothing accumulates while paused
+    Pause { id: i64 },
+    /// Create tasks again from the next occurrence
+    Resume { id: i64 },
+    /// Archive a routine: it creates no more tasks; its history stays
+    Rm { id: i64 },
     /// Retry with the same key to return the same task
     Trigger {
         id: i64,
         #[arg(long)]
         key: String,
     },
+    /// The tasks it created, newest first (--before ID pages)
     Tasks {
         id: i64,
         #[arg(long)]
         before: Option<i64>,
     },
+    /// Its event log (saves, state changes, triggers, skipped pre-checks), newest first
     Log {
         id: i64,
         #[arg(long)]
@@ -2336,6 +2335,7 @@ enum BotCmd {
         #[arg(long)]
         file: PathBuf,
     },
+    /// Every bot with its state
     List {
         #[arg(long)]
         json: bool,

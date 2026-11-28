@@ -206,9 +206,7 @@ fn authenticated_api_and_cli() {
     let r: Value =
         serde_json::from_str(&s.ok(&["routine", "trigger", &id, "--key", "acceptance"])).unwrap();
     assert!(r["task_id"].is_number());
-    for action in [
-        "list", "show", "history", "events", "pause", "resume", "archive",
-    ] {
+    for action in ["list", "show", "tasks", "log", "pause", "resume", "rm"] {
         let mut args = vec!["routine", action];
         if action != "list" {
             args.push(&id);
