@@ -487,7 +487,7 @@ fn cli_drives_goals_through_the_api() {
     let bot_file = dir.path().join("bot.json");
     for b in ["a", "b"] {
         std::fs::write(&bot_file, format!(r#"{{"name":"{b}","project":"p"}}"#)).unwrap();
-        srv.ok(&["bot", "create", "--file", bot_file.to_str().unwrap()]);
+        srv.ok(&["bot", "add", "--file", bot_file.to_str().unwrap()]);
     }
     let goal_file = dir.path().join("goal.json");
     std::fs::write(
@@ -501,13 +501,13 @@ fn cli_drives_goals_through_the_api() {
         c.output().unwrap()
     };
     let gf = goal_file.to_str().unwrap();
-    let out = as_bot(&["goal", "propose", "--file", gf]);
+    let out = as_bot(&["goal", "add", "--file", gf]);
     assert!(!out.status.success());
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("--owner-ref"),
         "{out:?}"
     );
-    let out = as_bot(&["goal", "propose", "--file", gf, "--owner-ref", "msg #1"]);
+    let out = as_bot(&["goal", "add", "--file", gf, "--owner-ref", "msg #1"]);
     assert!(out.status.success(), "{out:?}");
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("g  proposed  p  bots=a,b"));
 
@@ -517,9 +517,27 @@ fn cli_drives_goals_through_the_api() {
     let out = as_bot(&["goal", "record", "g", "--kind", "hypothesis", "H1"]);
     assert!(out.status.success(), "{out:?}");
 
-    let id = srv.ok(&["add", "--project", "p", "--title", "t", "--goal", "g"]);
+    let id = srv.ok(&[
+        "task",
+        "add",
+        "--project",
+        "p",
+        "--title",
+        "t",
+        "--goal",
+        "g",
+    ]);
     let id = id.trim();
-    let out = srv.run(&["add", "--project", "p", "--title", "t", "--goal", "nope"]);
+    let out = srv.run(&[
+        "task",
+        "add",
+        "--project",
+        "p",
+        "--title",
+        "t",
+        "--goal",
+        "nope",
+    ]);
     assert!(!out.status.success());
     srv.ok(&["goal", "record", "g", "--kind", "test", "--task", id, "T1"]);
 
@@ -543,10 +561,10 @@ fn cli_drives_goals_through_the_api() {
     let listed = srv.ok(&["goal", "list", "--bot", "b", "--state", "active"]);
     assert!(listed.starts_with("g  active"), "{listed}");
 
-    srv.ok(&["set", id, "--goal", "none"]);
+    srv.ok(&["task", "set", id, "--goal", "none"]);
     let show = srv.get("/api/goals/g");
     assert_eq!(show["tasks"], serde_json::json!([]));
-    let log = srv.ok(&["log", id]);
+    let log = srv.ok(&["task", "log", id]);
     assert!(log.lines().any(|l| l.ends_with(" human goal g")), "{log}");
     assert!(log.lines().any(|l| l.ends_with(" human goal")), "{log}");
 
@@ -567,7 +585,7 @@ fn cli_drives_goals_through_the_api() {
         "w",
     ]);
     let out = srv.ok(&[
-        "bot", "schedule", "--bot", "a", "edit", "probe", "--goal", "none", "--why", "w",
+        "bot", "schedule", "--bot", "a", "set", "probe", "--goal", "none", "--why", "w",
     ]);
     assert!(!out.contains("[goal"), "{out}");
     srv.ok(&[

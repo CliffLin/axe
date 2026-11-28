@@ -129,7 +129,7 @@ export function ServiceList({
             <ListEmpty
               total={rows.length}
               noun="services"
-              empty="No services yet: a bot declares one with axe service add"
+              empty="No services yet: a bot declares one with axe service set"
               onClear={onClearFilters}
             />
           )}
@@ -336,7 +336,7 @@ function ServiceLogs({ base, s }: { base: string; s: Service }) {
   return (
     <PaneSection
       title="Recent logs"
-      note={<>Last 100 lines from the node · axe service logs {s.name} --bot {s.bot}</>}
+      note={<>Last 100 lines from the node · axe service log {s.name} --bot {s.bot}</>}
     >
       {session.read === null ? (
         <Skeleton label="Checking the read session…" lines={2} />

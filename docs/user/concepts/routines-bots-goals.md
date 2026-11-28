@@ -32,7 +32,7 @@ code gains no branches for them.
 - **Services** (`axe service`, `service.rs`, `dispatch/services.rs`) are
   long-running processes a bot declares: name, shell command, cwd (default
   the bot's run folder), env and restart policy (`always`, `on-failure`,
-  `never`). `axe service add <name> --command <cmd> [--cwd D] [--env K=V]
+  `never`). `axe service set <name> --command <cmd> [--cwd D] [--env K=V]
   [--restart P]`, `list`, `start`, `stop`, `logs [-n N]` and `remove`, with
   `--bot` defaulting to `$AXE_BOT`. The server stores the declarations; a
   long-running `axe node` runs every enabled one as its own child process

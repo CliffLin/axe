@@ -201,8 +201,7 @@ fn authenticated_api_and_cli() {
         ureq::post(&format!("{}/api/routines", s.url)).send_json(json!({"template":template()}));
     assert!(no.unwrap_err().to_string().contains("401"));
     let r: Value =
-        serde_json::from_str(&s.ok(&["routine", "save", "--file", file.to_str().unwrap()]))
-            .unwrap();
+        serde_json::from_str(&s.ok(&["routine", "add", "--file", file.to_str().unwrap()])).unwrap();
     let id = r["id"].to_string();
     let r: Value =
         serde_json::from_str(&s.ok(&["routine", "trigger", &id, "--key", "acceptance"])).unwrap();
@@ -291,7 +290,7 @@ fn template_sets_owner_repos_and_labels() {
     ] {
         assert!(routine::save(&mut c, &a, None, &bad, 0).is_err());
     }
-    // The JSON shape `axe routine save --file` reads.
+    // The JSON shape `axe routine add --file` reads.
     let parsed: Template = serde_json::from_value(json!({
         "name": "n", "project": "p", "cron": "* * * * *", "title": "t",
         "detail": "d", "owner": "o", "repos": ["axe"], "labels": ["l"]

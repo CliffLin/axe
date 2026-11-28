@@ -39,7 +39,7 @@ Budgets are weekly: `budget_cost_week` in USD, `budget_attention_week` in
 owner interventions. `bots` lists other bots to attach (needs `--owner-ref`);
 you are attached automatically.
 
-Run `axe goal propose --file goal.json`, then send the owner one Go card.
+Run `axe goal add --file goal.json`, then send the owner one Go card.
 Only the owner activates (`axe goal activate`); never activate or edit intent,
 deadline or budget without the owner's explicit word, cited with `--owner-ref`.
 

@@ -333,6 +333,7 @@ fn the_dispatcher_records_runtime_and_classes_are_validated() {
 fn escalate_requires_a_class() {
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_axe"))
         .args([
+            "task",
             "escalate",
             "1",
             "--blocked",

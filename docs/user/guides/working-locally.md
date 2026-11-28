@@ -12,7 +12,7 @@ the node's own builder (`run_workspace.rs`, `Mode::Local`): the same
 worktrees of this machine's clones (`[repos.<name>] path`, else
 `<workspace_root>/<name>`, cloned on first use from the repo's clone URL:
 `[repos.<name>] url`, else the server's repo registry, so a machine with no
-`[repos]` entries works for any repo registered with `axe repo add`). The
+`[repos]` entries works for any repo registered with `axe repo set`). The
 default folder is `~/axe/task-<id>` or `~/axe/bot-<name>`. It claims nothing
 and records no run, and refuses an `in_progress` task: hold it first. A
 missing task branch starts from `origin` when a run pushed it; worktrees are
@@ -25,7 +25,7 @@ store, based on the version it was built from, then rebuilds the folder. When
 the store moved on, the edit is kept, the store's copy is written next to it
 as `<file>.store` and sync exits non-zero: merge, delete the copy and sync
 again. Generated files and new files are never sent (create docs with
-`axe doc put`), and repo changes go through git as usual (`workspace.rs`).
+`axe doc set`), and repo changes go through git as usual (`workspace.rs`).
 Both read the server without retries and give a host lookup 10s, so a network
 failure ends the command at once and names the server and the step. A build
 that did not finish (a failed clone or fetch, say) resumes when run again,

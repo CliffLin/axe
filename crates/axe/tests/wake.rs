@@ -168,6 +168,7 @@ fn cli_verbs_enforce_the_worker_protocol() {
     let srv = Server::start(dir.path());
     let id = srv
         .ok(&[
+            "task",
             "add",
             "--project",
             "orchid",
@@ -180,6 +181,7 @@ fn cli_verbs_enforce_the_worker_protocol() {
         .to_string();
     let other = srv
         .ok(&[
+            "task",
             "add",
             "--project",
             "orchid",
@@ -199,6 +201,7 @@ fn cli_verbs_enforce_the_worker_protocol() {
 
     // Escalate refuses an incomplete block note and writes the three-line format.
     let out = srv.run(&[
+        "task",
         "escalate",
         &id,
         "--blocked",
@@ -212,6 +215,7 @@ fn cli_verbs_enforce_the_worker_protocol() {
     ]);
     assert!(!out.status.success());
     srv.ok(&[
+        "task",
         "escalate",
         &id,
         "--blocked",
@@ -226,33 +230,51 @@ fn cli_verbs_enforce_the_worker_protocol() {
     let t = show(&id);
     assert_eq!(t["state"].as_str(), Some("escalated"));
     assert!(t["owner"].is_null());
-    let log = srv.ok(&["log", &id, "--full"]);
+    let log = srv.ok(&["task", "log", &id, "--full"]);
     assert!(log.contains(
         "blocked: needs a decision\nresolver: owner: pick A or B\nresume: decision recorded"
     ));
 
     // Wait on another task: pending with an edge, shown as a dependency wait.
-    srv.ok(&["wait", &id, "--on", &other, "--note", "needs #p first"]);
+    srv.ok(&[
+        "task",
+        "wait",
+        &id,
+        "--on",
+        &other,
+        "--note",
+        "needs #p first",
+    ]);
     let t = show(&id);
     assert_eq!(t["state"].as_str(), Some("pending"));
     assert_eq!(t["waiting_on"][0].as_i64(), other.parse().ok());
     let deps_label = format!("blocked (deps #{other})");
-    let shown = srv.ok(&["show", &id]);
+    let shown = srv.ok(&["task", "show", &id]);
     assert!(
         shown.contains(&format!("state: {deps_label} (stored pending)\n")),
         "{shown}"
     );
-    assert!(srv.ok(&["list"]).contains(&deps_label));
+    assert!(srv.ok(&["task", "list"]).contains(&deps_label));
 
     // Wait for a duration: pending, asleep, listed as waiting until <time>.
-    srv.ok(&["deps", &id, "--remove", &other]);
-    srv.ok(&["wait", &id, "--for", "2h", "--note", "check rollout"]);
+    srv.ok(&["task", "deps", &id, "--remove", &other]);
+    srv.ok(&[
+        "task",
+        "wait",
+        &id,
+        "--for",
+        "2h",
+        "--note",
+        "check rollout",
+    ]);
     let t = show(&id);
     assert_eq!(t["state"].as_str(), Some("pending"));
     assert!(t["not_before"].as_str().is_some());
     let wake = t["not_before"].as_str().unwrap();
-    assert!(srv.ok(&["list"]).contains(&format!("waiting until {wake}")));
-    let shown = srv.ok(&["show", &id]);
+    assert!(srv
+        .ok(&["task", "list"])
+        .contains(&format!("waiting until {wake}")));
+    let shown = srv.ok(&["task", "show", &id]);
     assert!(
         shown.contains(&format!("state: waiting until {wake} (stored pending)\n")),
         "{shown}"
@@ -261,19 +283,32 @@ fn cli_verbs_enforce_the_worker_protocol() {
     assert!(shown.contains("not_before: "));
 
     // A timed wait with --until reads the same in show and list.
-    srv.ok(&["wait", &id, "--until", "+3h", "--note", "check again"]);
+    srv.ok(&[
+        "task",
+        "wait",
+        &id,
+        "--until",
+        "+3h",
+        "--note",
+        "check again",
+    ]);
     let wake = show(&id)["not_before"].as_str().unwrap().to_string();
-    assert!(srv.ok(&["list"]).contains(&format!("waiting until {wake}")));
-    let shown = srv.ok(&["show", &id]);
+    assert!(srv
+        .ok(&["task", "list"])
+        .contains(&format!("waiting until {wake}")));
+    let shown = srv.ok(&["task", "show", &id]);
     assert!(
         shown.contains(&format!("state: waiting until {wake} (stored pending)\n")),
         "{shown}"
     );
 
     // --on and --until are exclusive, and one wait kind is required.
-    assert!(!srv.run(&["wait", &id, "--note", "x"]).status.success());
     assert!(!srv
-        .run(&["wait", &id, "--on", &other, "--until", "+1h", "--note", "x"])
+        .run(&["task", "wait", &id, "--note", "x"])
+        .status
+        .success());
+    assert!(!srv
+        .run(&["task", "wait", &id, "--on", &other, "--until", "+1h", "--note", "x"])
         .status
         .success());
 }

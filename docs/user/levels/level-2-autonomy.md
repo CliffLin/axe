@@ -23,7 +23,7 @@ outcomes, not activity.
 
 | Need | Primitive | Start with |
 |---|---|---|
-| A durable outcome with limits | [Goal](../primitives/goal.md) | `axe goal propose`, `axe goal activate` |
+| A durable outcome with limits | [Goal](../primitives/goal.md) | `axe goal add`, `axe goal activate` |
 | The agents that pursue it | [Bot](../primitives/bot.md) | `axe goal join`, `axe bot schedule add` |
 | The experiments | [Task](../primitives/task.md), [Routine](../primitives/routine.md) | `axe task add --goal <name>` |
 | What was learned | [Goal](../primitives/goal.md) | `axe goal show`, `axe goal log` |

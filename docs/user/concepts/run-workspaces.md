@@ -21,20 +21,20 @@ or on the server), before building the worktree; concurrent first uses clone
 once, and the run's `run_start` event lists it in `repos_cloned`
 (`worktree::ensure_clone_from`). The URL is `[repos.<name>] url` when this
 machine's config sets one, else the server's repo registry
-(`worktree::clone_url`, `repo.rs`): `axe repo add <name> <url>
-[--default-branch B]`, `axe repo ls`, `axe repo show <name>`, `axe repo rm
+(`worktree::clone_url`, `repo.rs`): `axe repo set <name> <url>
+[--default-branch B]`, `axe repo list`, `axe repo show <name>`, `axe repo rm
 <name>` (writes need the token; a URL with embedded credentials or a leading
 `-` is refused, as in config). `path` stays local. A missing clone with no URL
-stops the run with that reason, pointing at `axe repo add`; when the registry
+stops the run with that reason, pointing at `axe repo set`; when the registry
 cannot be read, the reason says so.
 Worktrees are never reset. A task an older node started in
 `<workspace_root>/.worktrees/<project>/task-<id>--work` (no repos) resumes
 there while that folder exists; nothing creates one any more. A bot runs in
 `<run_root>/bot-<name>` the same way, with its repo list
-(`axe bot edit <name> --repo <r>`, `--no-repos` clears it), on branch
-`bot-<name>--work`. `axe bot edit <name> --project <p>`
+(`axe bot set <name> --repo <r>`, `--no-repos` clears it), on branch
+`bot-<name>--work`. `axe bot set <name> --project <p>`
 moves a bot to another project (its subscriptions keep the projects they
-name), and `axe goal edit <name> --project <p>` moves a goal. A bot run
+name), and `axe goal set <name> --project <p>` moves a goal. A bot run
 fetches nothing before it starts (a new worktree is fetched once, when it is
 created); the run folder's `AGENTS.md` shows how long ago each repo was synced
 (`repos/axe: synced 2h ago`), and the bot protocol has the bot run `axe repo

@@ -1,6 +1,6 @@
 //! Bots on Codex: default bot arguments (system prompt and inbox hooks as
 //! `-c` overrides), a JSONL session resumed by the next run, and switching a
-//! bot's runtime with `axe bot edit --agent`.
+//! bot's runtime with `axe bot set --agent`.
 mod common;
 
 use std::path::Path;
@@ -130,7 +130,7 @@ fn a_codex_bot_gets_its_system_prompt_and_hooks_and_resumes_its_thread() {
         .to_string(),
     )
     .unwrap();
-    srv.ok(&["bot", "create", "--file", f.to_str().unwrap()]);
+    srv.ok(&["bot", "add", "--file", f.to_str().unwrap()]);
     dispatch_once(&srv, dir);
 
     let a = args(dir, 1);
@@ -203,7 +203,7 @@ fn switching_a_bots_runtime_ends_its_session_and_is_recorded() {
         json!({"name":"b","project":"a","agent":"claude","notes":"KEEP"}).to_string(),
     )
     .unwrap();
-    srv.ok(&["bot", "create", "--file", f.to_str().unwrap()]);
+    srv.ok(&["bot", "add", "--file", f.to_str().unwrap()]);
     {
         let conn = db::open(&srv.db).unwrap();
         conn.execute(
@@ -215,14 +215,14 @@ fn switching_a_bots_runtime_ends_its_session_and_is_recorded() {
 
     // Unknown agents and agents that cannot run bots are refused.
     for (agent, err) in [("ghost", "unknown agent"), ("plain", "has no bot_args")] {
-        let o = srv.run(&["bot", "edit", "b", "--agent", agent, "--why", "w"]);
+        let o = srv.run(&["bot", "set", "b", "--agent", agent, "--why", "w"]);
         assert!(!o.status.success(), "{agent}: {o:?}");
         assert!(String::from_utf8_lossy(&o.stderr).contains(err), "{o:?}");
     }
 
     let out = srv.ok(&[
         "bot",
-        "edit",
+        "set",
         "b",
         "--agent",
         "codex",
@@ -251,7 +251,7 @@ fn switching_a_bots_runtime_ends_its_session_and_is_recorded() {
 
     // Same agent again: nothing changes, nothing recorded.
     let before = srv.ok(&["bot", "log", "b", "--full"]).len();
-    srv.ok(&["bot", "edit", "b", "--agent", "codex", "--why", "w"]);
+    srv.ok(&["bot", "set", "b", "--agent", "codex", "--why", "w"]);
     assert_eq!(srv.ok(&["bot", "log", "b", "--full"]).len(), before);
 }
 
@@ -329,7 +329,7 @@ fn a_bot_pinned_to_an_agent_runs_on_its_only_runtime() {
         json!({"name":"b","project":"a","agent":"codex"}).to_string(),
     )
     .unwrap();
-    srv.ok(&["bot", "create", "--file", f.to_str().unwrap()]);
+    srv.ok(&["bot", "add", "--file", f.to_str().unwrap()]);
     dispatch_once(&srv, dir);
     let runs: Vec<Value> = serde_json::from_value(srv.get("/api/bot-runs?bot=b")).unwrap();
     assert_eq!(runs.len(), 1, "{runs:?}");

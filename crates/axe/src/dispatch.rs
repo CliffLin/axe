@@ -868,7 +868,7 @@ impl Dispatcher {
         self.bots.len() + self.preparing.len()
     }
 
-    /// Task and bot slot use for `axe admission`: `bots.total` is the
+    /// Task and bot slot use for `axe admission show`: `bots.total` is the
     /// configured cap, or with none, the number of active bots.
     fn pools(&self) -> serde_json::Value {
         let bots_total = match self.cfg.pool_bots() {
@@ -942,7 +942,7 @@ impl Dispatcher {
     }
 
     /// Publishes the admission status to the server after each new resource
-    /// sample, and at least every `REPORT_EVERY`, so `axe admission` and
+    /// sample, and at least every `REPORT_EVERY`, so `axe admission show` and
     /// `axe task show` describe this node. Best effort: a failed report only
     /// lets the server's copy go stale, which it then reports as unknown.
     fn report_admission(&mut self) {

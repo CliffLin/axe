@@ -30,7 +30,7 @@
 //!
 //! A repo whose canonical clone is missing is cloned first
 //! ([`worktree::ensure_clone_from`]) from `[repos.<name>] url`, else from the
-//! URL the server's repo registry holds for it (`axe repo add`, `repo.rs`),
+//! URL the server's repo registry holds for it (`axe repo set`, `repo.rs`),
 //! for a task or a bot alike; the run's `run_start` event lists it in
 //! `repos_cloned`.
 //!
@@ -668,7 +668,7 @@ fn agents_md(
             match mode {
                 Mode::Run =>
                     "Attached skills are written in full under `skills/`; attached docs are \
-                     index entries: load a body with `axe doc get <path>`.",
+                     index entries: load a body with `axe doc show <path>`.",
                 Mode::Local => LOCAL_ATTACHED,
             },
             task.id

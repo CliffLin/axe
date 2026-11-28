@@ -12,12 +12,12 @@ use std::path::{Path, PathBuf};
 /// Agents that finish their task, standing in for the two harnesses.
 const AGENTS: &str = r#"
 [agents.claude]
-cmd = ["sh", "-c", "\"$AXE_BIN\" set \"$AXE_TASK\" --state done", "sh", "{prompt}"]
+cmd = ["sh", "-c", "\"$AXE_BIN\" task set \"$AXE_TASK\" --state done", "sh", "{prompt}"]
 harness = "claude-code"
 bot_args = []
 
 [agents.codex]
-cmd = ["sh", "-c", "\"$AXE_BIN\" set \"$AXE_TASK\" --state done", "sh", "{prompt}"]
+cmd = ["sh", "-c", "\"$AXE_BIN\" task set \"$AXE_TASK\" --state done", "sh", "{prompt}"]
 harness = "codex"
 "#;
 
@@ -40,7 +40,7 @@ fn config(dir: &Path, projects: &[&str], body: &str) -> PathBuf {
 }
 
 fn add(s: &Server, args: &[&str]) -> i64 {
-    let mut a = vec!["add", "--title", "t"];
+    let mut a = vec!["task", "add", "--title", "t"];
     a.extend_from_slice(args);
     s.ok(&a).trim().parse().unwrap()
 }
@@ -183,7 +183,7 @@ fn config_that_rules_cannot_express_keeps_picking() {
     let toml = format!(
         r#"{AGENTS}
 [agents.other]
-cmd = ["sh", "-c", "\"$AXE_BIN\" set \"$AXE_TASK\" --state done"]
+cmd = ["sh", "-c", "\"$AXE_BIN\" task set \"$AXE_TASK\" --state done"]
 harness = "claude-code"
 
 [[rule]]
@@ -213,7 +213,7 @@ fn stored_rules_pick_by_specificity_priority_and_fall_back() {
     // Only a claude-code agent: every codex entry falls through.
     let toml = r#"
 [agents.claude]
-cmd = ["sh", "-c", "\"$AXE_BIN\" set \"$AXE_TASK\" --state done", "sh", "{prompt}"]
+cmd = ["sh", "-c", "\"$AXE_BIN\" task set \"$AXE_TASK\" --state done", "sh", "{prompt}"]
 harness = "claude-code"
 "#;
     let cfg = config(d.path(), &["x", "y", "z", "w"], toml);

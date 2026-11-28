@@ -301,7 +301,7 @@ fn symlink(_target: &Path, _path: &Path) -> std::io::Result<()> {
     Err(std::io::Error::other("symlinks are not supported here"))
 }
 
-/// `axe skill status`: the state of `dir` (default [`default_dir`]).
+/// `axe skill show`: the state of `dir` (default [`default_dir`]).
 pub fn status(dir: Option<&Path>) -> Result<String> {
     let dir = match dir {
         Some(d) => d.to_path_buf(),

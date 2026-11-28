@@ -28,10 +28,10 @@ d={dir}
 for a; do p=$a; done
 echo "$p" >> "$d/prompts-$AXE_TASK"
 echo "$AXE_SESSION" >> "$d/sessions-$AXE_TASK"
-if [ -e "$d/protect-$AXE_TASK" ]; then "$AXE_BIN" protect "$AXE_TASK" --note deploy; fi
+if [ -e "$d/protect-$AXE_TASK" ]; then "$AXE_BIN" task protect "$AXE_TASK" --note deploy; fi
 touch "$d/started-$AXE_TASK"
 while [ ! -e "$d/go-$AXE_TASK" ]; do sleep 0.05; done
-"$AXE_BIN" set "$AXE_TASK" --state done --note finished
+"$AXE_BIN" task set "$AXE_TASK" --state done --note finished
 "#,
             dir = dir.display()
         ),
@@ -110,7 +110,7 @@ fn lines(dir: &Path, name: &str) -> Vec<String> {
 }
 
 fn add(s: &Server, title: &str) {
-    s.ok(&["add", "--project", "p", "--title", title]);
+    s.ok(&["task", "add", "--project", "p", "--title", title]);
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn clearing_protection_lets_the_drain_abort_it() {
     signal(&d, libc::SIGUSR1);
     std::thread::sleep(Duration::from_secs(1));
     assert_eq!(state(&s, 1)["state"], "in_progress");
-    s.ok(&["protect", "1", "--clear"]);
+    s.ok(&["task", "protect", "1", "--clear"]);
     assert!(d.0.wait().unwrap().success());
     assert_eq!(state(&s, 1)["state"], "pending");
     assert_eq!(state(&s, 1)["runs"], 0);
@@ -231,7 +231,7 @@ fn protect_needs_a_live_run_and_is_refused_while_aborting() {
     let t = tempfile::tempdir().unwrap();
     let s = setup(t.path(), 300, "");
     add(&s, "idle");
-    let refused = s.run(&["protect", "1"]);
+    let refused = s.run(&["task", "protect", "1"]);
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("no live run"));
 
@@ -263,13 +263,13 @@ fn protect_needs_a_live_run_and_is_refused_while_aborting() {
     );
     let run = run.as_i64().or(run["result"].as_i64()).unwrap();
     op("started", serde_json::json!({"run":run}));
-    s.ok(&["protect", "1", "--note", "step"]);
+    s.ok(&["task", "protect", "1", "--note", "step"]);
     let held = op("drain_abort", serde_json::json!({"run":run}));
     assert_eq!(held.as_bool().or(held["result"].as_bool()), Some(false));
-    s.ok(&["protect", "1", "--clear"]);
+    s.ok(&["task", "protect", "1", "--clear"]);
     let go = op("drain_abort", serde_json::json!({"run":run}));
     assert_eq!(go.as_bool().or(go["result"].as_bool()), Some(true));
-    let refused = s.run(&["protect", "1"]);
+    let refused = s.run(&["task", "protect", "1"]);
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("being aborted"));
 }
@@ -302,7 +302,7 @@ fn bot_is_admitted_during_a_drain_held_by_a_task_run() {
         .to_string(),
     )
     .unwrap();
-    s.ok(&["bot", "create", "--file", spec.to_str().unwrap()]);
+    s.ok(&["bot", "add", "--file", spec.to_str().unwrap()]);
     let ran = dir.join("bot-runs");
     wait(|| ran.exists());
     std::fs::write(dir.join("go-1"), "").unwrap();

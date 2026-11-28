@@ -22,7 +22,7 @@ printf '%s %s %s %s\n' "${AXE_TASK:-bot:$AXE_BOT}" "$1" "${CLAUDE_CONFIG_DIR:-de
 [ -e "$out/sleep" ] && sleep 1
 if [ -e "$out/fail" ]; then cat "$(cat "$out/fail")"; exit 1; fi
 [ -n "$AXE_BOT" ] && exit 0
-if [ -e "$out/pending" ]; then "$AXE_BIN" set "$AXE_TASK" --state pending --not-before +1h --note again; else "$AXE_BIN" set "$AXE_TASK" --state done; fi
+if [ -e "$out/pending" ]; then "$AXE_BIN" task set "$AXE_TASK" --state pending --not-before +1h --note again; else "$AXE_BIN" task set "$AXE_TASK" --state done; fi
 "#;
 
 struct Rig {
@@ -97,7 +97,7 @@ harness = "codex"
 
     fn add(&self) -> i64 {
         self.srv
-            .ok(&["add", "--project", "p", "--title", "t"])
+            .ok(&["task", "add", "--project", "p", "--title", "t"])
             .trim()
             .parse()
             .unwrap()
@@ -260,7 +260,7 @@ fn unhealthy_runtimes_are_skipped_for_the_next_use_entry_or_hold_the_task() {
     assert_eq!((t.state.as_str(), t.runs), ("pending", 0), "{t:?}");
     assert!(t.not_before.is_some(), "{t:?}");
     assert!(rig.starts(b).is_empty());
-    let log = rig.srv.ok(&["log", &b.to_string()]);
+    let log = rig.srv.ok(&["task", "log", &b.to_string()]);
     assert!(log.contains("held for a healthy runtime"), "{log}");
     assert!(log.contains("claude-1 needs_login"), "{log}");
 
@@ -306,7 +306,12 @@ fn a_stored_session_resumes_on_its_own_runtime() {
         "{s}"
     );
     let t = rig.task(id);
-    assert_eq!(t.state, "done", "{}", rig.srv.ok(&["log", &id.to_string()]));
+    assert_eq!(
+        t.state,
+        "done",
+        "{}",
+        rig.srv.ok(&["task", "log", &id.to_string()])
+    );
 
     // A session from before runtimes names its agent: it ran on the default
     // login, so it resumes on the runtime that adopts it.
@@ -335,8 +340,7 @@ fn a_bot_session_from_before_runtimes_still_resumes() {
     let bot =
         json!({"name":"b","project":"p","agent":"claude","identity":"I","conduct":"C","notes":""});
     std::fs::write(&f, bot.to_string()).unwrap();
-    rig.srv
-        .ok(&["bot", "create", "--file", f.to_str().unwrap()]);
+    rig.srv.ok(&["bot", "add", "--file", f.to_str().unwrap()]);
     let c = db::open(&rig.srv.db).unwrap();
     c.execute(
         "UPDATE bots SET session_agent='claude', session_id='old-bot-session' WHERE name='b'",
@@ -440,8 +444,7 @@ fn a_runtime_whose_login_fails_in_a_run_needs_login_and_refunds_the_run() {
     let bot =
         json!({"name":"b","project":"p","agent":"claude","identity":"I","conduct":"C","notes":""});
     std::fs::write(&f, bot.to_string()).unwrap();
-    rig.srv
-        .ok(&["bot", "create", "--file", f.to_str().unwrap()]);
+    rig.srv.ok(&["bot", "add", "--file", f.to_str().unwrap()]);
     let stderr = rig.dispatch();
     assert_eq!(rig.calls(), ["bot:b fresh default default"]);
     let runs = rig.srv.get("/api/bot-runs?bot=b");
@@ -504,7 +507,16 @@ fn a_never_checked_codex_runtime_runs_only_after_its_login_probe_passes() {
     let out = rig.out().display().to_string();
     let id: i64 = rig
         .srv
-        .ok(&["add", "--project", "p", "--title", "t", "--agent", "codex"])
+        .ok(&[
+            "task",
+            "add",
+            "--project",
+            "p",
+            "--title",
+            "t",
+            "--agent",
+            "codex",
+        ])
         .trim()
         .parse()
         .unwrap();
@@ -526,7 +538,7 @@ fn a_never_checked_codex_runtime_runs_only_after_its_login_probe_passes() {
     });
     wait("the report", &|| {
         rig.srv
-            .ok(&["runtimes"])
+            .ok(&["runtimes", "list"])
             .contains("codex-1 (codex): not logged in, 0 live")
     });
     std::thread::sleep(std::time::Duration::from_secs(2));
@@ -622,7 +634,7 @@ fn the_heartbeat_carries_state_and_quota_but_no_login_or_secret() {
         (&json!("limited"), &json!(false), &json!(4000000000i64))
     );
 
-    let shown = rig.srv.ok(&["runtimes"]);
+    let shown = rig.srv.ok(&["runtimes", "list"]);
     assert!(
         shown.contains("claude-1 (claude-code): ok, plan max, 0 live, quota 25% of seven_day"),
         "{shown}"

@@ -60,7 +60,7 @@ links the skill into. Codex or any other command works too: add it as an
 
 ```sh
 axe skill install   # writes ~/.agents/skills/axe, links ~/.claude/skills/axe
-axe skill status    # up to date (<version>)
+axe skill show    # up to date (<version>)
 ```
 
 The skill is built into the binary and teaches the agent the task states,
@@ -89,7 +89,7 @@ the node runs each one in its own session, and you read results with
 
 ## Next
 
-- To work on a Git repo, register it: `axe repo add <name> <url>` (or a
+- To work on a Git repo, register it: `axe repo set <name> <url>` (or a
   clone at `~/workspace/<name>` whose `origin/HEAD` is set), then
   `axe task add --repo <name> …`. Without it a run naming the repo
   escalates with "has no worktree base".

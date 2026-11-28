@@ -421,7 +421,7 @@ fn attach(tx: &Transaction, goal: i64, bot_name: &str, at: &str) -> Result<bool>
     )? == 1)
 }
 
-/// `axe goal propose --file goal.json`.
+/// `axe goal add --file goal.json`.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NewGoal {
@@ -515,7 +515,7 @@ pub fn propose(
     get(conn, &g.name)
 }
 
-/// Fields `axe goal edit` may change; `None` keeps the value, `"none"` clears
+/// Fields `axe goal set` may change; `None` keeps the value, `"none"` clears
 /// an optional one.
 #[derive(Debug, Default, Clone, Deserialize, Serialize)]
 pub struct Edit {
@@ -1326,7 +1326,7 @@ pub fn check_budget(conn: &Connection, g: &Goal) -> Result<()> {
     if let Some(why) = b.exhausted() {
         bail!(
             "goal {} is over its weekly budget ({why}, last {} days); \
-             the owner can raise it with `axe goal edit {} --budget-cost-week N` \
+             the owner can raise it with `axe goal set {} --budget-cost-week N` \
              or `--budget-attention-week N`",
             g.name,
             BUDGET_WINDOW_DAYS,

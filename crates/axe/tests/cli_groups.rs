@@ -1,152 +1,108 @@
-//! `axe task <verb>` and the old top-level task commands (`axe add`, ...)
-//! behave the same against a real server, and the old forms stay hidden
-//! from `axe --help`.
+//! One verb grammar against a real server: task verbs live under `axe task`
+//! only, `task done` closes a task, and a usage error says what was wrong,
+//! what the command takes and which `--help` to read, without guessing.
 mod common;
 
 use common::Server;
 use serde_json::Value;
 
-/// Runs `args` in the old form or under `axe task`.
-fn run(srv: &Server, grouped: bool, args: &[&str]) -> String {
-    let mut a = Vec::new();
-    if grouped {
-        a.push("task");
-    }
-    a.extend_from_slice(args);
-    srv.ok(&a)
-}
-
-/// A task's JSON without the fields that differ between two tasks.
-fn comparable(srv: &Server, id: &str) -> Value {
-    let mut t: Value = serde_json::from_str(&srv.ok(&["show", id, "--json"])).unwrap();
-    for k in ["id", "created_at", "updated_at"] {
-        t.as_object_mut().unwrap().remove(k);
-    }
-    t
-}
-
-/// A task's event log as (actor, kind, body) without times and ids.
-fn events(srv: &Server, id: &str) -> Vec<Value> {
-    let v: Value = serde_json::from_str(&srv.ok(&["log", id, "--json"])).unwrap();
-    v.as_array()
-        .unwrap()
-        .iter()
-        .map(|e| {
-            let mut e = e.clone();
-            let o = e.as_object_mut().unwrap();
-            for k in ["id", "task_id", "at", "created_at"] {
-                o.remove(k);
-            }
-            e
-        })
-        .collect()
+fn stderr(srv: &Server, args: &[&str]) -> String {
+    let out = srv.run(args);
+    assert_eq!(out.status.code(), Some(2), "{args:?}: {out:?}");
+    String::from_utf8(out.stderr).unwrap()
 }
 
 #[test]
-fn old_and_grouped_task_commands_do_the_same_thing() {
+fn task_done_closes_a_task_with_a_note() {
     let dir = tempfile::tempdir().unwrap();
     let srv = Server::start(dir.path());
-    let mut ids = Vec::new();
-    for grouped in [false, true] {
-        let id = run(
-            &srv,
-            grouped,
-            &[
-                "add",
-                "--project",
-                "p",
-                "--title",
-                "t",
-                "--label",
-                "x",
-                "--owner",
-                "bot:o",
-                "--detail",
-                "## Outcome\nd",
-            ],
-        )
+    let id = srv
+        .ok(&["task", "add", "--project", "p", "--title", "t"])
         .trim()
         .to_string();
-        let id = id.as_str();
-        run(&srv, grouped, &["note", id, "a note"]);
-        run(
-            &srv,
-            grouped,
-            &["artifact", id, "https://example.invalid/pr/1"],
-        );
-        run(
-            &srv,
-            grouped,
-            &["set", id, "--label", "y", "--unlabel", "x"],
-        );
-        run(
-            &srv,
-            grouped,
-            &[
-                "escalate",
-                id,
-                "--blocked",
-                "b",
-                "--resolver",
-                "owner: act",
-                "--resume",
-                "r",
-                "--class",
-                "decision",
-            ],
-        );
-        run(
-            &srv,
-            grouped,
-            &["classify", id, "--escalation", "capability"],
-        );
-        run(
-            &srv,
-            grouped,
-            &["approve", id, "--sha", "abc", "--scope", "prod"],
-        );
-        run(
-            &srv,
-            grouped,
-            &[
-                "wait",
-                id,
-                "--until",
-                "2099-01-01T00:00:00Z",
-                "--note",
-                "later",
-            ],
-        );
-        ids.push(id.to_string());
-    }
-    let (a, b) = (ids[0].as_str(), ids[1].as_str());
-    assert_eq!(comparable(&srv, a), comparable(&srv, b));
-    assert_eq!(events(&srv, a), events(&srv, b));
+    srv.ok(&["task", "done", &id, "--note", "shipped"]);
+    let t: Value = serde_json::from_str(&srv.ok(&["task", "show", &id, "--json"])).unwrap();
+    assert_eq!(t["state"], "done", "{t}");
+    assert!(srv.ok(&["task", "log", &id]).contains("shipped"));
+}
 
-    // Reads print exactly the same in both forms.
-    for args in [
-        vec!["show", a],
-        vec!["show", a, "--json"],
-        vec!["log", a, "--full"],
-        vec!["deps", a],
-        vec!["list", "--all", "--json"],
+#[test]
+fn old_verbs_and_top_level_task_forms_are_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = Server::start(dir.path());
+    for old in [
+        &["show", "1"][..],
+        &["note", "1", "x"],
+        &["done", "1"],
+        &["doc", "put", "a", "f"],
+        &["doc", "ls"],
+        &["blob", "ls"],
+        &["repo", "ls"],
+        &["service", "ls"],
+        &["service", "remove", "x"],
+        &["routine", "save", "--file", "r.json"],
+        &["bot", "create", "--file", "b.json"],
+        &["bot", "edit", "b", "--why", "w"],
+        &["bot", "notes", "b"],
+        &["goal", "propose", "--file", "g.json"],
+        &["goal", "drop", "g"],
+        &["bot", "tg", "history"],
+        &["skill", "status"],
     ] {
-        assert_eq!(run(&srv, false, &args), run(&srv, true, &args), "{args:?}");
+        let err = stderr(&srv, old);
+        assert!(
+            err.contains("error: unrecognized subcommand"),
+            "{old:?}: {err}"
+        );
     }
 }
 
 #[test]
-fn help_groups_commands_and_hides_the_old_forms() {
+fn usage_errors_list_what_the_command_takes_and_its_help() {
     let dir = tempfile::tempdir().unwrap();
     let srv = Server::start(dir.path());
     let help = srv.ok(&["--help"]);
     for section in ["Primitives:", "Store:", "Ops and admin:"] {
         assert!(help.contains(section), "{help}");
     }
-    assert!(help.contains("\n  task "), "{help}");
     assert!(!help.contains("\n  add "), "{help}");
-    let task_help = srv.ok(&["task", "--help"]);
-    assert!(task_help.contains("\n  add "), "{task_help}");
-    // The hidden forms keep their own help.
-    assert!(srv.ok(&["add", "--help"]).contains("Usage: axe add"));
+
+    // An unknown subcommand: every subcommand of the noun, then its --help.
+    let err = stderr(&srv, &["task", "finish", "7"]);
+    assert!(err.contains("unrecognized subcommand 'finish'"), "{err}");
+    assert!(err.contains("`axe task` takes these subcommands:"), "{err}");
+    assert!(err.contains("\n  done "), "{err}");
+    assert!(err.contains("Run `axe task --help`"), "{err}");
+    // No color codes when stderr is not a terminal.
+    assert!(!err.contains('\u{1b}'), "{err}");
+
+    // Nested nouns name the full path.
+    let err = stderr(&srv, &["bot", "tg", "history", "--limit", "5"]);
+    assert!(
+        err.contains("`axe bot tg` takes these subcommands:"),
+        "{err}"
+    );
+    assert!(err.contains("\n  log "), "{err}");
+
+    // A missing flag: the subcommand's arguments, required ones marked.
+    let err = stderr(&srv, &["task", "wait", "7", "--for", "15m"]);
+    assert!(err.contains("--note <NOTE>"), "{err}");
+    assert!(err.contains("`axe task wait` takes:"), "{err}");
+    assert!(
+        err.contains("--note <NOTE>    (required) What to check"),
+        "{err}"
+    );
+    assert!(
+        err.contains("Run `axe task wait --help` for details."),
+        "{err}"
+    );
+
+    // An unknown flag after a global flag with a value.
+    let err = stderr(&srv, &["--actor", "a", "task", "list", "--limit", "5"]);
+    assert!(err.contains("`axe task list` takes:"), "{err}");
+
+    // The top level: the help sections, names only.
+    let err = stderr(&srv, &["finish", "7"]);
+    assert!(err.contains("Primitives: task, bot,"), "{err}");
+    assert!(err.contains("Run `axe --help`"), "{err}");
 }

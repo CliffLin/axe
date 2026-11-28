@@ -57,7 +57,7 @@ refunded and the class named in its note (`failure.rs`).
 optional resource gate is open, and no admission hold is set
 (`admission.rs`). Bots have their own pool and are held only at the resource
 gate's hard floor, so a full task queue never delays a bot's reply. Waiting
-tasks stay `pending` and spend nothing. `axe admission` shows why.
+tasks stay `pending` and spend nothing. `axe admission show` shows why.
 
 **Node observability.** The node samples host CPU, memory, load, the run
 volume's free disk and its running runs by kind (task runs per project, bot

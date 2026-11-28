@@ -27,7 +27,7 @@ poll_seconds = 1
 total = 4
 
 [agents.good]
-cmd = ["sh", "-c", "\"$AXE_BIN\" set \"$AXE_TASK\" --state done --note \"built in $PWD\"", "{{prompt}}"]
+cmd = ["sh", "-c", "\"$AXE_BIN\" task set \"$AXE_TASK\" --state done --note \"built in $PWD\"", "{{prompt}}"]
 
 [agents.bad]
 cmd = ["sh", "-c", "exit 3"]
@@ -237,7 +237,7 @@ fn render_substitutes_once() {
 
 fn axe_log(srv: &Server, id: i64, extra: &[&str]) -> String {
     let id = id.to_string();
-    let mut args = vec!["log", id.as_str()];
+    let mut args = vec!["task", "log", id.as_str()];
     args.extend_from_slice(extra);
     srv.ok(&args)
 }
@@ -292,7 +292,7 @@ fn removed_template_variables_are_rejected() {
 
 fn session_config(dir: &Path, extra: &str, fail: bool) -> std::path::PathBuf {
     let path = write_config(dir);
-    let fresh = r#"["sh", "-c", "\"$AXE_BIN\" set \"$AXE_TASK\" --state blocked --note paused", "{session_id}", "{prompt}"]"#;
+    let fresh = r#"["sh", "-c", "\"$AXE_BIN\" task set \"$AXE_TASK\" --state blocked --note paused", "{session_id}", "{prompt}"]"#;
     let resume = if fail {
         r#"["sh", "-c", "exit 9", "{session_id}", "{prompt}"]"#
     } else {
@@ -452,7 +452,7 @@ fn builtin_claude_launches_without_a_system_prompt() {
     let claude = bin.join("claude");
     std::fs::write(
         &claude,
-        "#!/bin/sh\n\"$AXE_BIN\" set \"$AXE_TASK\" --state blocked --note paused\n",
+        "#!/bin/sh\n\"$AXE_BIN\" task set \"$AXE_TASK\" --state blocked --note paused\n",
     )
     .unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -640,8 +640,9 @@ fn failed_resume_after_task_change_does_not_retry() {
     let cfg = session_config(dir.path(), "", false);
     let mut config: toml::Value = toml::from_str(&std::fs::read_to_string(&cfg).unwrap()).unwrap();
     for name in ["first", "second"] {
-        config["agents"][name]["resume_cmd"][2] =
-            toml::Value::String(r#""$AXE_BIN" note "$AXE_TASK" "partial progress"; exit 9"#.into());
+        config["agents"][name]["resume_cmd"][2] = toml::Value::String(
+            r#""$AXE_BIN" task note "$AXE_TASK" "partial progress"; exit 9"#.into(),
+        );
     }
     std::fs::write(&cfg, toml::to_string(&config).unwrap()).unwrap();
     let path = dir.path().join("t.db");
@@ -687,7 +688,7 @@ fn server_dispatcher_tracks_live_runs_with_activity_and_otel() {
     // for the test to release it before pausing the task.
     let script = |fixture: &str| {
         format!(
-            r#"["sh", "-c", "cat \"$FIXTURES/{fixture}\"; \"$AXE_BIN\" note \"$AXE_TASK\" \"otel=$OTEL_RESOURCE_ATTRIBUTES\"; while [ ! -f \"$RELEASE\" ]; do sleep 0.05; done; rm -f \"$RELEASE\"; \"$AXE_BIN\" set \"$AXE_TASK\" --state blocked", "{{session_id}}", "{{prompt}}"]"#
+            r#"["sh", "-c", "cat \"$FIXTURES/{fixture}\"; \"$AXE_BIN\" task note \"$AXE_TASK\" \"otel=$OTEL_RESOURCE_ATTRIBUTES\"; while [ ! -f \"$RELEASE\" ]; do sleep 0.05; done; rm -f \"$RELEASE\"; \"$AXE_BIN\" task set \"$AXE_TASK\" --state blocked", "{{session_id}}", "{{prompt}}"]"#
         )
     };
     std::fs::write(
@@ -735,7 +736,7 @@ resource = {{ "service.namespace" = "orchid", "deployment.environment" = "prod-v
         ],
     );
     let id: i64 = srv
-        .ok(&["add", "--project", "a", "--title", "live"])
+        .ok(&["task", "add", "--project", "a", "--title", "live"])
         .trim()
         .parse()
         .unwrap();
@@ -793,6 +794,7 @@ resource = {{ "service.namespace" = "orchid", "deployment.environment" = "prod-v
         if nth == 0 {
             // Resolve the hold: the next run resumes the session.
             srv.ok(&[
+                "task",
                 "set",
                 &id.to_string(),
                 "--state",

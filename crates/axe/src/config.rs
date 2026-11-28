@@ -824,7 +824,7 @@ pub struct Telegram {
     pub board: BoardMode,
     #[serde(rename = "bot", default)]
     pub bots: Vec<TelegramBot>,
-    /// Ignored: each bot's retro card is set on the bot (`axe bot edit
+    /// Ignored: each bot's retro card is set on the bot (`axe bot set
     /// --retro*`). Accepted so older configs still load, with a warning
     /// ([`Telegram::warnings`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -855,7 +855,7 @@ impl Telegram {
         let mut out = Vec::new();
         if self.retro.is_some() {
             out.push(
-                "[telegram.retro] is ignored: each bot's retro is set on the bot (axe bot edit <bot> --retro on|off --retro-every 7d --retro-at \"mon 01:00\" --retro-size 10)"
+                "[telegram.retro] is ignored: each bot's retro is set on the bot (axe bot set <bot> --retro on|off --retro-every 7d --retro-at \"mon 01:00\" --retro-size 10)"
                     .to_string(),
             );
         }
@@ -927,7 +927,7 @@ pub struct Repo {
     pub path: Option<String>,
     /// Where to clone it from when the canonical clone is missing on first
     /// use (`worktree::ensure_clone`), with the host's own Git credentials;
-    /// omitted means the server's repo registry (`axe repo add`, `repo.rs`)
+    /// omitted means the server's repo registry (`axe repo set`, `repo.rs`)
     /// is asked. Never embeds a password.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,

@@ -338,11 +338,20 @@ fn rename_refusals_change_nothing() {
 fn cli_dry_run_then_rename() {
     let dir = tempfile::tempdir().unwrap();
     let srv = Server::start(dir.path());
-    srv.ok(&["add", "--project", "old", "--title", "a", "--label", "old"]);
-    srv.ok(&["add", "--project", "old", "--title", "b"]);
+    srv.ok(&[
+        "task",
+        "add",
+        "--project",
+        "old",
+        "--title",
+        "a",
+        "--label",
+        "old",
+    ]);
+    srv.ok(&["task", "add", "--project", "old", "--title", "b"]);
     let note = dir.path().join("n.md");
     std::fs::write(&note, "hi\n").unwrap();
-    srv.ok(&["doc", "put", "old/docs/n.md", note.to_str().unwrap()]);
+    srv.ok(&["doc", "set", "old/docs/n.md", note.to_str().unwrap()]);
     srv.ok(&["doc", "attach", "old/docs/n.md", "label:old"]);
 
     let rename = |extra: &[&str]| {
@@ -356,16 +365,21 @@ fn cli_dry_run_then_rename() {
     assert_eq!(r["tables"], json!({"tasks": 2, "tasks.labels": 1}));
     assert_eq!(r["docs"]["docs"], json!(["old/docs/n.md"]));
     assert_eq!(r["docs"]["label_attachments"], 1);
-    assert!(srv.ok(&["list", "--project", "new"]).lines().count() <= 1);
+    assert!(
+        srv.ok(&["task", "list", "--project", "new"])
+            .lines()
+            .count()
+            <= 1
+    );
 
     let out = rename(&[]);
     assert!(out.contains("project old renamed to new"), "{out}");
     assert!(out.contains("tasks                  2"), "{out}");
-    let listed = srv.ok(&["list", "--project", "new"]);
+    let listed = srv.ok(&["task", "list", "--project", "new"]);
     assert_eq!(listed.lines().count(), 3, "{listed}");
-    assert_eq!(srv.ok(&["doc", "get", "new/docs/n.md"]), "hi\n");
+    assert_eq!(srv.ok(&["doc", "show", "new/docs/n.md"]), "hi\n");
     assert!(srv
-        .ok(&["doc", "ls", "--scope", "label:new"])
+        .ok(&["doc", "list", "--scope", "label:new"])
         .contains("new/docs/n.md"));
 
     // Again: the old project is gone, the new one exists.

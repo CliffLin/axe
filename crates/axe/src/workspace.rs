@@ -241,7 +241,7 @@ pub fn sync(c: &Client, cfg: &Config, dir: &Path) -> Result<()> {
     for p in &new {
         eprintln!(
             "axe: {p} is not in the store; creating store docs is out of scope here \
-             (use `axe doc put`)"
+             (use `axe doc set`)"
         );
     }
     let mut open = 0;

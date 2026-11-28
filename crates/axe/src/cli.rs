@@ -62,10 +62,6 @@ enum Cmd {
         #[command(subcommand)]
         command: TaskCmd,
     },
-    /// The task commands at the top level (`axe add`, `axe show`, ...): hidden
-    /// aliases of `axe task <verb>`, kept so existing callers work unchanged
-    #[command(flatten)]
-    TaskAlias(TaskCmd),
     /// Routines: saved cron templates that create tasks (JSON output)
     Routine {
         #[command(subcommand)]
@@ -187,19 +183,15 @@ enum Cmd {
     /// Shows whether the node is admitting new sessions (resource
     /// pressure or a manual hold), or sets and releases a hold
     Admission {
-        #[arg(long)]
-        json: bool,
         #[command(subcommand)]
-        command: Option<AdmissionCmd>,
+        command: AdmissionCmd,
     },
     /// The node's runtimes: state, limit, last failure and quota
     ///
     /// A runtime is a harness plus one login, as the node last reported it
     Runtimes {
-        #[arg(long)]
-        json: bool,
         #[command(subcommand)]
-        command: Option<RuntimesCmd>,
+        command: RuntimesCmd,
     },
     /// Sealed forms: ask the owner for secrets, codes or files
     ///
@@ -319,7 +311,7 @@ enum SkillCmd {
         no_link: bool,
     },
     /// Show the installed skill's state against this binary
-    Status {
+    Show {
         #[arg(long)]
         dir: Option<PathBuf>,
     },
@@ -343,7 +335,7 @@ enum WorkspaceCmd {
     },
 }
 
-/// The task verbs, under `axe task` and (hidden) at the top level.
+/// The task verbs (`axe task <verb>`).
 #[derive(Subcommand, Debug, PartialEq)]
 pub(crate) enum TaskCmd {
     /// Create a task; prints its id
@@ -468,6 +460,14 @@ pub(crate) enum TaskCmd {
         /// Remove labels (repeat or comma-separate)
         #[arg(long, value_delimiter = ',')]
         unlabel: Vec<String>,
+    },
+    /// Mark the task done, optionally with a note: `set --state done` with
+    /// the same server-side checks
+    Done {
+        id: i64,
+        /// What was delivered (recorded as a note)
+        #[arg(long)]
+        note: Option<String>,
     },
     /// Append a note
     Note {
@@ -608,7 +608,7 @@ enum DocCmd {
     /// Write a doc from a file or stdin, or a folder (e.g. a skill: SKILL.md
     /// plus files) from a directory; each write that changes something is a
     /// new version
-    Put {
+    Set {
         /// Doc or folder path, e.g. notes/plan.md or skills/review
         path: String,
         /// File or directory to read (default: stdin)
@@ -626,7 +626,7 @@ enum DocCmd {
         json: bool,
     },
     /// Print a doc (or write it, or a folder, to --output)
-    Get {
+    Show {
         path: String,
         /// A past version (default: current)
         #[arg(long)]
@@ -638,7 +638,7 @@ enum DocCmd {
         json: bool,
     },
     /// List docs (under a prefix), or the docs attached to a scope
-    Ls {
+    List {
         prefix: Option<String>,
         /// global, label:<name>, owner:<name> (a bot's: owner:bot:<name>) or
         /// repo:<name>
@@ -717,7 +717,7 @@ fn short(v: &Value) -> &str {
 
 fn run_doc(c: &Client, command: &DocCmd) -> Result<()> {
     match command {
-        DocCmd::Put {
+        DocCmd::Set {
             path,
             src,
             base,
@@ -756,7 +756,7 @@ fn run_doc(c: &Client, command: &DocCmd) -> Result<()> {
             };
             println!("{}  {}  {state}", v["version"].as_str().unwrap_or(""), path);
         }
-        DocCmd::Get {
+        DocCmd::Show {
             path,
             version,
             output,
@@ -797,7 +797,7 @@ fn run_doc(c: &Client, command: &DocCmd) -> Result<()> {
                 }
             }
         }
-        DocCmd::Ls {
+        DocCmd::List {
             prefix,
             scope,
             json,
@@ -911,7 +911,7 @@ fn run_doc(c: &Client, command: &DocCmd) -> Result<()> {
 #[derive(Subcommand)]
 enum BlobCmd {
     /// Store a file; prints its sha256 (the same bytes are stored once)
-    Put {
+    Add {
         file: PathBuf,
         /// Content type (default: from the file extension)
         #[arg(long = "type")]
@@ -923,13 +923,13 @@ enum BlobCmd {
         json: bool,
     },
     /// Write a blob to a file, or to stdout
-    Get {
+    Show {
         sha256: String,
         #[arg(long, short)]
         output: Option<PathBuf>,
     },
     /// List stored blobs
-    Ls {
+    List {
         #[arg(long)]
         json: bool,
     },
@@ -964,7 +964,7 @@ fn blob_link(c: &Client, sha: &str, ttl: &str, name: Option<&str>) -> Result<Val
 
 fn run_blob(c: &Client, command: &BlobCmd) -> Result<()> {
     match command {
-        BlobCmd::Put {
+        BlobCmd::Add {
             file,
             content_type,
             link,
@@ -987,7 +987,7 @@ fn run_blob(c: &Client, command: &BlobCmd) -> Result<()> {
                 println!("{url}");
             }
         }
-        BlobCmd::Get { sha256, output } => {
+        BlobCmd::Show { sha256, output } => {
             crate::blob::check_sha(sha256)?;
             let path = format!("/api/blobs/{sha256}");
             match output {
@@ -1010,7 +1010,7 @@ fn run_blob(c: &Client, command: &BlobCmd) -> Result<()> {
                 }
             }
         }
-        BlobCmd::Ls { json } => {
+        BlobCmd::List { json } => {
             let v: Vec<Value> = c.get_private("/api/blobs", &[])?;
             if *json {
                 return print_json(&v);
@@ -1933,7 +1933,7 @@ fn format_rule(r: &crate::rule::Rule) -> String {
 enum RepoCmd {
     /// Register a repo's clone URL, or replace it. The URL must not embed
     /// credentials: clones use each host's own Git credentials
-    Add {
+    Set {
         name: String,
         url: String,
         /// The repo's default branch, for reference (worktrees start from the
@@ -1942,7 +1942,7 @@ enum RepoCmd {
         default_branch: Option<String>,
     },
     /// Every registered repo
-    Ls {
+    List {
         #[arg(long)]
         json: bool,
     },
@@ -1994,7 +1994,7 @@ fn repo_sync(name: &str, dir: Option<PathBuf>) -> Result<()> {
 fn run_repo(c: &Client, command: RepoCmd) -> Result<()> {
     use crate::repo::{NewRepo, Repo};
     match command {
-        RepoCmd::Add {
+        RepoCmd::Set {
             name,
             url,
             default_branch,
@@ -2008,12 +2008,12 @@ fn run_repo(c: &Client, command: RepoCmd) -> Result<()> {
             let r: Repo = c.send("PUT", &format!("/api/repos/{name}"), json!(new))?;
             println!("repo {} -> {}", r.name, r.url);
         }
-        RepoCmd::Ls { json } => {
+        RepoCmd::List { json } => {
             let repos: Vec<Repo> = c.get("/api/repos", &[])?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&repos)?);
             } else if repos.is_empty() {
-                println!("no repos registered: add one with `axe repo add <name> <url>`");
+                println!("no repos registered: add one with `axe repo set <name> <url>`");
             } else {
                 for r in &repos {
                     match &r.default_branch {
@@ -2051,7 +2051,7 @@ enum ServiceCmd {
     /// the node was down are not replayed: one catch-up run when the node
     /// starts, unless --no-catch-up. A changed definition applies after the
     /// current run
-    Add {
+    Set {
         name: String,
         /// The shell command (`sh -c`); it should run in the foreground
         #[arg(long)]
@@ -2083,7 +2083,6 @@ enum ServiceCmd {
         bot: String,
     },
     /// A bot's services with their state (every bot's with --all or no bot)
-    #[command(alias = "ls")]
     List {
         #[arg(long, env = "AXE_BOT")]
         bot: Option<String>,
@@ -2106,7 +2105,7 @@ enum ServiceCmd {
         bot: String,
     },
     /// The tail of a service's log, read from the node running it
-    Logs {
+    Log {
         name: String,
         #[arg(long, env = "AXE_BOT")]
         bot: String,
@@ -2115,8 +2114,7 @@ enum ServiceCmd {
         lines: u64,
     },
     /// Remove a service; the node stops it
-    #[command(alias = "rm")]
-    Remove {
+    Rm {
         name: String,
         #[arg(long, env = "AXE_BOT")]
         bot: String,
@@ -2194,7 +2192,7 @@ fn run_service(c: &Client, command: ServiceCmd) -> Result<()> {
         Ok(format!("/api/bots/{bot}/services/{name}"))
     };
     match command {
-        ServiceCmd::Add {
+        ServiceCmd::Set {
             name,
             command,
             cwd,
@@ -2242,7 +2240,7 @@ fn run_service(c: &Client, command: ServiceCmd) -> Result<()> {
             if json {
                 println!("{}", serde_json::to_string_pretty(&services)?);
             } else if services.is_empty() {
-                println!("no services: declare one with `axe service add <name> --command <cmd>`");
+                println!("no services: declare one with `axe service set <name> --command <cmd>`");
             } else {
                 for s in &services {
                     println!("{}", format_service(s));
@@ -2257,7 +2255,7 @@ fn run_service(c: &Client, command: ServiceCmd) -> Result<()> {
             let s: Service = c.send("POST", &format!("{}/stop", path(&bot, &name)?), json!({}))?;
             println!("{}", format_service(&s));
         }
-        ServiceCmd::Logs { name, bot, lines } => {
+        ServiceCmd::Log { name, bot, lines } => {
             let v: Value = c.get(
                 &format!("{}/logs", path(&bot, &name)?),
                 &[("lines", &lines.to_string())],
@@ -2270,7 +2268,7 @@ fn run_service(c: &Client, command: ServiceCmd) -> Result<()> {
                 ),
             }
         }
-        ServiceCmd::Remove { name, bot } => {
+        ServiceCmd::Rm { name, bot } => {
             let s: Service = c.send("DELETE", &path(&bot, &name)?, json!({}))?;
             println!("service {}/{} removed", s.bot, s.name);
         }
@@ -2284,7 +2282,7 @@ enum RoutineCmd {
     Show {
         id: i64,
     },
-    /// Save a complete JSON template; omit --id to create. Fields: name,
+    /// Create a routine from a complete JSON template. Fields: name,
     /// project, cron, timezone (default UTC), title, detail, and optionally
     /// agent, workload, owner, repos and labels. owner, repos and labels set
     /// each created task as `axe task add --owner/--repo/--label` do: repos omitted
@@ -2292,9 +2290,14 @@ enum RoutineCmd {
     /// controls: pre_check (a shell command run before the first agent run;
     /// exit 0 marks the task done with no agent), model and effort (over the
     /// selection rule's), skills (the only skills in the run folder)
-    Save {
+    Add {
         #[arg(long)]
-        id: Option<i64>,
+        file: PathBuf,
+    },
+    /// Replace a routine's template with a complete JSON template (the
+    /// fields `routine add` takes)
+    Set {
+        id: i64,
         #[arg(long)]
         file: PathBuf,
     },
@@ -2304,7 +2307,7 @@ enum RoutineCmd {
     Resume {
         id: i64,
     },
-    Archive {
+    Rm {
         id: i64,
     },
     /// Retry with the same key to return the same task
@@ -2313,12 +2316,12 @@ enum RoutineCmd {
         #[arg(long)]
         key: String,
     },
-    History {
+    Tasks {
         id: i64,
         #[arg(long)]
         before: Option<i64>,
     },
-    Events {
+    Log {
         id: i64,
         #[arg(long)]
         before: Option<i64>,
@@ -2329,7 +2332,7 @@ enum RoutineCmd {
 enum BotCmd {
     /// Create a bot from JSON: name, project, agent (default claude), identity,
     /// conduct, notes, nudge_after (default 10m)
-    Create {
+    Add {
         #[arg(long)]
         file: PathBuf,
     },
@@ -2337,20 +2340,26 @@ enum BotCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Show a bot's state, identity and conduct
+    /// Show a bot's state, identity and conduct (--notes: its notebook only)
     Show {
         #[arg(env = "AXE_BOT")]
         name: String,
         #[arg(long)]
         json: bool,
+        /// Print only the notebook
+        #[arg(long, conflicts_with = "json")]
+        notes: bool,
     },
-    /// Change identity, conduct, nudge, repos, project, retro, rotation or
-    /// runtime; each change is recorded with --why
-    Edit {
+    /// Change identity, conduct, notes, nudge, repos, project, retro,
+    /// rotation or runtime; each change is recorded with --why
+    Set {
         #[arg(env = "AXE_BOT")]
         name: String,
+        /// Replace the notebook with this file
+        #[arg(long)]
+        notes_file: Option<PathBuf>,
         /// Switch the bot's runtime (an agent or runtime name, e.g. codex-1;
-        /// `axe runtimes` lists them). Its session ends and the next run
+        /// `axe runtimes list` lists them). Its session ends and the next run
         /// starts fresh there; notes and wakes stay. Refused while it runs.
         #[arg(long)]
         agent: Option<String>,
@@ -2416,15 +2425,6 @@ enum BotCmd {
         /// Owner decision this rests on (e.g. "msg #873"); required unless human
         #[arg(long)]
         owner_ref: Option<String>,
-    },
-    /// Print the notebook; --edit-file F --why W replaces it
-    Notes {
-        #[arg(env = "AXE_BOT")]
-        name: String,
-        #[arg(long, requires = "why")]
-        edit_file: Option<PathBuf>,
-        #[arg(long, requires = "edit_file")]
-        why: Option<String>,
     },
     /// Schedule a wake
     Wake {
@@ -2624,6 +2624,11 @@ enum BotCmd {
 
 #[derive(Subcommand)]
 enum AdmissionCmd {
+    /// Whether the node admits new sessions, and why not (pressure or a hold)
+    Show {
+        #[arg(long)]
+        json: bool,
+    },
     /// Admit no new task sessions until a time. Running sessions continue and
     /// bot runs are unaffected. The server has the node write it: a file on
     /// the node host ($AXE_ADMISSION_HOLD, default
@@ -2641,6 +2646,11 @@ enum AdmissionCmd {
 
 #[derive(Subcommand)]
 enum RuntimesCmd {
+    /// Every runtime with its state, limit, last failure and quota
+    List {
+        #[arg(long)]
+        json: bool,
+    },
     /// Add a runtime of a harness on the node (its own login, next free
     /// name). It takes no run before its first login passes; log it in with
     /// `axe runtimes login`
@@ -2689,7 +2699,7 @@ enum ScheduleCmd {
         why: String,
     },
     /// Change a schedule's goal ("none" clears it)
-    Edit {
+    Set {
         name: String,
         #[arg(long)]
         goal: String,
@@ -2714,7 +2724,7 @@ enum ScheduleCmd {
         why: String,
     },
     /// Delete a schedule and its queued wake
-    Remove {
+    Rm {
         name: String,
         #[arg(long)]
         why: String,
@@ -2819,7 +2829,7 @@ enum GoalCmd {
     /// Propose a goal from JSON: name, project, intent, deadline,
     /// budget_cost_week, budget_attention_week, bots. The proposing bot
     /// ($AXE_BOT) is attached
-    Propose {
+    Add {
         #[arg(long)]
         file: PathBuf,
         /// Owner decision this rests on, needed to attach another bot
@@ -2853,7 +2863,7 @@ enum GoalCmd {
         json: bool,
     },
     /// Change intent, deadline, budget or project (an owner decision); "none" clears a value
-    Edit {
+    Set {
         name: String,
         /// Move the goal to another project
         #[arg(long)]
@@ -2908,7 +2918,7 @@ enum GoalCmd {
         owner_ref: Option<String>,
     },
     /// proposed, active or paused -> dropped
-    Drop {
+    Rm {
         name: String,
         #[arg(long)]
         why: String,
@@ -3202,7 +3212,7 @@ fn run_goal(c: &Client, command: &GoalCmd) -> Result<()> {
         Ok(())
     };
     match command {
-        GoalCmd::Propose { file, owner_ref } => {
+        GoalCmd::Add { file, owner_ref } => {
             let goal: crate::goal::NewGoal = serde_json::from_str(&read_file(file)?)
                 .with_context(|| format!("parse {}", file.display()))?;
             let g: Goal = c.send(
@@ -3305,7 +3315,7 @@ fn run_goal(c: &Client, command: &GoalCmd) -> Result<()> {
                 println!("{}", format_goal_event(e, *full));
             }
         }
-        GoalCmd::Edit {
+        GoalCmd::Set {
             name,
             project,
             intent_file,
@@ -3356,7 +3366,7 @@ fn run_goal(c: &Client, command: &GoalCmd) -> Result<()> {
             why,
             owner_ref,
         } => action(name, "done", json!({"why": why, "owner_ref": owner_ref}))?,
-        GoalCmd::Drop {
+        GoalCmd::Rm {
             name,
             why,
             owner_ref,
@@ -3459,7 +3469,7 @@ enum TgCmd {
     /// Edit one of the bot's text messages: its text, its buttons, or both.
     /// Without --buttons or --clear-buttons a text edit sends no keyboard, and
     /// Telegram drops any existing buttons; pass --buttons to keep them
-    Edit {
+    Set {
         msg: i64,
         #[arg(required_unless_present_any = ["buttons", "clear_buttons"])]
         text: Option<String>,
@@ -3490,7 +3500,7 @@ enum TgCmd {
         chat: Option<i64>,
     },
     /// Delete one of the bot's messages (within 48 h); the record is kept
-    Delete { msg: i64 },
+    Rm { msg: i64 },
     /// Download an inbound attachment: MSG or MSG/N (up to 20 MB)
     File {
         target: String,
@@ -3499,7 +3509,7 @@ enum TgCmd {
         out: Option<PathBuf>,
     },
     /// Conversation history, both directions, oldest first
-    History {
+    Log {
         #[arg(long, default_value_t = 50)]
         limit: i64,
         /// Only messages before this local id
@@ -3537,7 +3547,7 @@ enum BoardCmd {
         until: Option<String>,
     },
     /// Change an item; an empty --ref, --section or --until clears it
-    Edit {
+    Set {
         id: i64,
         #[arg(long)]
         text: Option<String>,
@@ -3560,7 +3570,7 @@ enum BoardCmd {
         why: String,
     },
     /// Drop an item (it leaves the board; its history stays)
-    Drop {
+    Rm {
         id: i64,
         #[arg(long, default_value = "")]
         why: String,
@@ -3730,7 +3740,7 @@ fn run_board(c: &Client, bot: &str, command: &BoardCmd) -> Result<()> {
             )?;
             item(&v, "added");
         }
-        BoardCmd::Edit {
+        BoardCmd::Set {
             id,
             text,
             reference,
@@ -3759,10 +3769,10 @@ fn run_board(c: &Client, bot: &str, command: &BoardCmd) -> Result<()> {
             let v: Value = c.send("PATCH", &format!("{base}/items/{id}"), json!({"pos": pos}))?;
             item(&v, "moved");
         }
-        BoardCmd::Done { id, why } | BoardCmd::Drop { id, why } | BoardCmd::Reopen { id, why } => {
+        BoardCmd::Done { id, why } | BoardCmd::Rm { id, why } | BoardCmd::Reopen { id, why } => {
             let (action, verb) = match command {
                 BoardCmd::Done { .. } => ("done", "ticked"),
-                BoardCmd::Drop { .. } => ("drop", "dropped"),
+                BoardCmd::Rm { .. } => ("drop", "dropped"),
                 _ => ("reopen", "reopened"),
             };
             let v: Value = c.send(
@@ -3876,7 +3886,7 @@ fn run_tg(c: &Client, bot: &str, command: &TgCmd) -> Result<()> {
             let v: Value = c.upload(&format!("{base}/send-file"), &query, &bytes)?;
             print_sent(&v);
         }
-        TgCmd::Edit {
+        TgCmd::Set {
             msg,
             text,
             html,
@@ -3927,7 +3937,7 @@ fn run_tg(c: &Client, bot: &str, command: &TgCmd) -> Result<()> {
         TgCmd::Typing { chat } => {
             let _: Value = c.send("POST", &format!("{base}/typing"), json!({"chat":chat}))?;
         }
-        TgCmd::Delete { msg } => {
+        TgCmd::Rm { msg } => {
             let _: Value = c.send("POST", &format!("{base}/delete"), json!({"msg":msg}))?;
             println!("deleted #{msg}");
         }
@@ -3962,7 +3972,7 @@ fn run_tg(c: &Client, bot: &str, command: &TgCmd) -> Result<()> {
             std::fs::write(&file, &bytes).with_context(|| format!("write {}", file.display()))?;
             println!("{}", file.display());
         }
-        TgCmd::History {
+        TgCmd::Log {
             limit,
             before,
             search,
@@ -4050,7 +4060,7 @@ fn run_schedule(c: &Client, bot: &str, command: &ScheduleCmd) -> Result<()> {
             println!("{}", format_schedule(&s));
             return Ok(());
         }
-        ScheduleCmd::Edit { name, goal, why } => {
+        ScheduleCmd::Set { name, goal, why } => {
             let s: Schedule = c.send(
                 "PATCH",
                 &format!("{base}/{name}"),
@@ -4071,7 +4081,7 @@ fn run_schedule(c: &Client, bot: &str, command: &ScheduleCmd) -> Result<()> {
         }
         ScheduleCmd::Pause { name, why } => (name, "pause", why),
         ScheduleCmd::Resume { name, why } => (name, "resume", why),
-        ScheduleCmd::Remove { name, why } => (name, "remove", why),
+        ScheduleCmd::Rm { name, why } => (name, "remove", why),
     };
     let _: Value = c.send(
         "POST",
@@ -4249,7 +4259,7 @@ fn run_bot(c: &Client, command: &BotCmd) -> Result<()> {
     use crate::bot::{Bot, Event, Inbox};
     use crate::subscription::Subscription;
     match command {
-        BotCmd::Create { file } => {
+        BotCmd::Add { file } => {
             let b: crate::bot::NewBot = serde_json::from_str(&read_file(file)?)
                 .with_context(|| format!("parse {}", file.display()))?;
             let bot: Bot = c.send("POST", "/api/bots", json!({ "bot": b }))?;
@@ -4282,8 +4292,15 @@ fn run_bot(c: &Client, command: &BotCmd) -> Result<()> {
                 );
             }
         }
-        BotCmd::Show { name, json } => {
+        BotCmd::Show { name, json, notes } => {
             let b: Bot = c.get(&format!("/api/bots/{name}"), &[])?;
+            if *notes {
+                print!("{}", b.notes);
+                if !b.notes.is_empty() && !b.notes.ends_with('\n') {
+                    println!();
+                }
+                return Ok(());
+            }
             let subs: Vec<Subscription> = c.get(&format!("/api/bots/{name}/subscriptions"), &[])?;
             let schedules: Vec<crate::schedule::Schedule> =
                 c.get(&format!("/api/bots/{name}/schedules"), &[])?;
@@ -4333,11 +4350,12 @@ fn run_bot(c: &Client, command: &BotCmd) -> Result<()> {
                 println!("{}", s.summary(now));
             }
             if !services.is_empty() {
-                println!("logs: axe service logs <name> --bot {}", b.name);
+                println!("logs: axe service log <name> --bot {}", b.name);
             }
         }
-        BotCmd::Edit {
+        BotCmd::Set {
             name,
+            notes_file,
             agent,
             backup,
             project,
@@ -4369,6 +4387,25 @@ fn run_bot(c: &Client, command: &BotCmd) -> Result<()> {
                 json!({"shrink_at": shrink_at,
                     "inline_notes": inline_notes.as_deref().map(|r| r == "on")})
             });
+            if let Some(f) = notes_file {
+                let _: Bot = c.send(
+                    "PUT",
+                    &format!("/api/bots/{name}/notes"),
+                    json!({"notes":read_file(f)?,"why":why}),
+                )?;
+                let other = agent.is_some()
+                    || backup.is_some()
+                    || project.is_some()
+                    || identity_file.is_some()
+                    || conduct_file.is_some()
+                    || nudge_after.is_some()
+                    || repos.is_some()
+                    || retro_edit.is_some()
+                    || rotation_edit.is_some();
+                if !other {
+                    return Ok(());
+                }
+            }
             let b: Bot = c.send(
                 "PATCH",
                 &format!("/api/bots/{name}"),
@@ -4381,7 +4418,7 @@ fn run_bot(c: &Client, command: &BotCmd) -> Result<()> {
             if let Some(a) = agent {
                 if b.agent != a.trim() {
                     anyhow::bail!(
-                        "the server did not switch the runtime; it predates `bot edit --agent`"
+                        "the server did not switch the runtime; it predates `bot set --agent`"
                     );
                 }
                 println!(
@@ -4394,7 +4431,7 @@ fn run_bot(c: &Client, command: &BotCmd) -> Result<()> {
                 // A server from before backups ignores the field.
                 if b.backup.as_deref() != want {
                     anyhow::bail!(
-                        "the server did not set the backup; it predates `bot edit --backup`"
+                        "the server did not set the backup; it predates `bot set --backup`"
                     );
                 }
                 match want {
@@ -4436,26 +4473,6 @@ fn run_bot(c: &Client, command: &BotCmd) -> Result<()> {
                 }
             }
         }
-        BotCmd::Notes {
-            name,
-            edit_file,
-            why,
-        } => match (edit_file, why) {
-            (Some(f), Some(why)) => {
-                let _: Bot = c.send(
-                    "PUT",
-                    &format!("/api/bots/{name}/notes"),
-                    json!({"notes":read_file(f)?,"why":why}),
-                )?;
-            }
-            _ => {
-                let b: Bot = c.get(&format!("/api/bots/{name}"), &[])?;
-                print!("{}", b.notes);
-                if !b.notes.is_empty() && !b.notes.ends_with('\n') {
-                    println!();
-                }
-            }
-        },
         BotCmd::Wake {
             name,
             in_,
@@ -4767,17 +4784,9 @@ const HELP_SECTIONS: &[(&str, &[&str])] = &[
     ),
 ];
 
-/// The CLI: the derived commands, with the top-level task aliases hidden and
-/// `--help` listing the commands by section.
+/// The CLI: the derived commands, with `--help` listing them by section.
 pub(crate) fn command() -> clap::Command {
-    let aliases: Vec<String> = TaskCmd::augment_subcommands(clap::Command::new("task"))
-        .get_subcommands()
-        .map(|s| s.get_name().to_string())
-        .collect();
-    let cmd = Cli::command().mut_subcommands(|s| {
-        let hide = aliases.iter().any(|a| a == s.get_name());
-        s.hide(hide)
-    });
+    let cmd = Cli::command();
     let width = HELP_SECTIONS
         .iter()
         .flat_map(|(_, names)| names.iter())
@@ -4799,14 +4808,168 @@ pub(crate) fn command() -> clap::Command {
     }
     let template = format!(
         "{{about-with-newline}}\n{{usage-heading}} {{usage}}\n\n{listing}Options:\n{{options}}\n\n\
-         Run `axe <command> --help` for a command's details. The task verbs also\n\
-         work at the top level (`axe add`, `axe show`, ...), as before."
+         Every noun takes the same verbs where they apply: add, list, show, set,\n\
+         rm, log; other verbs are the noun's own actions (task done, goal activate).\n\
+         Run `axe <command> --help` for a command's details."
     );
     cmd.help_template(template)
 }
 
+/// The command a usage error is about: the deepest subcommand the words of
+/// `args` (after the binary name) name, skipping flags and their values.
+fn error_path(root: &clap::Command, args: &[String]) -> Vec<String> {
+    let mut path = vec![root.get_name().to_string()];
+    let mut cmd = root;
+    let mut words = args.iter();
+    while let Some(w) = words.next() {
+        if w == "--" {
+            break;
+        }
+        if w.starts_with('-') {
+            // A flag of the command so far that takes a value: skip it.
+            let name = w.trim_start_matches('-');
+            let takes_value = !w.contains('=')
+                && cmd.get_arguments().any(|a| {
+                    (a.get_long() == Some(name)
+                        || a.get_short().map(String::from).as_deref() == Some(name))
+                        && a.get_action().takes_values()
+                });
+            if takes_value {
+                words.next();
+            }
+            continue;
+        }
+        match cmd.find_subcommand(w) {
+            Some(sub) => {
+                path.push(sub.get_name().to_string());
+                cmd = sub;
+            }
+            None => break,
+        }
+    }
+    path
+}
+
+/// What a usage error adds to clap's message: the subcommands or flags the
+/// command takes and the `--help` to read. It never guesses what was meant.
+fn error_guide(root: &clap::Command, path: &[String]) -> String {
+    let mut cmd = root;
+    for name in &path[1..] {
+        cmd = cmd.find_subcommand(name).expect("path from error_path");
+    }
+    let full = path.join(" ");
+    let mut out = String::new();
+    // One short line per entry: the first line, cut at 100 characters.
+    let first_line = |s: Option<&clap::builder::StyledStr>| {
+        let line = s
+            .map(|s| s.to_string().lines().next().unwrap_or("").to_string())
+            .unwrap_or_default();
+        match line.char_indices().nth(100) {
+            Some((i, _)) => format!("{}…", line[..i].trim_end()),
+            None => line,
+        }
+    };
+    if path.len() == 1 {
+        // The top level: the sections of `axe --help`, names only.
+        for (heading, names) in HELP_SECTIONS {
+            out.push_str(&format!("{heading}: {}\n", names.join(", ")));
+        }
+        out.push_str("Run `axe --help` for details, or `axe <command> --help` for one command.\n");
+        return out;
+    }
+    let subs: Vec<&clap::Command> = cmd
+        .get_subcommands()
+        .filter(|s| !s.is_hide_set() && s.get_name() != "help")
+        .collect();
+    if !subs.is_empty() {
+        out.push_str(&format!("`{full}` takes these subcommands:\n"));
+        let width = subs.iter().map(|s| s.get_name().len()).max().unwrap_or(0);
+        for s in &subs {
+            let about = first_line(s.get_about());
+            out.push_str(&format!("  {:<width$}  {about}\n", s.get_name()));
+        }
+        out.push_str(&format!(
+            "Run `{full} --help` for details, or `{full} <subcommand> --help` for one subcommand.\n"
+        ));
+        return out;
+    }
+    let args: Vec<&clap::Arg> = cmd
+        .get_arguments()
+        .filter(|a| !a.is_hide_set() && !matches!(a.get_id().as_str(), "help" | "version"))
+        .collect();
+    if !args.is_empty() {
+        out.push_str(&format!("`{full}` takes:\n"));
+        let spec = |a: &clap::Arg| {
+            let value = a
+                .get_value_names()
+                .and_then(|v| v.first())
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| a.get_id().as_str().to_uppercase());
+            match a.get_long() {
+                None => format!("<{value}>"),
+                Some(l) if a.get_action().takes_values() => format!("--{l} <{value}>"),
+                Some(l) => format!("--{l}"),
+            }
+        };
+        let rows: Vec<(String, String)> = args
+            .iter()
+            .map(|a| {
+                let mut help = first_line(a.get_help());
+                if a.is_required_set() {
+                    help = if help.is_empty() {
+                        "(required)".into()
+                    } else {
+                        format!("(required) {help}")
+                    };
+                }
+                (spec(a), help)
+            })
+            .collect();
+        let width = rows.iter().map(|(s, _)| s.len()).max().unwrap_or(0);
+        for (spec, help) in rows {
+            out.push_str(format!("  {spec:<width$}  {help}").trim_end());
+            out.push('\n');
+        }
+    }
+    out.push_str(&format!("Run `{full} --help` for details.\n"));
+    out
+}
+
+/// Parses the command line. A usage error prints clap's message, then what
+/// the command takes and the `--help` to read, and exits 2.
+fn parse_cli() -> Cli {
+    let root = command();
+    let matches = root
+        .clone()
+        .try_get_matches()
+        .and_then(|m| Cli::from_arg_matches(&m));
+    match matches {
+        Ok(cli) => cli,
+        Err(e) => {
+            use clap::error::ErrorKind;
+            if matches!(
+                e.kind(),
+                ErrorKind::DisplayHelp
+                    | ErrorKind::DisplayVersion
+                    | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+            ) {
+                e.exit();
+            }
+            let args: Vec<String> = std::env::args().skip(1).collect();
+            let guide = error_guide(&root, &error_path(&root, &args));
+            let msg = e.render();
+            if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+                eprint!("{}\n{guide}", msg.ansi());
+            } else {
+                eprint!("{msg}\n{guide}");
+            }
+            std::process::exit(2);
+        }
+    }
+}
+
 pub fn run() -> Result<()> {
-    let cli = Cli::from_arg_matches(&command().get_matches()).unwrap_or_else(|e| e.exit());
+    let cli = parse_cli();
     match &cli.cmd {
         Cmd::Skill { command } => return run_skill(command),
         Cmd::Upgrade {
@@ -4844,7 +5007,7 @@ fn run_skill(command: &SkillCmd) -> Result<()> {
                 println!("{line}");
             }
         }
-        SkillCmd::Status { dir } => println!("{}", crate::skill::status(dir.as_deref())?),
+        SkillCmd::Show { dir } => println!("{}", crate::skill::status(dir.as_deref())?),
     }
     Ok(())
 }
@@ -4853,7 +5016,7 @@ fn run_cmd(cli: &Cli) -> Result<()> {
     let client = || Client::from_env(cli.actor.clone()).retrying(crate::client::retry_budget());
 
     match &cli.cmd {
-        Cmd::Task { command } | Cmd::TaskAlias(command) => run_task(&client, command)?,
+        Cmd::Task { command } => run_task(&client, command)?,
         Cmd::Bot { command } => run_bot(&client(), command)?,
         Cmd::Blob { command } => run_blob(&client(), command)?,
         Cmd::Doc { command } => run_doc(&client(), command)?,
@@ -4917,21 +5080,17 @@ fn run_cmd(cli: &Cli) -> Result<()> {
             let value: Value = match command {
                 RoutineCmd::List => c.get("/api/routines", &[])?,
                 RoutineCmd::Show { id } => c.get(&format!("/api/routines/{id}"), &[])?,
-                RoutineCmd::Save { id, file } => {
+                RoutineCmd::Add { file } | RoutineCmd::Set { file, .. } => {
                     let template: crate::routine::Template =
                         serde_json::from_slice(&std::fs::read(file)?)?;
-                    let path = id.map_or_else(
-                        || "/api/routines".to_string(),
-                        |id| format!("/api/routines/{id}"),
-                    );
-                    c.send(
-                        if id.is_some() { "PUT" } else { "POST" },
-                        &path,
-                        json!({"template":template}),
-                    )?
+                    let (method, path) = match command {
+                        RoutineCmd::Set { id, .. } => ("PUT", format!("/api/routines/{id}")),
+                        _ => ("POST", "/api/routines".to_string()),
+                    };
+                    c.send(method, &path, json!({"template":template}))?
                 }
-                RoutineCmd::History { id, before } | RoutineCmd::Events { id, before } => {
-                    let kind = if matches!(command, RoutineCmd::History { .. }) {
+                RoutineCmd::Tasks { id, before } | RoutineCmd::Log { id, before } => {
+                    let kind = if matches!(command, RoutineCmd::Tasks { .. }) {
                         "history"
                     } else {
                         "events"
@@ -4946,9 +5105,7 @@ fn run_cmd(cli: &Cli) -> Result<()> {
                     &format!("/api/routines/{id}/trigger"),
                     json!({"key":key}),
                 )?,
-                RoutineCmd::Pause { id }
-                | RoutineCmd::Resume { id }
-                | RoutineCmd::Archive { id } => {
+                RoutineCmd::Pause { id } | RoutineCmd::Resume { id } | RoutineCmd::Rm { id } => {
                     let action = match command {
                         RoutineCmd::Pause { .. } => "pause",
                         RoutineCmd::Resume { .. } => "resume",
@@ -5088,10 +5245,18 @@ fn run_cmd(cli: &Cli) -> Result<()> {
             println!("{}", to.display());
         }
         Cmd::Admission {
-            command: Some(command),
-            ..
+            command: AdmissionCmd::Show { json },
         } => {
+            let a: Value = client().get("/api/admission", &[])?;
+            if *json {
+                print_json(&a)?;
+            } else {
+                print!("{}", format_admission(&a));
+            }
+        }
+        Cmd::Admission { command } => {
             let want = match command {
+                AdmissionCmd::Show { .. } => unreachable!("handled above"),
                 AdmissionCmd::Hold { until, reason } => {
                     let v: Value = client().send(
                         "POST",
@@ -5137,10 +5302,15 @@ fn run_cmd(cli: &Cli) -> Result<()> {
                 std::thread::sleep(std::time::Duration::from_millis(500));
             }
         }
-        Cmd::Runtimes {
-            command: Some(command),
-            ..
-        } => match command {
+        Cmd::Runtimes { command } => match command {
+            RuntimesCmd::List { json } => {
+                let v: Value = client().get("/api/runtimes", &[])?;
+                if *json {
+                    print_json(&v)?;
+                } else {
+                    println!("{}", crate::runtime::render(&v));
+                }
+            }
             RuntimesCmd::Add { harness, bot, json } => {
                 let v: Value = client().send(
                     "POST",
@@ -5178,28 +5348,6 @@ fn run_cmd(cli: &Cli) -> Result<()> {
                 }
             }
         },
-        Cmd::Runtimes {
-            json,
-            command: None,
-        } => {
-            let v: Value = client().get("/api/runtimes", &[])?;
-            if *json {
-                print_json(&v)?;
-            } else {
-                println!("{}", crate::runtime::render(&v));
-            }
-        }
-        Cmd::Admission {
-            json,
-            command: None,
-        } => {
-            let a: Value = client().get("/api/admission", &[])?;
-            if *json {
-                print_json(&a)?;
-            } else {
-                print!("{}", format_admission(&a));
-            }
-        }
         Cmd::Usage { command } => run_usage(&client(), command)?,
         Cmd::Skill { .. } | Cmd::Upgrade { .. } => unreachable!("handled in run"),
         Cmd::Stats {
@@ -5411,6 +5559,13 @@ fn run_task(client: &dyn Fn() -> Client, command: &TaskCmd) -> Result<()> {
                 }),
             )?;
         }
+        TaskCmd::Done { id, note } => {
+            let _: Value = client().send(
+                "PATCH",
+                &format!("/api/tasks/{id}"),
+                json!({"state": "done", "note": note}),
+            )?;
+        }
         TaskCmd::Escalate {
             id,
             blocked,
@@ -5583,8 +5738,7 @@ mod tests {
     use super::{command, Cli, Cmd, TaskCmd, HELP_SECTIONS};
     use clap::{FromArgMatches, Subcommand};
 
-    /// One sample invocation per task verb, as written after `axe` (old form)
-    /// or after `axe task` (new form).
+    /// One sample invocation per task verb, as written after `axe task`.
     const TASK_CASES: &[&[&str]] = &[
         &[
             "add",
@@ -5642,6 +5796,8 @@ mod tests {
             "b",
             "--reset-runs",
         ],
+        &["done", "7"],
+        &["done", "7", "--note", "shipped"],
         &["note", "7", "some text"],
         &["note", "7", "--file", "f.md"],
         &["artifact", "7", "https://example.invalid/pr/1"],
@@ -5685,39 +5841,32 @@ mod tests {
         Ok(Cli::from_arg_matches(&m)?.cmd)
     }
 
-    fn task_cmd(args: &[&str]) -> TaskCmd {
-        match parse(args).unwrap_or_else(|e| panic!("{args:?}: {e}")) {
-            Cmd::Task { command } | Cmd::TaskAlias(command) => command,
-            _ => panic!("{args:?} is not a task command"),
-        }
-    }
-
     #[test]
-    fn old_top_level_task_commands_parse_as_their_task_form() {
+    fn task_verbs_parse_under_task_only() {
         for case in TASK_CASES {
             let mut new = vec!["task"];
             new.extend_from_slice(case);
-            assert!(matches!(parse(case), Ok(Cmd::TaskAlias(_))), "{case:?}");
-            assert!(matches!(parse(&new), Ok(Cmd::Task { .. })), "{new:?}");
-            assert_eq!(task_cmd(case), task_cmd(&new), "{case:?}");
+            assert!(
+                matches!(parse(&new), Ok(Cmd::Task { .. })),
+                "{new:?}: {:?}",
+                parse(&new).err()
+            );
+            // Clean cut: no top-level task aliases.
+            assert!(parse(case).is_err(), "{case:?} parses at the top level");
         }
-        // Both forms reject the same bad input.
         for bad in [
-            &["show"][..],
-            &["wait", "7", "--note", "n"],
-            &["add", "--project", "p"],
+            &["task", "show"][..],
+            &["task", "wait", "7", "--note", "n"],
+            &["task", "add", "--project", "p"],
         ] {
-            let mut new = vec!["task"];
-            new.extend_from_slice(bad);
             assert!(parse(bad).is_err(), "{bad:?}");
-            assert!(parse(&new).is_err(), "{new:?}");
         }
         // Every task verb has a case.
         let verbs = TaskCmd::augment_subcommands(clap::Command::new("t"));
         for verb in verbs.get_subcommands() {
             assert!(
                 TASK_CASES.iter().any(|c| c[0] == verb.get_name()),
-                "no alias case for `{}`",
+                "no case for `{}`",
                 verb.get_name()
             );
         }
@@ -5772,7 +5921,10 @@ mod tests {
         for (heading, _) in HELP_SECTIONS {
             assert!(help.contains(&format!("{heading}:\n")), "{help}");
         }
-        assert!(!help.contains("\n  add "), "aliases are hidden: {help}");
+        assert!(
+            !help.contains("\n  add "),
+            "no top-level task verbs: {help}"
+        );
         // Short descriptions: one line each.
         for line in help
             .lines()

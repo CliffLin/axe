@@ -86,8 +86,8 @@ folder would lose the session the rename is meant to keep.
 | Bot protocol (core), attached bundles (`bundles/`), identity, conduct | System prompt, rendered on every spawn | They change rarely. In the system prompt they survive compaction, are never resent as conversation text and keep the prompt cache warm |
 | Owner preferences and standing rules | The conduct's "Owner preferences" section | They must apply on every run. The bot records one the moment the owner states it, citing the message |
 | Wakes | User prompt of each run | The only content that is new on each wake |
-| Notes: working state (commitments, follow-ups, lessons) | CLI (`axe bot notes`) | They change often; in the system prompt every edit would break the cache, and resending them would bloat context. A fresh session reads them first |
-| History | CLI (`axe bot log`, `axe bot tg history`) and the run logs | Retrieval on demand; nothing is distilled |
+| Notes: working state (commitments, follow-ups, lessons) | CLI (`axe bot show --notes`) | They change often; in the system prompt every edit would break the cache, and resending them would bloat context. A fresh session reads them first |
+| History | CLI (`axe bot log`, `axe bot tg log`) and the run logs | Retrieval on demand; nothing is distilled |
 
 The agent needs a way to take the system prompt and the inbox hooks: an
 agent's `bot_args` (`config.rs`), defaulting per CLI when `cmd` runs
@@ -109,7 +109,7 @@ not pick its runtime (owner, 2026-11-27): it has one sticky primary, its
 The backup runs it only while the primary is unhealthy, in a fresh session,
 and it returns to the primary, fresh again, once that is healthy; notes carry
 over (`Dispatcher::bot_pick`). A matching rule only sets the model and effort.
-`axe bot edit <name> --agent <agent|runtime> --why W` switches the primary
+`axe bot set <name> --agent <agent|runtime> --why W` switches the primary
 (refused during a live run): the session ends, so the next run starts fresh
 there, and notes, wakes and history stay (event `agent`). `--backup
 <runtime|none>` sets the backup; Telegram `/runtimes` has both as buttons.
@@ -121,7 +121,7 @@ exits cleanly with a very large context retires its session, and the next
 wake starts fresh from the system prompt, notes and history (2026-11-10). This
 reuses the fresh-session path instead of a headless compaction run. A session
 is kept while the owner's latest message is unanswered. The threshold is
-200k tokens; a bot may set its own (`axe bot edit --shrink-at 120k`), and
+200k tokens; a bot may set its own (`axe bot set --shrink-at 120k`), and
 `--inline-notes on` puts its notes in a fresh session's first prompt. Both are
 the latest `rotation` bot event (`bot::Rotation`), so they need no column.
 

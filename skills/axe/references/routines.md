@@ -1,6 +1,6 @@
 # Routine cost controls
 
-A routine template (`axe routine save --file <json>`, `routine::Template`)
+A routine template (`axe routine add --file <json>`, `routine::Template`)
 can set four optional fields that change how the node runs the tasks it
 creates. Each task keeps the template snapshot it was created from, so a later
 routine edit does not change an existing task. Omit a field to keep today's

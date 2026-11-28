@@ -63,7 +63,7 @@ pub fn log_path(log_root: &Path, home: &str, name: &str) -> PathBuf {
 }
 
 /// The last `lines` lines of a service log (and of its rotated file when the
-/// current one is shorter), for `axe service logs`.
+/// current one is shorter), for `axe service log`.
 pub fn tail(log_root: &Path, home: &str, name: &str, lines: usize) -> Result<String> {
     crate::db::validate_name("bot", home)?;
     crate::db::validate_name("service", name)?;
@@ -505,7 +505,7 @@ impl Supervisor {
                         kind: "escalate".into(),
                         services: vec![p.svc.name.clone()],
                         text: format!(
-                            "Service {} is still crash looping {} after its wake (last: {}). The owner has been alerted. Logs: axe service logs {}",
+                            "Service {} is still crash looping {} after its wake (last: {}). The owner has been alerted. Logs: axe service log {}",
                             p.svc.name,
                             human(after),
                             p.status.last_exit.as_deref().unwrap_or("unknown"),
@@ -745,7 +745,7 @@ fn self_schedule(p: &mut Proc, cfg: &Cfg, now: Instant, notices: &mut Vec<Notice
             kind: "crash_loop".into(),
             services: vec![p.svc.name.clone()],
             text: format!(
-                "Service {name} is crash looping: {n} quick crashes in a row (last: {why}). The node keeps restarting it with backoff (next in {delay}). Read `axe service logs {name}`, then fix it or `axe service stop {name}`. If it still crash loops in {esc}, the owner is alerted.",
+                "Service {name} is crash looping: {n} quick crashes in a row (last: {why}). The node keeps restarting it with backoff (next in {delay}). Read `axe service log {name}`, then fix it or `axe service stop {name}`. If it still crash loops in {esc}, the owner is alerted.",
                 name = p.svc.name,
                 n = p.quick,
                 delay = human(delay),
