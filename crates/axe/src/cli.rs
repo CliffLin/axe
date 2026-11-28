@@ -5231,7 +5231,7 @@ fn run_cmd(cli: &Cli) -> Result<()> {
             if *json {
                 print_json(&v)?;
             } else {
-                println!("{}", crate::runtime::render(&v));
+                println!("{}", crate::runtime_views::render(&v));
             }
         }
         Cmd::Admission {

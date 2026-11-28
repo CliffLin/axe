@@ -227,7 +227,7 @@ fn list_text(view: &Value) -> String {
         return NO_RUNTIME.into();
     }
     if list.is_empty() {
-        return crate::runtime::render(view);
+        return crate::runtime_views::render(view);
     }
     let mut out = vec!["Runtimes".to_string()];
     for r in &list {
@@ -1976,7 +1976,7 @@ impl Gateway {
             },
             ..SendOpts::default()
         };
-        let out = self.send(store, &name, &crate::runtime::alert_text(a), &opts)?;
+        let out = self.send(store, &name, &crate::runtime_views::alert_text(a), &opts)?;
         let id = out
             .last()
             .and_then(|m| m["id"].as_i64())
@@ -2322,7 +2322,7 @@ impl Gateway {
             let web = b.web.as_deref();
             let r = match cmd {
                 v if html => store.view(v, &b.name(), arg, web),
-                "runtimes" => Ok(crate::runtime::render(&store.runtimes())),
+                "runtimes" => Ok(crate::runtime_views::render(&store.runtimes())),
                 "stop" => store
                     .bot_change(&actor, &b.name(), "stop")
                     .map(|_| "stopping the live run; queued wakes are kept".to_string()),
