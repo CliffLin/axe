@@ -11,7 +11,7 @@ use axe::admission::{self, Gate};
 use axe::config::Config;
 use axe::db::{self, Actor, NewTask};
 use axe::dispatch::Dispatcher;
-use axe::remote::Store;
+use axe::node_link::Store;
 use common::gate::{defaults, Rig, GIB};
 use common::{Server, TOKEN};
 
@@ -1234,7 +1234,7 @@ fn node_samples_ride_on_the_admission_report() {
         cur["node_version"].as_str().is_some_and(|v| !v.is_empty()),
         "{cur}"
     );
-    assert_eq!(m["server_version"], axe::server::version().version);
+    assert_eq!(m["server_version"], axe::version::version().version);
     assert_eq!(m["points"][0]["task_max"], 1.0, "{m}");
     // The next sample waits for the interval: polls in between send none.
     d.poll().unwrap();

@@ -29,7 +29,7 @@ platforms install from source with `--tag <tag>`.
 This README describes `main`, and releases can lag it: a release may lack
 commands or flags named here (`axe <command> --help` is authoritative for the
 binary you run). `axe --version` names the commit after the version (`axe
-0.4.0 (56305982f192)`) when the build knew it (`crates/axe/build.rs`), so a
+0.4.0 (56305982f192)`) when the build knew it (`crates/axe-core/build.rs`), so a
 `main` build is distinct from the release it follows.
 
 Upgrades and keeping the agent skill current: [Install](docs/user/getting-started/install.md#keeping-axe-and-its-skill-current).

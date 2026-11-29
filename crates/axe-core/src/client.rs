@@ -212,7 +212,7 @@ impl Client {
                 Ok(resp) => {
                     let name = resp
                         .header("X-Axe-File-Name")
-                        .map(|n| crate::server::pct_decode(n, false));
+                        .map(|n| crate::url::pct_decode(n, false));
                     let mut bytes = Vec::new();
                     std::io::Read::read_to_end(&mut resp.into_reader(), &mut bytes)?;
                     Ok((name, bytes))

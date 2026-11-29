@@ -1,4 +1,4 @@
-// Read shapes of the axe goals API (crates/axe/src/goal.rs, `goal_route` in crates/axe/src/server.rs).
+// Read shapes of the axe goals API (crates/axe-core/src/goal.rs, `goal_route` in crates/axe/src/server.rs).
 export type BudgetWindow = { since: string; until: string; days: number };
 export type Budget = {
   cost_week: number | null;
@@ -24,7 +24,7 @@ export type Goal = {
   updated_at: string;
   bots: string[];
   budget?: Budget;
-  /** Set when the goal is idle: active with no next action for 24h (crates/axe/src/goal.rs `idle_since`). */
+  /** Set when the goal is idle: active with no next action for 24h (crates/axe-core/src/goal.rs `idle_since`). */
   idle_since?: string;
 };
 export type GoalEvent = {

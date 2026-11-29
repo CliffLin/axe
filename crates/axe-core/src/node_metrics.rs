@@ -551,7 +551,7 @@ pub fn query(conn: &Connection, range: &str, now: i64, cfg: &Cfg) -> Result<Seri
         sample_seconds: cfg.sample_seconds,
         points,
         current: latest(conn)?,
-        server_version: crate::server::version().version,
+        server_version: crate::version::version().version,
     })
 }
 

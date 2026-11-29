@@ -1,5 +1,5 @@
 // The Node view's model: ranges, formatting and chart geometry over
-// `GET /api/node/metrics` (crates/axe/src/node_metrics.rs).
+// `GET /api/node/metrics` (crates/axe-core/src/node_metrics.rs).
 import type { NodePoint, NodeRuns, NodeSample, NodeSeries } from "./api";
 
 export type { NodePoint, NodeRuns, NodeSample, NodeSeries };

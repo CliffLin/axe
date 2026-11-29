@@ -3971,7 +3971,7 @@ fn node_command_shows_the_reported_sample() {
              Bots <code>1</code> · services <code>1</code>\n\
              Server <code>{}</code> · node <code>0.5.4 (5437bf3602b8)</code> · \
              CLI <code>0.5.4 (5437bf3602b8)</code>\n",
-            axe::server::version().version
+            axe::version::version().version
         )),
         "{reply}"
     );

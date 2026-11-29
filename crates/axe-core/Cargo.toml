@@ -1,0 +1,47 @@
+[package]
+name = "axe-core"
+version = "0.5.9"
+edition.workspace = true
+rust-version.workspace = true
+description = "axe's core: task, bot, service, routine, doc, blob and form primitives, their storage and actions, and the runtime resolver"
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+
+[features]
+# TypeScript bindings of the API types for `web/lib/api` (axe-os `tests/ts_bindings.rs`).
+ts = ["dep:ts-rs"]
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+dirs.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+similar.workspace = true
+p256.workspace = true
+aes-gcm.workspace = true
+hkdf.workspace = true
+hmac.workspace = true
+sha2_10.workspace = true
+rand_core.workspace = true
+base64.workspace = true
+time.workspace = true
+toml.workspace = true
+ureq.workspace = true
+uuid.workspace = true
+tungstenite.workspace = true
+fs2.workspace = true
+libc.workspace = true
+croner.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
+ts-rs = { workspace = true, optional = true }
+opus-pure.workspace = true
+bzip2.workspace = true
+tar.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

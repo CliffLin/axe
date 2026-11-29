@@ -40,7 +40,7 @@ Only the latest release receives security fixes.
   its logins: every task run as that user can read them.
 - Sealed messages (`axe form send`, `axe web login-link --tg`) go the other
   way, encrypted on the node host to a key derived from the owner's
-  passphrase (`axe form reply-key`; `ReplyKey` in `crates/axe/src/sealed.rs`).
+  passphrase (`axe form reply-key`; `ReplyKey` in `crates/axe-core/src/sealed.rs`).
   The server and the channel see the sender, purpose, expiry and ciphertext.
   The ciphertext stays in the chat and allows offline guessing of the
   passphrase, so choose a long one and send material that expires or can be

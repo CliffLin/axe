@@ -7,10 +7,33 @@
 //! is dropped here, so the list always matches the code.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+/// The `src/` folders of the workspace's crates. A file name is unique
+/// across them, so a guard names a file without its crate.
+fn src_dirs() -> Vec<PathBuf> {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    ["axe", "axe-core"]
+        .iter()
+        .map(|c| crates.join(c).join("src"))
+        .collect()
+}
+
+/// `file` by its name in a crate's `src/` (`db.rs`), or by its path under
+/// `crates/` (`axe-core/src/lib.rs`).
 fn src(file: &str) -> String {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(file);
+    let direct = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(file);
+    if file.contains("/src/") && direct.exists() {
+        return std::fs::read_to_string(&direct).unwrap();
+    }
+    let found: Vec<PathBuf> = src_dirs()
+        .into_iter()
+        .map(|d| d.join(file))
+        .filter(|p| p.exists())
+        .collect();
+    let [p] = found.as_slice() else {
+        panic!("{file}: in {} crates' src/, want one", found.len());
+    };
     std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
@@ -469,15 +492,24 @@ fn runtime_holds_no_owner_text() {
     assert_eq!(n, 2, "runtime_views.rs should hold render and alert_text");
 }
 
-/// Every `.rs` file under `src/`, relative to it.
-fn src_files(dir: &Path, out: &mut Vec<String>) {
+/// Every `.rs` file under the crates' `src/`, as its path under `crates/`.
+fn all_src_files() -> Vec<String> {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut out = Vec::new();
+    for root in src_dirs() {
+        src_files(&crates, &root, &mut out);
+    }
+    out.sort();
+    out
+}
+
+fn src_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
         if p.is_dir() {
-            src_files(&p, out);
+            src_files(root, &p, out);
         } else if p.extension().is_some_and(|x| x == "rs") {
-            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-            out.push(p.strip_prefix(&root).unwrap().display().to_string());
+            out.push(p.strip_prefix(root).unwrap().display().to_string());
         }
     }
 }
@@ -488,12 +520,7 @@ fn src_files(dir: &Path, out: &mut Vec<String>) {
 /// board press (`server.rs`, `presser`), which names no one else.
 #[test]
 fn telegram_owner_actor_comes_from_the_verified_sender() {
-    let mut files = Vec::new();
-    src_files(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut files,
-    );
-    files.sort();
+    let files = all_src_files();
     let mut hits = Vec::new();
     for f in &files {
         hits.extend(count(f, &[r#"Actor::new("owner")"#]).1);
@@ -504,7 +531,7 @@ fn telegram_owner_actor_comes_from_the_verified_sender() {
         "one Actor::new(\"owner\") (server.rs presser); Telegram builds the owner from the verified sender:\n  {}",
         hits.join("\n  ")
     );
-    assert!(hits[0].starts_with("server.rs:"), "{hits:?}");
+    assert!(hits[0].starts_with("axe/src/server.rs:"), "{hits:?}");
     let (n, _) = count("telegram.rs", &[r#"name: "owner".into()"#]);
     assert_eq!(
         n, 1,
@@ -541,14 +568,10 @@ fn storage_does_not_name_its_event_listeners() {
         "db.rs names subscriptions; pass events to crate::EVENT_SINK instead:\n  {}",
         hits.join("\n  ")
     );
-    let mut files = Vec::new();
-    src_files(
-        &Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-        &mut files,
-    );
+    let files = all_src_files();
     let writers: Vec<_> = files
         .iter()
-        .filter(|f| *f != "db.rs" && !count(f, &["INTO events"]).1.is_empty())
+        .filter(|f| !f.ends_with("/src/db.rs") && !count(f, &["INTO events"]).1.is_empty())
         .collect();
     assert!(
         writers.is_empty(),

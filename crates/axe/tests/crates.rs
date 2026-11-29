@@ -1,0 +1,113 @@
+//! The crate layering (store doc harvis/research/20261128-axe-core-interface-review.md,
+//! step P10). Each crate depends only on the crates below it, so the compiler
+//! refuses a module that names a layer above its own: axe-core, which holds
+//! the primitives, storage, actions, the runtime resolver and the harness
+//! table, can name none of the adapters (the server, Telegram, the node, the
+//! CLI). This test pins the edges themselves, so a new one is a decision made
+//! here rather than a line slipped into a manifest.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+/// Every workspace crate, lowest layer first, with the workspace crates it
+/// may depend on.
+const LAYERS: &[(&str, &[&str])] = &[("axe-core", &[]), ("axe-os", &["axe-core"])];
+
+fn workspace() -> &'static Path {
+    Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
+}
+
+fn toml_at(p: &Path) -> toml::Table {
+    let text = std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    text.parse()
+        .unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+}
+
+/// `package name -> workspace crates it depends on`, any dependency table.
+fn edges() -> BTreeMap<String, BTreeSet<String>> {
+    let root = toml_at(&workspace().join("Cargo.toml"));
+    let members = root["workspace"]["members"].as_array().unwrap();
+    let mut crates = BTreeMap::new();
+    for m in members {
+        let manifest = toml_at(&workspace().join(m.as_str().unwrap()).join("Cargo.toml"));
+        let name = manifest["package"]["name"].as_str().unwrap().to_string();
+        crates.insert(name, manifest);
+    }
+    let names: BTreeSet<String> = crates.keys().cloned().collect();
+    crates
+        .into_iter()
+        .map(|(name, manifest)| {
+            let mut deps = BTreeSet::new();
+            for table in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                for (dep, spec) in manifest
+                    .get(table)
+                    .and_then(|t| t.as_table())
+                    .into_iter()
+                    .flatten()
+                {
+                    let pkg = spec.get("package").and_then(|p| p.as_str()).unwrap_or(dep);
+                    if names.contains(pkg) {
+                        deps.insert(pkg.to_string());
+                    }
+                }
+            }
+            (name, deps)
+        })
+        .collect()
+}
+
+/// One release version: every crate, and axe-core as axe-os depends on it.
+#[test]
+fn every_crate_has_the_release_version() {
+    let root = toml_at(&workspace().join("Cargo.toml"));
+    let cli = toml_at(&workspace().join("crates/axe/Cargo.toml"));
+    let release = cli["package"]["version"].as_str().unwrap();
+    for m in root["workspace"]["members"].as_array().unwrap() {
+        let manifest = toml_at(&workspace().join(m.as_str().unwrap()).join("Cargo.toml"));
+        let name = manifest["package"]["name"].as_str().unwrap();
+        assert_eq!(
+            manifest["package"]["version"].as_str(),
+            Some(release),
+            "{name}: its version differs from axe-os {release}"
+        );
+    }
+    for (dep, spec) in root["workspace"]["dependencies"].as_table().unwrap() {
+        if spec.get("path").is_some() {
+            assert_eq!(
+                spec["version"].as_str(),
+                Some(release),
+                "workspace.dependencies.{dep}: version differs from axe-os {release}"
+            );
+        }
+    }
+}
+
+#[test]
+fn each_crate_depends_only_on_the_layers_below_it() {
+    let edges = edges();
+    let listed: BTreeSet<String> = LAYERS.iter().map(|(c, _)| c.to_string()).collect();
+    let members: BTreeSet<String> = edges.keys().cloned().collect();
+    assert_eq!(
+        members, listed,
+        "workspace members and LAYERS in tests/crates.rs differ"
+    );
+    let mut errors = Vec::new();
+    for (i, (name, allowed)) in LAYERS.iter().enumerate() {
+        let below: BTreeSet<&str> = LAYERS[..i].iter().map(|(c, _)| *c).collect();
+        for a in *allowed {
+            assert!(
+                below.contains(a),
+                "LAYERS: {name} may depend only on crates listed before it, not {a}"
+            );
+        }
+        for dep in &edges[*name] {
+            if !allowed.contains(&dep.as_str()) {
+                errors.push(format!(
+                    "{name} depends on {dep}: a crate depends only on the layers below it \
+                     (tests/crates.rs LAYERS); move the shared code down instead"
+                ));
+            }
+        }
+    }
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+}

@@ -1844,7 +1844,7 @@ pub fn finish(
             .flatten();
         let wait = match backup {
             Some(_) => 0,
-            None => crate::agent_proc::api_backoff_seconds(streak),
+            None => crate::failure::api_backoff_seconds(streak),
         };
         let at = ts(now + wait);
         conn.execute(

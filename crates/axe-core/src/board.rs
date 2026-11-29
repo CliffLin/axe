@@ -74,9 +74,9 @@ pub(crate) fn migrate(tx: &rusqlite::Transaction) -> Result<()> {
 }
 
 /// Telegram's text limit (UTF-16 units).
-pub(crate) const TEXT_LIMIT: usize = 4096;
+pub const TEXT_LIMIT: usize = 4096;
 /// Room kept for the "+N more" line and the footer.
-pub(crate) const FOOTER_ROOM: usize = 120;
+pub const FOOTER_ROOM: usize = 120;
 const TITLE_CAP: usize = 60;
 pub const EMPTY: &str = "Nothing on the board.";
 /// Open items per bot.
@@ -1498,7 +1498,7 @@ pub(crate) fn short(s: &str) -> String {
 }
 
 /// At most `limit` characters.
-pub(crate) fn cap(s: &str, limit: usize) -> String {
+pub fn cap(s: &str, limit: usize) -> String {
     if s.chars().count() <= limit {
         return s.to_string();
     }
@@ -1507,7 +1507,7 @@ pub(crate) fn cap(s: &str, limit: usize) -> String {
     t
 }
 
-pub(crate) fn escape(s: &str) -> String {
+pub fn escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -1531,7 +1531,7 @@ pub(crate) fn strip_html(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
-pub(crate) fn utf16(s: &str) -> usize {
+pub fn utf16(s: &str) -> usize {
     s.encode_utf16().count()
 }
 

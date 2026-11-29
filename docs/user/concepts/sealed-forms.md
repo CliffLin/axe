@@ -3,7 +3,7 @@ title: "Sealed forms and messages"
 description: "Ask the owner for values only the node can read, and send sealed messages back."
 ---
 
-Paths in `crates/axe/src/` unless noted.
+Paths in `crates/axe-core/src/` or `crates/axe/src/` (a file is in one) unless noted.
 
 `axe form ask` (`sealed.rs`, `form.rs`) asks the owner for values (secret,
 text, code, choice and file fields) that only the node can read, for
@@ -46,7 +46,7 @@ axe form ask --bot ops --purpose "Deploy token" --field token:secret:required:en
   fingerprint, as do `axe runtimes list`, `/runtimes` and every form). Compare it
   once.
 - The link opens a static page (`[forms] page_url`, default
-  [`DEFAULT_FORM_PAGE`](../../../crates/axe/src/config.rs)) with the signed spec in its
+  [`DEFAULT_FORM_PAGE`](../../../crates/axe-core/src/config.rs)) with the signed spec in its
   URL fragment. The page encrypts the values in the browser to the node
   key and returns `sealed.v1.<form>.<ciphertext>`: through the Telegram Mini
   App button the server sends the owner, pasted into the chat, a `.sealed`

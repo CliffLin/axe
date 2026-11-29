@@ -34,6 +34,8 @@ use crate::subscription;
 use crate::telegram;
 #[cfg(feature = "telegram")]
 use crate::telegram::Gateway;
+use crate::url::pct_decode;
+use crate::version::version;
 
 /// Stands in for the Telegram gateway in a build without the `telegram`
 /// feature: it has no values, so `State::telegram` is always `None`.
@@ -52,24 +54,6 @@ const NO_TELEGRAM: &str = "this server was built without the telegram feature";
 
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:8790";
 
-/// The running server's build (`GET /api/version`), which the dashboard shows.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(rename = "ServerVersion"))]
-pub struct Version {
-    /// What `axe --version` prints: the crate version, plus the short commit
-    /// when the build knew it (`build.rs`).
-    pub version: String,
-    /// The whole commit the binary was built from, when known.
-    pub commit: Option<String>,
-}
-
-pub fn version() -> Version {
-    let commit = env!("AXE_COMMIT");
-    Version {
-        version: env!("AXE_VERSION").to_string(),
-        commit: (!commit.is_empty()).then(|| commit.to_string()),
-    }
-}
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// `bot tg send-file` bodies carry the raw file (Telegram's 50 MB upload cap).
@@ -639,29 +623,6 @@ fn reason(status: u16) -> &'static str {
         503 => "Service Unavailable",
         _ => "Internal Server Error",
     }
-}
-
-pub(crate) fn pct_decode(s: &str, plus_is_space: bool) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        let hex = |c: u8| (c as char).to_digit(16);
-        match b[i] {
-            b'%' if i + 2 < b.len() => match (hex(b[i + 1]), hex(b[i + 2])) {
-                (Some(h), Some(l)) => {
-                    out.push((h * 16 + l) as u8);
-                    i += 3;
-                    continue;
-                }
-                _ => out.push(b'%'),
-            },
-            b'+' if plus_is_space => out.push(b' '),
-            c => out.push(c),
-        }
-        i += 1;
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Reads one request; `Ok(None)` when the peer closed without sending one.

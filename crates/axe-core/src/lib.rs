@@ -1,0 +1,53 @@
+//! axe's core: the primitives (task, bot, service, routine, doc, blob,
+//! form, goal), their storage and actions (`core::Axe`), the runtime
+//! resolver and the harness table. The adapters (the HTTP server, Telegram,
+//! the node, the CLI) sit above it in the `axe-os` crate; nothing here names
+//! them.
+pub mod activity;
+pub mod admission;
+pub mod ask;
+pub mod blob;
+pub mod blob_refs;
+pub mod board;
+pub mod bot;
+pub mod channel;
+pub mod client;
+pub mod config;
+pub mod core;
+pub mod db;
+pub mod doc;
+pub mod failure;
+pub mod flow;
+pub mod form;
+pub mod goal;
+pub mod goal_board;
+pub mod harness;
+pub mod housekeeping;
+pub mod metrics;
+pub mod node_metrics;
+pub mod owner_views;
+pub mod project;
+pub mod remote;
+pub mod repo;
+pub mod retention;
+pub mod routine;
+pub mod rule;
+pub mod run_meta;
+pub mod runtime;
+pub mod runtime_config;
+pub mod schedule;
+pub mod sealed;
+pub mod service;
+pub mod subscription;
+pub mod task_policy;
+pub mod trace;
+pub mod transcribe;
+pub mod url;
+pub mod usage;
+pub mod version;
+
+/// Who hears task events: storage writes them (`db::write_event`) and passes
+/// each to this sink in the same transaction; subscriptions turn them into
+/// bot wakes. Bound here, at the composition root, so `db` never names its
+/// listeners.
+pub const EVENT_SINK: db::EventSink = subscription::fan_out;

@@ -16,7 +16,7 @@ use crate::server;
 #[derive(Parser)]
 #[command(
     name = "axe",
-    version = env!("AXE_VERSION"),
+    version = crate::version::VERSION,
     about = "Personal agent task queue and agent node"
 )]
 pub struct Cli {
@@ -5181,7 +5181,7 @@ fn run_cmd(cli: &Cli) -> Result<()> {
             signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&stop))?;
             signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&stop))?;
             let store =
-                crate::remote::Store::open(&cfg, Arc::clone(&stop), reconcile_note.as_deref())?;
+                crate::node_link::Store::open(&cfg, Arc::clone(&stop), reconcile_note.as_deref())?;
             if reconcile_note.is_some() {
                 println!("node reconciled; start `axe node` to resume admissions");
                 return Ok(());

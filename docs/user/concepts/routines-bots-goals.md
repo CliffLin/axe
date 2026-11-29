@@ -3,7 +3,7 @@ title: "Routines, bots and goals"
 description: "Routines, bots, services and goals sit next to tasks."
 ---
 
-Paths in `crates/axe/src/` unless noted.
+Paths in `crates/axe-core/src/` or `crates/axe/src/` (a file is in one) unless noted.
 
 These sit next to tasks with their own tables, API and CLI namespace; task
 code gains no branches for them.
