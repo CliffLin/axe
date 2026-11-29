@@ -77,6 +77,74 @@ pub fn heartbeat(conn: &Connection, id: &str, generation: &str) -> Result<()> {
     Ok(())
 }
 
+/// Whether node `id` holds a run, a task claim or a bot run still open.
+pub fn unresolved(conn: &Connection, id: &str) -> Result<bool> {
+    Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM runs r JOIN dispatch_runs d ON r.id=d.run_id WHERE r.ended_at IS NULL AND d.dispatcher=?1) OR EXISTS(SELECT 1 FROM tasks t JOIN dispatch_claims c ON t.claimed_by=c.claim WHERE t.state='in_progress' AND c.dispatcher=?1) OR EXISTS(SELECT 1 FROM bot_runs WHERE ended_at IS NULL AND dispatcher=?1)",[id],|r|r.get(0))?)
+}
+
+/// The node holding the dispatcher lease and when it expires.
+pub fn lease(conn: &Connection) -> Result<Option<(String, i64)>> {
+    Ok(conn
+        .query_row(
+            "SELECT id,expires FROM dispatcher WHERE singleton=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
+}
+
+/// Node `id` (at `generation`) adopts the logs of finished runs `runs`.
+pub fn adopt_logs(conn: &Connection, id: &str, generation: &str, runs: &[i64]) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    for run in runs {
+        tx.execute("INSERT OR IGNORE INTO dispatch_runs SELECT id,?2,?3,'finished' FROM runs WHERE id=?1 AND ended_at IS NOT NULL",params![run,id,generation])?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Reserves CLI request `key` (rows `cli:<id>` in `dispatch_ops`, node
+/// `cli`) with `request`, first pruning reservations older than `prune_before`
+/// when given. Returns the prior (request, response) instead when the key is
+/// already reserved; an empty response means it has none yet.
+pub fn cli_reserve(
+    conn: &Connection,
+    key: &str,
+    request: &str,
+    prune_before: Option<i64>,
+) -> Result<Option<(String, String)>> {
+    if let Some(before) = prune_before {
+        conn.execute(
+            "DELETE FROM dispatch_ops WHERE dispatcher='cli' \
+             AND CAST(json_extract(request,'$.at') AS INTEGER) < ?1",
+            [before],
+        )?;
+    }
+    let prior: Option<(String, String)> = conn
+        .query_row(
+            "SELECT request,response FROM dispatch_ops WHERE id=?1 AND dispatcher='cli'",
+            [key],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if prior.is_none() {
+        conn.execute(
+            "INSERT INTO dispatch_ops VALUES(?1,'cli',?2,'')",
+            params![key, request],
+        )?;
+    }
+    Ok(prior)
+}
+
+/// Stores the response of CLI request `key` (`cli_reserve`).
+pub fn cli_record(conn: &Connection, key: &str, response: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE dispatch_ops SET response=?2 WHERE id=?1",
+        params![key, response],
+    )?;
+    Ok(())
+}
+
 /// The run id is mandatory: retrying a request must never select a newer run.
 pub fn abort(conn: &Connection, task: i64, run: i64, actor: &Actor) -> Result<Value> {
     let tx = conn.unchecked_transaction()?;
