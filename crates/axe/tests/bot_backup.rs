@@ -26,6 +26,21 @@ for a in "$@"; do printf '%s\0' "$a"; done > "$BOTTEST_OUT/args-$AXE_BOT_RUN"
 /// A node with a codex-1 and a claude-1 runtime, each on its own login and
 /// ok, and bot `b` with codex-1 as its primary.
 fn rig(dir: &Path) -> Server {
+    let srv = server(dir);
+    // The server checks a bot's runtime against the node's report.
+    dispatch_once(&srv, dir);
+    let f = dir.join("bot.json");
+    std::fs::write(
+        &f,
+        json!({"name":"b","project":"a","agent":"codex-1","notes":"KEEP"}).to_string(),
+    )
+    .unwrap();
+    srv.ok(&["bot", "add", "--file", f.to_str().unwrap()]);
+    srv
+}
+
+/// The server for [`rig`]'s node, before the node has run (no report).
+fn server(dir: &Path) -> Server {
     use std::os::unix::fs::PermissionsExt as _;
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
@@ -82,15 +97,7 @@ harness = "claude-code"
     );
     let path = dir.join("config.toml");
     std::fs::write(&path, cfg).unwrap();
-    let srv = Server::start_with(dir, &path, Some(TOKEN), &[], &[]);
-    let f = dir.join("bot.json");
-    std::fs::write(
-        &f,
-        json!({"name":"b","project":"a","agent":"codex-1","notes":"KEEP"}).to_string(),
-    )
-    .unwrap();
-    srv.ok(&["bot", "add", "--file", f.to_str().unwrap()]);
-    srv
+    Server::start_with(dir, &path, Some(TOKEN), &[], &[])
 }
 
 /// Sets runtime `name`'s health: `ok`, or `limited` for a day.
@@ -128,6 +135,54 @@ fn start(srv: &Server, run: i64) -> Value {
         .map(|e| serde_json::from_str::<Value>(e["body"].as_str().unwrap()).unwrap())
         .find(|b| b["run"] == run)
         .unwrap_or_else(|| panic!("no run_start for run {run}: {log}"))
+}
+
+/// P6 guard: the server checks a bot's runtime against the node's report,
+/// never the node's registry files. Before any report it refuses a runtime
+/// that is not an `[agents.*]` entry and says why; once the node reports,
+/// the same runtime is accepted and an unknown one names what the node has.
+#[test]
+fn bot_runtimes_are_checked_against_the_node_report() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let srv = server(dir);
+    let f = dir.join("bot.json");
+    std::fs::write(
+        &f,
+        json!({"name":"b","project":"a","agent":"codex-1"}).to_string(),
+    )
+    .unwrap();
+    let o = srv.run(&["bot", "add", "--file", f.to_str().unwrap()]);
+    assert!(!o.status.success(), "{o:?}");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("unknown runtime \"codex-1\"")
+            && err.contains("no node has reported its runtimes"),
+        "{err}"
+    );
+    // An [agents.*] entry needs no report.
+    std::fs::write(
+        &f,
+        json!({"name":"c","project":"a","agent":"claude"}).to_string(),
+    )
+    .unwrap();
+    srv.ok(&["bot", "add", "--file", f.to_str().unwrap()]);
+
+    dispatch_once(&srv, dir);
+    std::fs::write(
+        &f,
+        json!({"name":"b","project":"a","agent":"codex-1"}).to_string(),
+    )
+    .unwrap();
+    srv.ok(&["bot", "add", "--file", f.to_str().unwrap()]);
+    assert_eq!(srv.get("/api/bots/b")["agent"], "codex-1");
+    let o = srv.run(&["bot", "set", "b", "--agent", "codex-9", "--why", "w"]);
+    assert!(!o.status.success(), "{o:?}");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("unknown runtime \"codex-9\"") && err.contains("codex-1"),
+        "{err}"
+    );
 }
 
 #[test]

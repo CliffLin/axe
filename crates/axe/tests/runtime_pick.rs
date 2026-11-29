@@ -446,6 +446,8 @@ fn bot_runs_pick_their_runtime_model_and_effort() {
             a.extend_from_slice(r);
             rig.ok(&a);
         }
+        // The server checks a bot's runtime against the node's report.
+        rig.dispatch_once();
         let f = rig.dir().join("bot.json");
         std::fs::write(
             &f,

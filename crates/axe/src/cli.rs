@@ -5123,6 +5123,9 @@ fn run_cmd(cli: &Cli) -> Result<()> {
             housekeep,
         } => {
             let cfg = Config::load(&config::default_path()?)?;
+            // The node owns the runtime registry: a broken `[runtimes] dir`
+            // stops it here, not the server or the CLI.
+            crate::runtime::Registry::load(&cfg).context("runtimes")?;
             let stop = Arc::new(AtomicBool::new(false));
             signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&stop))?;
             signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&stop))?;
