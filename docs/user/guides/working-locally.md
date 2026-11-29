@@ -3,7 +3,7 @@ title: "Working locally"
 description: "Build the folder a run of a task or bot gets on your own machine."
 ---
 
-Paths in `crates/axe-core/src/`, `crates/axe-telegram/src/` or `crates/axe/src/` (a file is in one) unless noted.
+Paths in `crates/axe-core/src/`, `crates/axe-telegram/src/`, `crates/axe-node/src/` or `crates/axe/src/` (a file is in one) unless noted.
 
 **Working locally.** `axe workspace <task-id|bot-name> [--dir D]` builds, on
 the machine it runs on, the folder a run of that task or bot gets, through

@@ -3,7 +3,7 @@ title: "Run workspaces"
 description: "The reused folder every session of a task or bot runs in."
 ---
 
-Paths in `crates/axe-core/src/`, `crates/axe-telegram/src/` or `crates/axe/src/` (a file is in one) unless noted.
+Paths in `crates/axe-core/src/`, `crates/axe-telegram/src/`, `crates/axe-node/src/` or `crates/axe/src/` (a file is in one) unless noted.
 
 **Run workspaces.** Every session of a task runs in one reused folder,
 `<run_root>/task-<id>` (`[worktrees] run_root`, default

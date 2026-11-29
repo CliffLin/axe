@@ -14,7 +14,8 @@ use std::path::Path;
 const LAYERS: &[(&str, &[&str])] = &[
     ("axe-core", &[]),
     ("axe-telegram", &["axe-core"]),
-    ("axe-os", &["axe-core", "axe-telegram"]),
+    ("axe-node", &["axe-core"]),
+    ("axe-os", &["axe-core", "axe-telegram", "axe-node"]),
 ];
 
 fn workspace() -> &'static Path {

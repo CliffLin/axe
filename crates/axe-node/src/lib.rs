@@ -1,0 +1,22 @@
+//! axe's node: it claims tasks and bot wakes from the server over the node
+//! protocol (`node_link`, `remote::operation`), builds each run's workspace,
+//! drives the agent harnesses and reports back. It sits on axe-core and names
+//! no server, Telegram or CLI code.
+
+// The core modules the node uses, at the root so `crate::db` and the like
+// read the same as in axe-core.
+use axe_core::{
+    activity, admission, blob, board, bot, client, config, db, doc, failure, harness, node_metrics,
+    remote, repo, routine, rule, runtime, runtime_config, sealed, service, trace, transcribe,
+    usage,
+};
+
+pub mod agent_proc;
+pub mod context;
+pub mod dispatch;
+pub mod node_link;
+pub mod run_log;
+pub mod run_workspace;
+pub mod task_inbox;
+pub mod workspace;
+pub mod worktree;

@@ -10,22 +10,16 @@ pub use axe_core::{
     transcribe, url, usage, version,
 };
 
-pub mod agent_proc;
 pub mod cli;
-pub mod context;
-pub mod dispatch;
 pub mod login;
-pub mod run_log;
-pub mod run_workspace;
 pub mod server;
 pub mod skill;
-pub mod task_inbox;
+pub use axe_node::{
+    agent_proc, context, dispatch, node_link, run_log, run_workspace, task_inbox, workspace,
+    worktree,
+};
 #[cfg(feature = "telegram")]
 pub use axe_telegram::{telegram, tg_board};
 pub mod upgrade;
 #[cfg(feature = "embed-ui")]
 pub mod web;
-pub mod workspace;
-pub mod worktree;
-
-pub mod node_link;

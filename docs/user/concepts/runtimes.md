@@ -3,7 +3,7 @@ title: "Runtimes"
 description: "A runtime is a harness plus exactly one login on the node."
 ---
 
-Paths in `crates/axe-core/src/`, `crates/axe-telegram/src/` or `crates/axe/src/` (a file is in one) unless noted.
+Paths in `crates/axe-core/src/`, `crates/axe-telegram/src/`, `crates/axe-node/src/` or `crates/axe/src/` (a file is in one) unless noted.
 
 **Runtimes.** A runtime is a harness plus exactly one login on the
 node (`runtime.rs`). With `[runtimes] dir`, each `<dir>/<name>/runtime.toml`

@@ -5,7 +5,7 @@
 # the harness table; axe-os is the `axe` binary on top of it. Each crate
 # states the release version itself (the deploy and release tooling read
 # crates/axe/Cargo.toml); tests/crates.rs keeps them equal.
-members = ["crates/axe-core", "crates/axe-telegram", "crates/axe"]
+members = ["crates/axe-core", "crates/axe-telegram", "crates/axe-node", "crates/axe"]
 resolver = "3"
 
 [workspace.package]
@@ -16,6 +16,7 @@ repository = "https://github.com/popodidi/axe"
 
 [workspace.dependencies]
 axe-core = { path = "crates/axe-core", version = "0.5.9" }
+axe-node = { path = "crates/axe-node", version = "0.5.9" }
 axe-telegram = { path = "crates/axe-telegram", version = "0.5.9" }
 anyhow = "1"
 clap = { version = "4", features = ["derive", "env"] }
