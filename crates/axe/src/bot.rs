@@ -1133,6 +1133,122 @@ pub fn add_wake(
     Ok((id, ts(due)))
 }
 
+/// A queued wake of kind `wake` that `actor` may change: the bot itself
+/// (`bot:<name>`), the owner or a human. Message and button wakes carry owner
+/// messages and are never cancelled; a delivered wake is history.
+fn queued_wake(conn: &Connection, actor: &Actor, id: i64) -> Result<(Bot, Wake, String)> {
+    let row: Option<(i64, String)> = conn
+        .query_row("SELECT bot_id, key FROM bot_wakes WHERE id=?1", [id], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .optional()?;
+    let Some((bot_id, key)) = row else {
+        bail!("wake {id} not found");
+    };
+    let name: String =
+        conn.query_row("SELECT name FROM bots WHERE id=?1", [bot_id], |r| r.get(0))?;
+    let b = get(conn, &name)?;
+    let own = actor.name.strip_prefix("bot:") == Some(b.name.as_str());
+    if !own && !matches!(actor.name.as_str(), "human" | "owner") {
+        return Err(crate::db::Forbidden(format!(
+            "wake {id} belongs to bot {}: only that bot, the owner or a human may change it (actor {})",
+            b.name, actor.name
+        ))
+        .into());
+    }
+    let w = wakes_where(conn, "w.id=?1", [id])?
+        .pop()
+        .with_context(|| format!("wake {id} not found"))?;
+    if w.kind != "wake" {
+        bail!(
+            "wake {id} is a {} wake: it carries an owner message and is delivered with the next run",
+            w.kind
+        );
+    }
+    if let Some(run) = w.run_id {
+        bail!("wake {id} was already delivered to run {run}");
+    }
+    Ok((b, w, key))
+}
+
+/// Cancels queued wake `id` ([`queued_wake`] says who may); returns it. Task
+/// events batched into it (a subscription wake) are dropped with it.
+pub fn cancel_wake(conn: &mut Connection, actor: &Actor, id: i64) -> Result<Wake> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (b, w, _) = queued_wake(&tx, actor, id)?;
+    tx.execute("DELETE FROM bot_feed WHERE wake_id=?1", [id])?;
+    tx.execute("DELETE FROM bot_wakes WHERE id=?1", [id])?;
+    event(
+        &tx,
+        b.id,
+        actor,
+        "wake_cancel",
+        &json!({"wake":id,"due_at":w.due_at,"note":w.body}).to_string(),
+    )?;
+    tx.commit()?;
+    Ok(w)
+}
+
+/// Changes to a queued wake ([`edit_wake`]): a new note, a new due time
+/// (`in_seconds` from now or `at`), or both.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct WakeEdit {
+    pub note: Option<String>,
+    pub in_seconds: Option<i64>,
+    pub at: Option<String>,
+}
+
+/// Edits queued wake `id`, one made by `axe bot wake` ([`add_wake`]);
+/// returns it as stored. Schedule, service and subscription wakes are
+/// rebuilt by axe: cancel those instead.
+pub fn edit_wake(
+    conn: &mut Connection,
+    actor: &Actor,
+    id: i64,
+    e: &WakeEdit,
+    now: i64,
+) -> Result<Wake> {
+    let due = match (e.in_seconds, &e.at) {
+        (Some(s), None) if s > 0 => Some(ts(now + s)),
+        (None, Some(at)) => Some(ts(
+            epoch_of(&crate::db::parse_wake(at)?).context("invalid wake time")?
+        )),
+        (None, None) => None,
+        _ => bail!("give at most one of in_seconds (> 0) or at"),
+    };
+    if let Some(n) = &e.note {
+        if n.trim().is_empty() {
+            bail!("--note must not be empty");
+        }
+    }
+    if due.is_none() && e.note.is_none() {
+        bail!("nothing to change: give --note, --in or --at");
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (b, w, key) = queued_wake(&tx, actor, id)?;
+    if !key.starts_with("wake:") {
+        bail!("wake {id} is made by axe (a schedule, service or subscription): cancel it instead");
+    }
+    let note = e.note.clone().unwrap_or(w.body);
+    let due = due.unwrap_or(w.due_at);
+    tx.execute(
+        "UPDATE bot_wakes SET body=?1, due_at=?2 WHERE id=?3",
+        params![note, due, id],
+    )?;
+    event(
+        &tx,
+        b.id,
+        actor,
+        "wake_edit",
+        &json!({"wake":id,"due_at":due,"note":note}).to_string(),
+    )?;
+    let w = wakes_where(&tx, "w.id=?1", [id])?
+        .pop()
+        .with_context(|| format!("wake {id} not found"))?;
+    tx.commit()?;
+    Ok(w)
+}
+
 /// One stored conversation item (the Telegram gateway writes these in T2).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NewMessage {
