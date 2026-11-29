@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 /// across them, so a guard names a file without its crate.
 fn src_dirs() -> Vec<PathBuf> {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    ["axe", "axe-core", "axe-telegram", "axe-node"]
+    ["axe", "axe-core", "axe-telegram", "axe-node", "axe-server"]
         .iter()
         .map(|c| crates.join(c).join("src"))
         .collect()
@@ -531,7 +531,7 @@ fn telegram_owner_actor_comes_from_the_verified_sender() {
         "one Actor::new(\"owner\") (server.rs presser); Telegram builds the owner from the verified sender:\n  {}",
         hits.join("\n  ")
     );
-    assert!(hits[0].starts_with("axe/src/server.rs:"), "{hits:?}");
+    assert!(hits[0].starts_with("axe-server/src/server.rs:"), "{hits:?}");
     let (n, _) = count("telegram.rs", &[r#"name: "owner".into()"#]);
     assert_eq!(
         n, 1,

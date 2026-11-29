@@ -4,7 +4,7 @@
 // two versions in place of the body. Each view is a URL (`version=`, or
 // `diff=1` with optional `from=` and `to=`), so back and forward work and a
 // view can be shared. Reads `/api/docs/log`, `/api/docs/file?version=` and
-// `/api/docs/diff` (crates/axe/src/server.rs `doc_route`).
+// `/api/docs/diff` (crates/axe-server/src/server.rs `doc_route`).
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";

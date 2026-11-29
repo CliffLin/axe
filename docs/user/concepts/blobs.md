@@ -3,7 +3,7 @@ title: "Blobs"
 description: "Immutable files on the server, named by their sha256."
 ---
 
-Paths in `crates/axe-core/src/`, `crates/axe-telegram/src/`, `crates/axe-node/src/` or `crates/axe/src/` (a file is in one) unless noted.
+Paths in `crates/axe-core/src/`, `crates/axe-telegram/src/`, `crates/axe-node/src/`, `crates/axe-server/src/` or `crates/axe/src/` (a file is in one) unless noted.
 
 `axe blob add/show/list/link` (`blob.rs`) keeps immutable files on the server,
 named by the sha256 of their bytes, so the same bytes are stored once. There

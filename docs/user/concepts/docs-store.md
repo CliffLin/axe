@@ -3,7 +3,7 @@ title: "Docs"
 description: "Versioned text documents on the server: skills, docs, memory, conduct and bundles."
 ---
 
-Paths in `crates/axe-core/src/`, `crates/axe-telegram/src/`, `crates/axe-node/src/` or `crates/axe/src/` (a file is in one) unless noted.
+Paths in `crates/axe-core/src/`, `crates/axe-telegram/src/`, `crates/axe-node/src/`, `crates/axe-server/src/` or `crates/axe/src/` (a file is in one) unless noted.
 
 `axe doc set/show/list/log/diff/attach/detach/rm` (`doc.rs`) keeps versioned text
 documents on the server: skills, docs, memory, conduct and bundles. A doc is a

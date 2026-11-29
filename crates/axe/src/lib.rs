@@ -1,7 +1,8 @@
-//! The `axe` binary's library: the adapters over axe-core (the HTTP server,
-//! the Telegram gateway, the node and the CLI). axe-core's modules are
-//! re-exported at the root so `axe::db`, `crate::bot` and the like name
-//! one module wherever they are used.
+//! The `axe` binary's library: the CLI (`cli`, `skill`, `upgrade`), which
+//! runs every role from one binary. The layers below it are re-exported at
+//! the root, so `axe::db`, `axe::server`, `crate::bot` and the like name one
+//! module wherever they are used: axe-core (primitives, storage, actions),
+//! axe-node, axe-server and, with the `telegram` feature, axe-telegram.
 pub use axe_core::{
     activity, admission, ask, blob, blob_refs, board, bot, channel, client, config, core, db, doc,
     failure, flow, form, goal, goal_board, harness, housekeeping, metrics, node_metrics,
@@ -9,17 +10,16 @@ pub use axe_core::{
     runtime_config, runtime_views, schedule, sealed, service, subscription, task_policy, trace,
     transcribe, url, usage, version,
 };
-
-pub mod cli;
-pub mod login;
-pub mod server;
-pub mod skill;
 pub use axe_node::{
     agent_proc, context, dispatch, node_link, run_log, run_workspace, task_inbox, workspace,
     worktree,
 };
+#[cfg(feature = "embed-ui")]
+pub use axe_server::web;
+pub use axe_server::{login, server};
 #[cfg(feature = "telegram")]
 pub use axe_telegram::{telegram, tg_board};
+
+pub mod cli;
+pub mod skill;
 pub mod upgrade;
-#[cfg(feature = "embed-ui")]
-pub mod web;

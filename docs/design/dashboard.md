@@ -78,7 +78,7 @@ The portal is read-only (owner, task 2094): no button changes state, and
 it shows no CLI command hints; the owner acts through Telegram or the CLI.
 The browser keeps no token. The server still accepts the board presses from
 a read session on its own pages (`board_press` and `same_origin` in
-`crates/axe/src/server.rs`), but no page sends them. Every page and read needs a read session, an HttpOnly
+`crates/axe-server/src/server.rs`), but no page sends them. Every page and read needs a read session, an HttpOnly
 cookie the owner gets once per browser from a one-time `axe web login-link`
 (or the token on `/login`); a browser without one gets the login page, and
 signing in there returns to the page it asked for.

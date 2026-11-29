@@ -1,8 +1,8 @@
 //! axe's core: the primitives (task, bot, service, routine, doc, blob,
 //! form, goal), their storage and actions (`core::Axe`), the runtime
-//! resolver and the harness table. The adapters (the HTTP server, Telegram,
-//! the node, the CLI) sit above it in the `axe-os` crate; nothing here names
-//! them.
+//! resolver and the harness table. The adapters sit above it in their own
+//! crates (axe-server, axe-telegram, axe-node, and the CLI in axe-os);
+//! nothing here names them.
 pub mod activity;
 pub mod admission;
 pub mod ask;

@@ -25,7 +25,7 @@ screenshots use synthetic fixtures only.
 ## Embedded in the server
 
 `npm run build` writes a static export to `web/out`. Building the crate with
-the `embed-ui` feature embeds it (`crates/axe/src/web.rs`) and `axe server`
+the `embed-ui` feature embeds it (`crates/axe-server/src/web.rs`) and `axe server`
 serves it at `/`:
 
 ```sh

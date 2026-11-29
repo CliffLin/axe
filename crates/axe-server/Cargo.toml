@@ -1,0 +1,33 @@
+[package]
+name = "axe-server"
+version = "0.5.9"
+edition.workspace = true
+rust-version.workspace = true
+description = "axe's HTTP server: the API, the dashboard and the node protocol over axe-core, and the host of the Telegram gateway"
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+
+[features]
+# The Telegram gateway for bots (`[telegram]` in the server config).
+telegram = ["dep:axe-telegram"]
+# Serves the built dashboard (`web/out`, build it first) at `/`.
+embed-ui = ["dep:rust-embed"]
+
+[dependencies]
+axe-core.workspace = true
+axe-telegram = { workspace = true, optional = true }
+anyhow.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+rand_core.workspace = true
+base64.workspace = true
+time.workspace = true
+uuid.workspace = true
+tungstenite.workspace = true
+rust-embed = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

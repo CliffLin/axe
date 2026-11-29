@@ -3,7 +3,7 @@ title: "Runtimes from Telegram"
 description: "Manage runtimes and their logins from the Telegram owner command /runtimes."
 ---
 
-Paths in `crates/axe-core/src/`, `crates/axe-telegram/src/`, `crates/axe-node/src/` or `crates/axe/src/` (a file is in one) unless noted.
+Paths in `crates/axe-core/src/`, `crates/axe-telegram/src/`, `crates/axe-node/src/`, `crates/axe-server/src/` or `crates/axe/src/` (a file is in one) unless noted.
 
 **Managing runtimes from Telegram.** On a node with `[runtimes] dir`,
 `/runtimes` lists every logged-in runtime on one line in plain words

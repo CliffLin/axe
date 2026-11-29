@@ -17,7 +17,7 @@ import subprocess
 import sys
 
 EMBED_UI_CFG = re.compile(r'feature\s*=\s*"embed-ui"')
-UI_RUST = {'crates/axe/src/web.rs', 'crates/axe/tests/embed_ui.rs'}
+UI_RUST = {'crates/axe-server/src/web.rs', 'crates/axe/tests/embed_ui.rs'}
 
 
 def git(*args):
