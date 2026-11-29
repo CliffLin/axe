@@ -15,7 +15,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 
-use crate::config::Config;
+use crate::config::{Agent, Config};
 use crate::rule::{Rule, Use};
 
 /// The bot layer: a bot's primary runtime (or agent template) and backup.
@@ -145,6 +145,20 @@ fn on() -> bool {
     true
 }
 
+/// The arguments a bot run on a runtime of `harness` driven by agent
+/// template `agent` splices in before its prompt: the harness default
+/// (`harness::Harness::bot_args`), overridden whole by the agent's
+/// `bot_args`. `None`: neither, so the runtime cannot run bots. The one
+/// source of bot arguments; [`RuntimeConfig::bot_args`] adds the rule's
+/// model and effort.
+pub fn bot_args(harness: Option<&str>, agent: &Agent) -> Option<Vec<String>> {
+    if let Some(a) = &agent.bot_args {
+        return Some(a.clone());
+    }
+    let h = crate::harness::get(harness?)?;
+    Some(h.bot_args.iter().map(|a| a.to_string()).collect())
+}
+
 /// The built-in default layer: the default harness, no model or effort.
 fn default_uses() -> Vec<Use> {
     vec![Use {
@@ -207,6 +221,17 @@ impl RuntimeConfig {
             .iter()
             .find(|u| u.harness == harness)
             .cloned()
+    }
+
+    /// What a bot run on a runtime of `harness` driven by `agent` splices
+    /// in: its [`bot_args`], then the matched rule's model and effort for
+    /// `harness`. `None`: the runtime cannot run bots.
+    pub fn bot_args(&self, harness: &str, agent: &Agent) -> Option<Vec<String>> {
+        let mut args = bot_args(Some(harness), agent)?;
+        if let Some(u) = self.with(harness) {
+            args.extend(u.args());
+        }
+        Some(args)
     }
 
     /// Every harness this config may run on, for runtime use labels.

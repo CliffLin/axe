@@ -38,17 +38,29 @@ impl Rig {
 
     /// A node with every runtime in [`RUNTIMES`] ok and projects `a`, `b`.
     fn new() -> Rig {
+        Rig::build(Some("[]"), Some("[]"), false)
+    }
+
+    /// [`Rig::new`] with agents `claude` and `codex` setting `bot_args` to
+    /// the given TOML arrays (`None`: unset) and, with `wrapped`, one more
+    /// runtime `wrap-1`: harness `codex` driven by agent `wrapped`, whose
+    /// command is not named `codex` and which sets no `bot_args`.
+    fn build(claude_args: Option<&str>, codex_args: Option<&str>, wrapped: bool) -> Rig {
         use std::os::unix::fs::PermissionsExt as _;
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
-        for name in ["claude", "codex"] {
+        for name in ["claude", "codex", "wrapped"] {
             let p = bin.join(name);
             std::fs::write(&p, FAKE).unwrap();
             std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
-        for (name, harness, agent) in RUNTIMES {
+        let wrap: &[(&str, &str, &str)] = match wrapped {
+            true => &[("wrap-1", "codex", "wrapped")],
+            false => &[],
+        };
+        for (name, harness, agent) in RUNTIMES.iter().chain(wrap) {
             let rt = dir.join("runtimes").join(name);
             std::fs::create_dir_all(rt.join("home")).unwrap();
             std::fs::write(
@@ -83,14 +95,21 @@ cmd = ["{bin}/claude", "-p", "--session-id", "{{session_id}}", "{{prompt}}"]
 resume_cmd = ["{bin}/claude", "-p", "--resume", "{{session_id}}", "{{prompt}}"]
 session = "preset"
 harness = "claude-code"
-bot_args = []
+{claude_args}
 
 [agents.codex]
 cmd = ["{bin}/codex", "exec", "{{prompt}}"]
 session = "none"
 harness = "codex"
-bot_args = []
+{codex_args}
+
+[agents.wrapped]
+cmd = ["{bin}/wrapped", "exec", "{{prompt}}"]
+session = "none"
+harness = "codex"
 "#,
+            claude_args = claude_args.map_or(String::new(), |a| format!("bot_args = {a}")),
+            codex_args = codex_args.map_or(String::new(), |a| format!("bot_args = {a}")),
             ws = dir.join("ws").display(),
             logs = dir.join("logs").display(),
             runtimes = dir.join("runtimes").display(),
@@ -100,7 +119,7 @@ bot_args = []
         std::fs::write(&path, cfg).unwrap();
         let srv = Server::start_with(dir, &path, Some(TOKEN), &[], &[]);
         let rig = Rig { _tmp: tmp, srv };
-        for (name, _, _) in RUNTIMES {
+        for (name, _, _) in RUNTIMES.iter().chain(wrap) {
             rig.health(name, "ok");
         }
         rig
@@ -152,6 +171,16 @@ bot_args = []
 
     /// Bot `b`'s latest run: (runtime, rule, model/effort arguments).
     fn bot_pick(&self) -> Option<(String, String, Vec<String>)> {
+        let (start, args) = self.bot_run()?;
+        Some((
+            start["agent"].as_str().unwrap().to_string(),
+            start["rule"].as_str().unwrap_or("").to_string(),
+            model_args(&args),
+        ))
+    }
+
+    /// Bot `b`'s latest run: its `run_start` event and its argv.
+    fn bot_run(&self) -> Option<(Value, Vec<String>)> {
         let log = self.ok(&["bot", "log", "b", "--full", "--json"]);
         let events: Vec<Value> = serde_json::from_str(&log).unwrap();
         let start: Value = events
@@ -166,11 +195,20 @@ bot_args = []
             .filter(|a| !a.is_empty())
             .map(|a| String::from_utf8_lossy(a).into_owned())
             .collect();
-        Some((
-            start["agent"].as_str().unwrap().to_string(),
-            start["rule"].as_str().unwrap_or("").to_string(),
-            model_args(&args),
-        ))
+        Some((start, args))
+    }
+
+    /// Adds bot `b` on runtime `primary`, after a node pass so the server
+    /// knows the node's runtimes.
+    fn add_bot(&self, primary: &str) {
+        self.dispatch_once();
+        let f = self.dir().join("bot.json");
+        std::fs::write(
+            &f,
+            json!({"name":"b","project":"a","agent":primary}).to_string(),
+        )
+        .unwrap();
+        self.ok(&["bot", "add", "--file", f.to_str().unwrap()]);
     }
 }
 
@@ -472,6 +510,165 @@ fn bot_runs_pick_their_runtime_model_and_effort() {
         });
         if got != want {
             failures.push(format!("{}: got {got:?}, want {want:?}", case.name));
+        }
+    }
+    assert!(failures.is_empty(), "\n{}", failures.join("\n"));
+}
+
+/// One bot-arguments case: agents `claude` and `codex` with `bot_args` set
+/// to these TOML arrays (`None`: unset), rules, bot `b` on `primary`, and
+/// the arguments its run splices in before the prompt, with this run's
+/// files and inlined values as their placeholders.
+struct ArgsCase {
+    name: &'static str,
+    claude: Option<&'static str>,
+    codex: Option<&'static str>,
+    rules: &'static [&'static [&'static str]],
+    primary: &'static str,
+    want: &'static [&'static str],
+}
+
+const CLAUDE_DEFAULT: &[&str] = &[
+    "--system-prompt-snapshot",
+    "off",
+    "--append-system-prompt-file",
+    "{system_prompt_file}",
+    "--settings",
+    "{settings_file}",
+];
+
+const CODEX_DEFAULT: &[&str] = &[
+    "--dangerously-bypass-hook-trust",
+    "-c",
+    "developer_instructions={system_prompt_toml}",
+    "-c",
+    "hooks={hooks_toml}",
+];
+
+const ARGS_CASES: &[ArgsCase] = &[
+    ArgsCase {
+        name: "claude-code: the harness default",
+        claude: None,
+        codex: None,
+        rules: &[],
+        primary: "claude-1",
+        want: CLAUDE_DEFAULT,
+    },
+    ArgsCase {
+        name: "codex: the harness default",
+        claude: None,
+        codex: None,
+        rules: &[],
+        primary: "codex-1",
+        want: CODEX_DEFAULT,
+    },
+    ArgsCase {
+        // The harness is the runtime's, not guessed from the command's name.
+        name: "a codex runtime whose command is not named codex: the harness default",
+        claude: None,
+        codex: None,
+        rules: &[],
+        primary: "wrap-1",
+        want: CODEX_DEFAULT,
+    },
+    ArgsCase {
+        name: "claude-code: the agent's bot_args override the default whole",
+        claude: Some(r#"["--bot-x", "{system_prompt_file}"]"#),
+        codex: None,
+        rules: &[],
+        primary: "claude-1",
+        want: &["--bot-x", "{system_prompt_file}"],
+    },
+    ArgsCase {
+        name: "codex: the agent's bot_args override the default whole",
+        claude: None,
+        codex: Some(r#"["--bot-y"]"#),
+        rules: &[],
+        primary: "codex-1",
+        want: &["--bot-y"],
+    },
+    ArgsCase {
+        name: "an override is followed by the bot rule's model and effort",
+        claude: Some(r#"["--bot-x"]"#),
+        codex: None,
+        rules: &[&["--match", "bot=b", "--use", "claude-code:sonnet:low"]],
+        primary: "claude-1",
+        want: &["--bot-x", "--model", "sonnet", "--effort", "low"],
+    },
+    ArgsCase {
+        name: "the default is followed by the bot rule's model and effort",
+        claude: None,
+        codex: None,
+        rules: &[&["--match", "bot=b", "--use", "codex:gpt-5"]],
+        primary: "codex-1",
+        want: &[
+            "--dangerously-bypass-hook-trust",
+            "-c",
+            "developer_instructions={system_prompt_toml}",
+            "-c",
+            "hooks={hooks_toml}",
+            "-m",
+            "gpt-5",
+        ],
+    },
+];
+
+/// `arg` with this run's files and inlined values back as placeholders.
+fn placeholder(arg: &str) -> String {
+    if arg.ends_with("/system.md") {
+        "{system_prompt_file}".into()
+    } else if arg.ends_with("/settings.json") {
+        "{settings_file}".into()
+    } else if arg.starts_with("developer_instructions=") {
+        "developer_instructions={system_prompt_toml}".into()
+    } else if arg.starts_with("hooks=") {
+        "hooks={hooks_toml}".into()
+    } else {
+        arg.into()
+    }
+}
+
+/// P7 guard (store doc harvis/research/20261128-axe-core-interface-review.md):
+/// a bot run's arguments come from the runtime resolver alone, as the
+/// runtime's harness default overridden by the agent's `bot_args`, then the
+/// rule's model and effort, spliced in right before the prompt.
+#[test]
+fn bot_args_come_from_the_resolver() {
+    let mut failures = Vec::new();
+    for case in ARGS_CASES {
+        let rig = Rig::build(case.claude, case.codex, true);
+        for r in case.rules {
+            let mut a = vec!["rule", "add"];
+            a.extend_from_slice(r);
+            rig.ok(&a);
+        }
+        rig.add_bot(case.primary);
+        rig.dispatch_once();
+        let Some((start, args)) = rig.bot_run() else {
+            failures.push(format!("{}: no run", case.name));
+            continue;
+        };
+        if start["agent"] != case.primary {
+            failures.push(format!("{}: ran on {}", case.name, start["agent"]));
+            continue;
+        }
+        // The prompt is last; the bot arguments end right before it.
+        let before: Vec<String> = args[..args.len() - 1]
+            .iter()
+            .map(|a| placeholder(a))
+            .collect();
+        let tail = &before[before.len().saturating_sub(case.want.len())..];
+        let leading = &before[..before.len() - tail.len()];
+        let defaults = CLAUDE_DEFAULT.iter().chain(CODEX_DEFAULT);
+        if tail != case.want
+            || leading
+                .iter()
+                .any(|a| defaults.clone().any(|d| d.starts_with("--") && a == d))
+        {
+            failures.push(format!(
+                "{}: got {before:?}, want ..{:?}",
+                case.name, case.want
+            ));
         }
     }
     assert!(failures.is_empty(), "\n{}", failures.join("\n"));

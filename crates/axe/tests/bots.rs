@@ -973,11 +973,14 @@ fn bot_args_validation() {
     let cfg = Config::parse(base).unwrap();
     assert!(cfg.validate_bot_agent("x").is_err());
     assert!(cfg.validate_bot_agent("ghost").is_err());
-    // The built-in claude runs bots with the verified flags.
+    // The built-in claude runs bots with the verified flags: its harness
+    // default, not a copy in the agent.
     cfg.validate_bot_agent("claude").unwrap();
+    let claude = &cfg.agents["claude"];
+    assert!(claude.bot_args.is_none());
     assert_eq!(
-        cfg.agents["claude"].bot_args.as_ref().unwrap(),
-        &[
+        axe::runtime_config::bot_args(claude.harness(), claude).unwrap(),
+        [
             "--system-prompt-snapshot",
             "off",
             "--append-system-prompt-file",

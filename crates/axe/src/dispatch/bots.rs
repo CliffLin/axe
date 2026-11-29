@@ -16,6 +16,7 @@ use crate::activity;
 use crate::agent_proc::{self, kill_child, kill_tree, render};
 use crate::bot::{self, Claimed};
 use crate::config::SessionMode;
+use crate::runtime_config::RuntimeConfig;
 use crate::transcribe::{self, Transcript};
 
 pub(super) struct BotRun {
@@ -39,6 +40,7 @@ pub(super) struct BotRun {
 pub(super) struct Preparing {
     claimed: Claimed,
     pick: Option<Pick>,
+    config: RuntimeConfig,
     done: mpsc::Receiver<Vec<(i64, Transcript)>>,
 }
 
@@ -137,7 +139,7 @@ impl Dispatcher {
                 }
             }
             let claim = format!("bot:{}", uuid::Uuid::new_v4());
-            let (transcribe_voice, pick) = self.bot_pick(&name)?;
+            let (config, pick) = self.bot_pick(&name)?;
             let pick = match pick {
                 Ok(p) => {
                     if self.bots_held.remove(&name).is_some() {
@@ -164,16 +166,16 @@ impl Dispatcher {
             else {
                 continue;
             };
-            let voices = if transcribe_voice {
+            let voices = if config.transcribe_voice {
                 voice_wakes(&c)
             } else {
                 Vec::new()
             };
             if !voices.is_empty() {
-                self.prepare_bot(c, pick, voices);
+                self.prepare_bot(c, pick, config, voices);
                 continue;
             }
-            if let Err(e) = self.spawn_bot(&c, pick.as_ref()) {
+            if let Err(e) = self.spawn_bot(&c, pick.as_ref(), &config) {
                 self.store.request::<serde_json::Value>(
                     "bot_finish",
                     json!({"run":c.run,"code":null,"reason":"error","note":format!("{e:#}")}),
@@ -190,17 +192,24 @@ impl Dispatcher {
     /// backup and back each start fresh; notes carry over. A stored rule
     /// naming the bot only sets the model and effort of the picked runtime's
     /// harness ([`crate::runtime_config`]).
-    /// Also returns whether the bot's voice messages are transcribed
-    /// (`RuntimeConfig::transcribe_voice`).
-    fn bot_pick(&self, name: &str) -> Result<(bool, std::result::Result<Pick, NoPick>)> {
+    /// Also returns the resolved config, which says whether the bot's voice
+    /// messages are transcribed and gives the run's bot arguments.
+    fn bot_pick(&self, name: &str) -> Result<(RuntimeConfig, std::result::Result<Pick, NoPick>)> {
         // Bots run no task, so the config's task limits do not apply.
         let config = self.runtime_config(json!({"bot":name}), "")?;
-        Ok((config.transcribe_voice, self.pick(&config, true)))
+        let pick = self.pick(&config, true);
+        Ok((config, pick))
     }
 
     /// Starts transcribing claimed run `c`'s voice messages `msgs` on a
     /// worker thread; [`Dispatcher::poll_preparing`] spawns the run after.
-    fn prepare_bot(&mut self, c: Claimed, pick: Option<Pick>, msgs: Vec<i64>) {
+    fn prepare_bot(
+        &mut self,
+        c: Claimed,
+        pick: Option<Pick>,
+        config: RuntimeConfig,
+        msgs: Vec<i64>,
+    ) {
         let (tx, rx) = mpsc::channel();
         // A failing download must not hold the reply for the node's whole
         // retry budget.
@@ -239,6 +248,7 @@ impl Dispatcher {
         self.preparing.push(Preparing {
             claimed: c,
             pick,
+            config,
             done: rx,
         });
     }
@@ -268,7 +278,10 @@ impl Dispatcher {
                     .collect(),
             };
             let Preparing {
-                mut claimed, pick, ..
+                mut claimed,
+                pick,
+                config,
+                ..
             } = self.preparing.swap_remove(i);
             for (msg, t) in &results {
                 match (&t.text, &t.error) {
@@ -298,7 +311,7 @@ impl Dispatcher {
                 }
             }
             apply_transcripts(&mut claimed, &results);
-            if let Err(e) = self.spawn_bot(&claimed, pick.as_ref()) {
+            if let Err(e) = self.spawn_bot(&claimed, pick.as_ref(), &config) {
                 self.store.request::<serde_json::Value>(
                     "bot_finish",
                     json!({"run":claimed.run,"code":null,"reason":"error","note":format!("{e:#}")}),
@@ -308,7 +321,12 @@ impl Dispatcher {
         Ok(())
     }
 
-    fn spawn_bot(&mut self, c: &Claimed, pick: Option<&Pick>) -> Result<()> {
+    fn spawn_bot(
+        &mut self,
+        c: &Claimed,
+        pick: Option<&Pick>,
+        config: &RuntimeConfig,
+    ) -> Result<()> {
         let b = &c.bot;
         let rt = self
             .runtimes
@@ -321,8 +339,10 @@ impl Dispatcher {
             .get(&rt.agent)
             .with_context(|| format!("unknown agent {}", rt.agent))?
             .clone();
-        let bot_args = agent
-            .bot_args()
+        // The resolver's bot arguments for the runtime it runs on, with the
+        // rule's model and effort for its harness.
+        let bot_args = config
+            .bot_args(&rt.harness, &agent)
             .with_context(|| format!("agent {} has no bot_args", rt.agent))?;
         let session_mode = agent.session_mode()?;
         let resume = c.session.as_ref().filter(|s| {
@@ -391,14 +411,8 @@ impl Dispatcher {
             Some(_) => agent.resume_cmd.as_ref().expect("resume template checked"),
             None => &agent.cmd,
         };
-        let with = pick
-            .and_then(|p| p.with.as_ref())
-            .filter(|u| u.harness == rt.harness);
-        let mut extra = bot_args;
-        if let Some(u) = with {
-            extra.extend(u.args());
-        }
-        let spliced = splice_bot_args(template, &extra);
+        let with = config.with(&rt.harness);
+        let spliced = splice_bot_args(template, &bot_args);
         let argv: Vec<String> = spliced.iter().map(|a| render(a, &vars)).collect();
         // The logged command names the files instead of the inlined system
         // prompt and hooks (`{system_prompt_toml}`, `{hooks_toml}`).
