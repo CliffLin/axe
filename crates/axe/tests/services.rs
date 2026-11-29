@@ -144,7 +144,8 @@ fn cli_declares_lists_starts_stops_and_removes_services() {
         "--cwd",
         "sub",
     ]);
-    assert!(out.starts_with("b/s\tpending"), "{out}");
+    assert!(out.starts_with("b/s (long-running): pending"), "{out}");
+    assert!(out.trim_end().ends_with("\tsleep 30"), "{out}");
     // $AXE_BOT is the default bot.
     let mut c = s.cli(&["service", "list", "--json"]);
     c.env("AXE_BOT", "b");
@@ -156,7 +157,10 @@ fn cli_declares_lists_starts_stops_and_removes_services() {
         (&json!("sub"), &json!("on-failure"), &json!(true))
     );
     let out = s.ok(&["service", "stop", "s", "--bot", "b"]);
-    assert!(out.contains("(disabled)"), "{out}");
+    assert!(
+        out.contains(": stopped") || out.contains("turned off"),
+        "{out}"
+    );
     assert_eq!(r.service()["enabled"], false);
     s.ok(&["service", "start", "s", "--bot", "b"]);
     assert_eq!(r.service()["enabled"], true);
@@ -167,7 +171,9 @@ fn cli_declares_lists_starts_stops_and_removes_services() {
         (&r.service()["command"], &r.service()["enabled"]),
         (&json!("sleep 60"), &json!(false))
     );
-    assert!(s.ok(&["service", "list", "--all"]).contains("b/s\t"));
+    assert!(s
+        .ok(&["service", "list", "--all"])
+        .contains("b/s (long-running): "));
     // Invalid declarations are refused.
     for args in [
         &["service", "set", "bad/name", "--bot", "b", "--command", "x"][..],
@@ -208,6 +214,50 @@ fn cli_declares_lists_starts_stops_and_removes_services() {
         &["service", "set", "t", "--bot", "nobody", "--command", "x"],
     ] {
         assert!(!s.run(args).status.success(), "{args:?}");
+    }
+    // The server checks a declaration; the CLI shows its 400.
+    for (args, want) in [
+        (
+            &["service", "set", "t", "--bot", "b", "--command", " "][..],
+            "command must be a non-empty shell command",
+        ),
+        (
+            &[
+                "service",
+                "set",
+                "t",
+                "--bot",
+                "b",
+                "--command",
+                "x",
+                "--env",
+                "AXE_BOT=x",
+            ],
+            "AXE_ variables are set by the node",
+        ),
+        (
+            &[
+                "service",
+                "set",
+                "t",
+                "--bot",
+                "b",
+                "--command",
+                "x",
+                "--cron",
+                "0 0 1 1 *",
+                "--timeout",
+                "30d",
+            ],
+            "timeout must be",
+        ),
+    ] {
+        let out = s.run(args);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && err.contains(want),
+            "{args:?}: {err}"
+        );
     }
     // The changes are bot events.
     let events: Vec<Value> = serde_json::from_value(s.get("/api/bots/b/events?limit=50")).unwrap();
@@ -464,7 +514,7 @@ fn a_scheduled_service_catches_up_once_reports_its_run_and_a_node_restart_replay
         "{show}"
     );
     let list = r.srv.ok(&["service", "list", "--bot", "b"]);
-    assert!(list.contains("[cron 0 0 1 1 * UTC, timeout 30s]"), "{list}");
+    assert!(list.contains("b/s (scheduled 0 0 1 1 * UTC): "), "{list}");
     // The failed run reaches the owning bot (subscribed to failures).
     let failed = || {
         let w: Vec<Value> = serde_json::from_value(r.srv.get("/api/bots/b/wakes")).unwrap();

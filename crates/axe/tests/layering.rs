@@ -111,6 +111,9 @@ const LOCAL: &[&str] = &[
     "fs::remove_file",
     "fs::create_dir",
     "OpenOptions",
+    // A server-owned type is checked where it is stored: the CLI sends the
+    // request and shows the server's 400.
+    ".validate()",
 ];
 
 /// `(enclosing fn, trimmed line, why it is local)`: today's allowed uses.

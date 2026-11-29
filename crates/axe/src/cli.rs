@@ -1600,7 +1600,6 @@ fn run_form(c: &Client, command: FormCmd) -> Result<()> {
                 ttl,
                 from,
             };
-            request.validate()?;
             let v: Value = c.send(
                 "POST",
                 "/api/forms",
@@ -1705,7 +1704,6 @@ fn run_form(c: &Client, command: FormCmd) -> Result<()> {
                 ttl,
                 from: sealed_from(),
             };
-            request.validate()?;
             let v: Value = c.send(
                 "POST",
                 "/api/forms",
@@ -1846,7 +1844,6 @@ fn run_rule(c: &Client, command: RuleCmd) -> Result<()> {
                 uses: uses.iter().map(|u| u.parse()).collect::<Result<_>>()?,
                 priority,
             };
-            rule.validate()?;
             let r: crate::rule::Rule = c.send("POST", "/api/rules", json!({"rule":rule}))?;
             println!("rule {} added: {}", r.id, format_rule(&r));
         }
@@ -2013,7 +2010,6 @@ fn run_repo(c: &Client, command: RepoCmd) -> Result<()> {
                 url,
                 default_branch,
             };
-            new.validate()?;
             let r: Repo = c.send("PUT", &format!("/api/repos/{name}"), json!(new))?;
             println!("repo {} -> {}", r.name, r.url);
         }
@@ -2130,68 +2126,17 @@ enum ServiceCmd {
     },
 }
 
-/// A scheduled run's timeout (`90s`, `10m`, `2h`, as `bot::parse_duration`).
+/// A scheduled run's timeout (`90s`, `10m`, `2h`, as `bot::parse_duration`);
+/// the server checks its range.
 fn parse_service_timeout(s: &str) -> std::result::Result<u64, String> {
     let secs = crate::bot::parse_duration(s).map_err(|e| format!("{e:#}"))?;
-    match u64::try_from(secs) {
-        Ok(n) if (1..=crate::service::TIMEOUT_MAX).contains(&n) => Ok(n),
-        _ => Err(format!(
-            "must be 1s..{}h",
-            crate::service::TIMEOUT_MAX / 3600
-        )),
-    }
+    u64::try_from(secs).map_err(|_| "must be positive".to_string())
 }
 
+/// `bot/` then [`crate::service::Service::summary`], then the command.
 fn format_service(s: &crate::service::Service) -> String {
-    let st = &s.status;
-    let state = match (s.enabled, st.state.as_str()) {
-        (_, "") if s.enabled => "pending".to_string(),
-        (_, "") => "stopped".to_string(),
-        (_, state) => state.to_string(),
-    };
-    let mut line = format!("{}/{}\t{state}", s.bot, s.name);
-    if !s.enabled {
-        line.push_str(" (disabled)");
-    }
-    if let Some(pid) = st.pid {
-        line.push_str(&format!(" pid {pid}"));
-    }
-    if let Some(at) = &st.started_at {
-        line.push_str(&format!(" since {at}"));
-    }
-    if st.restarts > 0 {
-        line.push_str(&format!(" restarts {}", st.restarts));
-    }
-    if let Some(e) = &st.last_exit {
-        line.push_str(&format!(" last {e}"));
-    }
-    if let Some(at) = &st.next_start_at {
-        line.push_str(&format!(" next {at}"));
-    }
-    if let Some(at) = &st.crash_loop_since {
-        line.push_str(&format!(" CRASH LOOP since {at}"));
-    }
-    if let Some(at) = &st.finished_at {
-        line.push_str(&format!(" ended {at}"));
-    }
-    if let Some(at) = st.next_run_at.as_ref().filter(|_| s.enabled) {
-        line.push_str(&format!(" next run {at}"));
-    }
-    if let Some(e) = &st.error {
-        line.push_str(&format!(" error: {e}"));
-    }
-    let how = match &s.spec.schedule {
-        Some(c) => format!(
-            "cron {} {}, timeout {}s{}",
-            c.cron,
-            c.timezone,
-            c.timeout_seconds,
-            if c.catch_up { "" } else { ", no catch-up" }
-        ),
-        None => s.spec.restart.clone(),
-    };
-    line.push_str(&format!("\t{} [{how}]", s.spec.command));
-    line
+    let now = crate::remote::epoch();
+    format!("{}/{}\t{}", s.bot, s.summary(now), s.spec.command)
 }
 
 fn run_service(c: &Client, command: ServiceCmd) -> Result<()> {
@@ -2237,7 +2182,6 @@ fn run_service(c: &Client, command: ServiceCmd) -> Result<()> {
                 restart,
                 schedule,
             };
-            new.validate()?;
             let s: Service = c.send("PUT", &path(&bot, &name)?, json!({"service": new}))?;
             println!("{}", format_service(&s));
         }
