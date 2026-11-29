@@ -36,20 +36,27 @@ const SQL: &[&str] = &[
     ".transaction(",
 ];
 const CONN: &[&str] = &[".conn()"];
+/// Bot edits and changes that skip their `core::Axe` actions
+/// (`Axe::bot_edit`, `Axe::bot_change`).
+const BOT_WRITE: &[&str] = &["bot::edit(", "bot::change("];
 
 /// Counts per file. Telegram reaches the database only through `core::Axe`
 /// actions since step 6 (zero). `channel.rs`, `board.rs` and `owner_views.rs`
 /// are the storage and queries those actions call (`bot_messages`, the
 /// board, the views): their SQL stays there, counted so it moves only on
 /// purpose (`board.rs` includes the one-time `board::convert`). Server route
-/// arms keep their raw SQL until they call actions.
+/// arms call storage modules, never SQL: the one line left is the
+/// `rusqlite::Connection` import the shared connection needs. Its one bot
+/// write outside `Axe` is `runtime_add`'s primary, which checks a runtime the
+/// node has just created.
 const CHANNEL_ALLOWLIST: &[(&str, &str, usize)] = &[
     ("telegram.rs", "sql", 0),
     ("telegram.rs", "conn", 0),
     ("owner_views.rs", "sql", 1),
     ("board.rs", "sql", 65),
     ("channel.rs", "sql", 42),
-    ("server.rs", "sql", 15),
+    ("server.rs", "sql", 1),
+    ("server.rs", "bot_write", 1),
 ];
 
 /// The core's own hooks: only `core.rs` actions call them.
@@ -82,6 +89,7 @@ fn channel_code_does_not_touch_the_database() {
         let pats = match *class {
             "sql" => SQL,
             "conn" => CONN,
+            "bot_write" => BOT_WRITE,
             c => panic!("unknown class {c}"),
         };
         let (n, hits) = count(file, pats);

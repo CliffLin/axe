@@ -1976,6 +1976,44 @@ pub fn run_log_reused(conn: &Connection, run: &RunRecord) -> Result<bool> {
     )?)
 }
 
+/// The node that owns run `run` (`dispatch_runs`), if any.
+pub fn run_owner(conn: &Connection, run: i64) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT dispatcher FROM dispatch_runs WHERE run_id=?1",
+            [run],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Writes an event on task `task` when it exists; whether it did.
+pub fn event_if_task(
+    conn: &Connection,
+    actor: &Actor,
+    task: i64,
+    kind: &str,
+    to: Option<&str>,
+    body: &str,
+) -> Result<bool> {
+    let tx = conn.unchecked_transaction()?;
+    let exists: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1)",
+        [task],
+        |r| r.get(0),
+    )?;
+    if exists {
+        write_event(&tx, actor, task, kind, None, to, Some(body))?;
+        tx.commit()?;
+    }
+    Ok(exists)
+}
+
+/// Whether `e` is a database error (an HTTP 500, not the caller's fault).
+pub fn is_sql_error(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<rusqlite::Error>().is_some()
+}
+
 /// Maps an agent session id (or a node claim used as AXE_SESSION) to its task.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionInfo {

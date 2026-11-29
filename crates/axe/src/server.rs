@@ -11,7 +11,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::json;
@@ -591,7 +591,7 @@ fn error_response(e: &anyhow::Error) -> Response {
         409
     } else if e.downcast_ref::<doc::Invalid>().is_some() {
         400
-    } else if e.downcast_ref::<rusqlite::Error>().is_some() {
+    } else if db::is_sql_error(e) {
         500
     } else if e.to_string().ends_with("not found") {
         404
@@ -1278,36 +1278,21 @@ fn replayable(st: &State, req: &Request, id: &str) -> Response {
     let path = req.path.join("/");
     let fingerprint = fnv1a(&[req.method.as_bytes(), path.as_bytes(), &query, &req.body]);
     let reserved = (|| -> Result<Option<Response>> {
-        let conn = st.conn();
         let now = remote::epoch();
         let last = st.last_replay_prune.load(Ordering::SeqCst);
-        if now - last >= 60
+        let prune = now - last >= 60
             && st
                 .last_replay_prune
                 .compare_exchange(last, now, Ordering::SeqCst, Ordering::SeqCst)
-                .is_ok()
-        {
-            conn.execute(
-                "DELETE FROM dispatch_ops WHERE dispatcher='cli' \
-                 AND CAST(json_extract(request,'$.at') AS INTEGER) < ?1",
-                [now - REPLAY_WINDOW_SECS],
-            )?;
-        }
-        let prior: Option<(String, String)> = conn
-            .query_row(
-                "SELECT request,response FROM dispatch_ops WHERE id=?1 AND dispatcher='cli'",
-                [&key],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
+                .is_ok();
+        let request = json!({"at": now, "fingerprint": fingerprint}).to_string();
+        let prior = remote::cli_reserve(
+            &st.conn(),
+            &key,
+            &request,
+            prune.then_some(now - REPLAY_WINDOW_SECS),
+        )?;
         let Some((request, response)) = prior else {
-            conn.execute(
-                "INSERT INTO dispatch_ops VALUES(?1,'cli',?2,'')",
-                rusqlite::params![
-                    key,
-                    json!({"at": now, "fingerprint": fingerprint}).to_string()
-                ],
-            )?;
             return Ok(None);
         };
         let request: serde_json::Value = serde_json::from_str(&request)?;
@@ -1356,10 +1341,7 @@ fn replayable(st: &State, req: &Request, id: &str) -> Response {
         "status": resp.status,
         "body": String::from_utf8_lossy(&resp.body),
     });
-    if let Err(e) = st.conn().execute(
-        "UPDATE dispatch_ops SET response=?2 WHERE id=?1",
-        rusqlite::params![key, stored.to_string()],
-    ) {
+    if let Err(e) = remote::cli_record(&st.conn(), &key, &stored.to_string()) {
         eprintln!("axe server: cannot record response of request {id}: {e:#}");
     }
     resp
@@ -2624,14 +2606,7 @@ fn route(st: &State, req: &Request) -> Result<Response> {
                     &json!({"run": run, "unavailable": "Historical log path was reused by another attempt"}),
                 );
             }
-            let owner: Option<String> = st
-                .conn()
-                .query_row(
-                    "SELECT dispatcher FROM dispatch_runs WHERE run_id=?1",
-                    [run.id],
-                    |r| r.get(0),
-                )
-                .optional()?;
+            let owner = db::run_owner(&st.conn(), run.id)?;
             relay_log(
                 st,
                 req,
@@ -2647,13 +2622,7 @@ fn route(st: &State, req: &Request) -> Result<Response> {
                 let id = task_id(id)?;
                 let run = db::get_run(&conn, id)?;
                 let reused = db::run_log_reused(&conn, &run)?;
-                let owner: Option<String> = conn
-                    .query_row(
-                        "SELECT dispatcher FROM dispatch_runs WHERE run_id=?1",
-                        [id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
+                let owner = db::run_owner(&conn, id)?;
                 (crate::run_meta::task_run(&conn, id)?, owner, reused)
             };
             meta["files"] = if reused {
@@ -2685,18 +2654,11 @@ fn route(st: &State, req: &Request) -> Result<Response> {
 
         ("POST", ["api", "dispatcher", "recovery"]) => {
             let b: serde_json::Value = req.json()?;
-            let unresolved:bool=st.conn().query_row("SELECT EXISTS(SELECT 1 FROM runs r JOIN dispatch_runs d ON r.id=d.run_id WHERE r.ended_at IS NULL AND d.dispatcher=?1) OR EXISTS(SELECT 1 FROM tasks t JOIN dispatch_claims c ON t.claimed_by=c.claim WHERE t.state='in_progress' AND c.dispatcher=?1) OR EXISTS(SELECT 1 FROM bot_runs WHERE ended_at IS NULL AND dispatcher=?1)",[remote::field(&b,"id")?],|r|r.get(0))?;
+            let unresolved = remote::unresolved(&st.conn(), remote::field(&b, "id")?)?;
             ok(200, &json!({"unresolved":unresolved}))
         }
         ("GET", ["api", "dispatcher"]) => {
-            let owner: Option<(String, i64)> = st
-                .conn()
-                .query_row(
-                    "SELECT id,expires FROM dispatcher WHERE singleton=1",
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?)),
-                )
-                .optional()?;
+            let owner = remote::lease(&st.conn())?;
             ok(
                 200,
                 &json!({"owner":owner,"connected":st.relay.lock().unwrap().is_some()}),
@@ -2719,13 +2681,7 @@ fn route(st: &State, req: &Request) -> Result<Response> {
             )?;
             let mut result = Vec::new();
             for run in runs {
-                let owner: Option<String> = conn
-                    .query_row(
-                        "SELECT dispatcher FROM dispatch_runs WHERE run_id=?1",
-                        [run.id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
+                let owner = db::run_owner(&conn, run.id)?;
                 if run.ended_at.is_some()
                     && owner
                         .as_deref()
@@ -2774,11 +2730,7 @@ fn route(st: &State, req: &Request) -> Result<Response> {
             let generation = remote::field(&b, "generation")?;
             remote::heartbeat(&conn, id, generation)?;
             let ids: Vec<i64> = serde_json::from_value(b["runs"].clone())?;
-            let tx = conn.unchecked_transaction()?;
-            for run in ids {
-                tx.execute("INSERT OR IGNORE INTO dispatch_runs SELECT id,?2,?3,'finished' FROM runs WHERE id=?1 AND ended_at IS NOT NULL",rusqlite::params![run,id,generation])?;
-            }
-            tx.commit()?;
+            remote::adopt_logs(&conn, id, generation, &ids)?;
             ok(200, &json!({"ok":true}))
         }
         ("POST", ["api", "dispatcher", "reconcile"]) => ok(
@@ -3755,17 +3707,9 @@ fn bot_route(st: &State, req: &Request, path: &[&str]) -> Result<Option<Response
         }
         ("PATCH", ["api", "bots", name]) => {
             let b: EditBody = req.json()?;
-            let check = |a: &str| bot_runtime_ok(st, a);
             ok(
                 200,
-                &bot::edit(
-                    &mut st.conn(),
-                    &b.who.actor(),
-                    name,
-                    &b.edit,
-                    &b.why,
-                    &check,
-                )?,
+                &crate::core::Axe::bot_edit(st, &b.who.actor(), name, &b.edit, &b.why)?,
             )
         }
         ("PUT", ["api", "bots", name, "notes"]) => {
@@ -3819,7 +3763,7 @@ fn bot_route(st: &State, req: &Request, path: &[&str]) -> Result<Option<Response
             let who: Who = req.json()?;
             ok(
                 200,
-                &bot::change(&mut st.conn(), &who.actor(), name, action)?,
+                &crate::core::Axe::bot_change(st, &who.actor(), name, action)?,
             )
         }
         ("GET", ["api", "bots", name, "tg", "history"]) => {
@@ -4201,22 +4145,9 @@ fn form_event(st: &State, f: &form::Form, body: &str) {
     let crate::sealed::Target::Task { task } = f.spec.target else {
         return;
     };
-    let r = (|| -> Result<()> {
-        let conn = st.conn();
-        let tx = conn.unchecked_transaction()?;
-        let exists: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?1)",
-            [task],
-            |r| r.get(0),
-        )?;
-        if exists {
-            let actor = Actor::new("forms");
-            let body = format!("{body} (form {})", f.spec.form);
-            db::write_event(&tx, &actor, task, "form", None, Some(f.state), Some(&body))?;
-            tx.commit()?;
-        }
-        Ok(())
-    })();
+    let body = format!("{body} (form {})", f.spec.form);
+    let actor = Actor::new("forms");
+    let r = db::event_if_task(&st.conn(), &actor, task, "form", Some(f.state), &body);
     if let Err(e) = r {
         eprintln!("axe server: form {}: event: {e:#}", f.spec.form);
     }

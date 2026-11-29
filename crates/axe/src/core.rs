@@ -342,8 +342,8 @@ pub trait Axe: Send + Sync + 'static {
         r
     }
     /// Stop, pause, resume or reset bot `name` (`bot::change`).
-    fn bot_change(&self, actor: &Actor, name: &str, action: &str) -> Result<()> {
-        let r = bot::change(&mut self.db(), actor, name, action).map(|_| ());
+    fn bot_change(&self, actor: &Actor, name: &str, action: &str) -> Result<bot::Bot> {
+        let r = bot::change(&mut self.db(), actor, name, action);
         self.changed();
         r
     }
