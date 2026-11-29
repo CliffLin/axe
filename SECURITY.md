@@ -18,7 +18,7 @@ Only the latest release receives security fixes.
 
 - `axe server` refuses to listen on a non-loopback address without a bearer
   token. With a token, every request needs it or a browser read session
-  (`allowed` in `crates/axe/src/server.rs`); only `/healthz`, `/metrics`
+  (`allowed` in `crates/axe-server/src/server.rs`); only `/healthz`, `/metrics`
   and signed `/b/` links are open. A session (one-time `axe web login-link`
   codes or the token on `/login`) only reads and lasts 30 days; it is an
   HMAC cookie, revoked only by replacing the blob link key. Plain HTTP

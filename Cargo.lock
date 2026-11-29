@@ -168,6 +168,7 @@ dependencies = [
  "anyhow",
  "axe-core",
  "axe-node",
+ "axe-server",
  "axe-telegram",
  "base64",
  "chrono",
@@ -178,7 +179,6 @@ dependencies = [
  "libc",
  "rand_core 0.6.4",
  "rusqlite",
- "rust-embed",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -189,6 +189,26 @@ dependencies = [
  "ts-rs",
  "tungstenite",
  "ureq",
+ "uuid",
+]
+
+[[package]]
+name = "axe-server"
+version = "0.5.9"
+dependencies = [
+ "anyhow",
+ "axe-core",
+ "axe-telegram",
+ "base64",
+ "rand_core 0.6.4",
+ "rusqlite",
+ "rust-embed",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "tempfile",
+ "time",
+ "tungstenite",
  "uuid",
 ]
 

@@ -15,7 +15,11 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("axe-core", &[]),
     ("axe-telegram", &["axe-core"]),
     ("axe-node", &["axe-core"]),
-    ("axe-os", &["axe-core", "axe-telegram", "axe-node"]),
+    ("axe-server", &["axe-core", "axe-telegram"]),
+    (
+        "axe-os",
+        &["axe-core", "axe-telegram", "axe-node", "axe-server"],
+    ),
 ];
 
 fn workspace() -> &'static Path {
