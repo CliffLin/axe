@@ -2243,7 +2243,7 @@ fn route(st: &State, req: &Request) -> Result<Response> {
     if let Some(r) = service_route(st, req, &path)? {
         return Ok(r);
     }
-    if matches!(path.get(1), Some(&("bots" | "bot-runs"))) && path[0] == "api" {
+    if matches!(path.get(1), Some(&("bots" | "bot-runs" | "bot-wakes"))) && path[0] == "api" {
         if let Some(r) = bot_route(st, req, &path)? {
             return Ok(r);
         }
@@ -3511,6 +3511,13 @@ fn bot_route(st: &State, req: &Request, path: &[&str]) -> Result<Option<Response
         who: Who,
     }
     #[derive(Deserialize)]
+    struct WakeEditBody {
+        #[serde(flatten)]
+        edit: bot::WakeEdit,
+        #[serde(flatten)]
+        who: Who,
+    }
+    #[derive(Deserialize)]
     struct InboxBody {
         run: Option<i64>,
         #[serde(default)]
@@ -3687,6 +3694,20 @@ fn bot_route(st: &State, req: &Request, path: &[&str]) -> Result<Option<Response
             )?,
         ),
         ("GET", ["api", "bot-runs", id]) => ok(200, &bot::get_run(&st.conn(), task_id(id)?)?),
+        ("DELETE", ["api", "bot-wakes", id]) => {
+            let b: Who = req.json()?;
+            ok(
+                200,
+                &bot::cancel_wake(&mut st.conn(), &b.actor(), task_id(id)?)?,
+            )
+        }
+        ("PATCH", ["api", "bot-wakes", id]) => {
+            let b: WakeEditBody = req.json()?;
+            ok(
+                200,
+                &bot::edit_wake(&mut st.conn(), &b.who.actor(), task_id(id)?, &b.edit, now)?,
+            )
+        }
         ("GET", ["api", "bot-runs", id, "log"]) => {
             log_cursor(req)?;
             let run = bot::get_run(&st.conn(), task_id(id)?)?;

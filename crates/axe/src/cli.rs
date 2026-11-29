@@ -2379,10 +2379,14 @@ enum BotCmd {
         #[arg(long)]
         owner_ref: Option<String>,
     },
-    /// Schedule a wake
+    /// Schedule a wake; `rm` cancels a queued one, `set` changes it. Ids
+    /// are in `axe bot inbox`
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Wake {
-        #[arg(env = "AXE_BOT")]
-        name: String,
+        #[command(subcommand)]
+        command: Option<WakeCmd>,
+        #[arg(env = "AXE_BOT", required = true)]
+        name: Option<String>,
         /// After a duration (e.g. 90m, 2h, 1d)
         #[arg(long = "in", conflicts_with_all = ["at", "now"], required_unless_present_any = ["at", "now"])]
         in_: Option<String>,
@@ -2391,8 +2395,8 @@ enum BotCmd {
         at: Option<String>,
         #[arg(long)]
         now: bool,
-        #[arg(long)]
-        note: String,
+        #[arg(long, required = true)]
+        note: Option<String>,
         /// Retry key: the same key returns the same wake
         #[arg(long)]
         key: Option<String>,
@@ -2640,6 +2644,25 @@ enum RuntimesCmd {
     /// Remove a runtime from the node (refused while it has live runs); its
     /// stored credentials are deleted
     Rm { runtime: String },
+}
+
+#[derive(Subcommand)]
+enum WakeCmd {
+    /// Cancel a queued wake: the bot's own, or any as the owner or a human.
+    /// A delivered wake or an owner message cannot be cancelled
+    Rm { id: i64 },
+    /// Change a queued wake made by `axe bot wake`: its note or due time
+    Set {
+        id: i64,
+        #[arg(long)]
+        note: Option<String>,
+        /// Due after a duration from now (e.g. 90m, 2h, 1d)
+        #[arg(long = "in", conflicts_with = "at")]
+        in_: Option<String>,
+        /// Due at a time (RFC3339, e.g. 2026-11-07T20:00Z)
+        #[arg(long)]
+        at: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -4227,7 +4250,7 @@ fn inbox_hook(c: &Client, name: &str, run: Option<i64>, hook: &str) {
 }
 
 fn run_bot(c: &Client, command: &BotCmd) -> Result<()> {
-    use crate::bot::{Bot, Event, Inbox};
+    use crate::bot::{Bot, Event, Inbox, Wake};
     use crate::subscription::Subscription;
     match command {
         BotCmd::Add { file } => {
@@ -4445,6 +4468,26 @@ fn run_bot(c: &Client, command: &BotCmd) -> Result<()> {
             }
         }
         BotCmd::Wake {
+            command: Some(WakeCmd::Rm { id }),
+            ..
+        } => {
+            let w: Wake = c.send("DELETE", &format!("/api/bot-wakes/{id}"), json!({}))?;
+            println!("wake {} cancelled (was due {})", w.id, w.due_at);
+        }
+        BotCmd::Wake {
+            command: Some(WakeCmd::Set { id, note, in_, at }),
+            ..
+        } => {
+            let in_seconds = in_.as_deref().map(crate::bot::parse_duration).transpose()?;
+            let w: Wake = c.send(
+                "PATCH",
+                &format!("/api/bot-wakes/{id}"),
+                json!({"note":note,"in_seconds":in_seconds,"at":at}),
+            )?;
+            println!("wake {} due {}", w.id, w.due_at);
+        }
+        BotCmd::Wake {
+            command: None,
             name,
             in_,
             at,
@@ -4453,6 +4496,9 @@ fn run_bot(c: &Client, command: &BotCmd) -> Result<()> {
             key,
             goal,
         } => {
+            let (Some(name), Some(note)) = (name, note) else {
+                anyhow::bail!("axe bot wake needs a bot name and --note");
+            };
             let in_seconds = in_.as_deref().map(crate::bot::parse_duration).transpose()?;
             let v: Value = c.send(
                 "POST",
@@ -4486,7 +4532,12 @@ fn run_bot(c: &Client, command: &BotCmd) -> Result<()> {
                 return print_json(&inbox);
             }
             for w in &inbox.wakes {
-                println!("- [due {}] {}", w.due_at, crate::bot::wake_line(w));
+                println!(
+                    "- wake {} [due {}] {}",
+                    w.id,
+                    w.due_at,
+                    crate::bot::wake_line(w)
+                );
             }
         }
         BotCmd::Log {

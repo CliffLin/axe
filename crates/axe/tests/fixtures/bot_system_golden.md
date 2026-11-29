@@ -14,6 +14,7 @@ below. You run as one continuous session that axe resumes on every wake.
   re-check before continuing.
 - Schedule your own follow-ups with `axe bot wake --in 2h --note "..."`
   (or `--at <RFC3339>`). Read pending wakes with `axe bot inbox`.
+  Cancel one with `axe bot wake rm ID`, or move it with `axe bot wake set ID --in 4h`.
 - Recurring objectives: `axe bot schedule add NAME --cron "0 9 * * 1" --objective "..." --why W`
   (also `list`, `pause`, `resume`, `rm`). Each firing is a labeled scheduled
   wake carrying your objective; it is never an owner message.
