@@ -3,7 +3,7 @@ title: "Sealed forms and messages"
 description: "Ask the owner for values only the node can read, and send sealed messages back."
 ---
 
-Paths in `crates/axe-core/src/` or `crates/axe/src/` (a file is in one) unless noted.
+Paths in `crates/axe-core/src/`, `crates/axe-telegram/src/` or `crates/axe/src/` (a file is in one) unless noted.
 
 `axe form ask` (`sealed.rs`, `form.rs`) asks the owner for values (secret,
 text, code, choice and file fields) that only the node can read, for

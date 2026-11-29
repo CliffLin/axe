@@ -11,7 +11,11 @@ use std::path::Path;
 
 /// Every workspace crate, lowest layer first, with the workspace crates it
 /// may depend on.
-const LAYERS: &[(&str, &[&str])] = &[("axe-core", &[]), ("axe-os", &["axe-core"])];
+const LAYERS: &[(&str, &[&str])] = &[
+    ("axe-core", &[]),
+    ("axe-telegram", &["axe-core"]),
+    ("axe-os", &["axe-core", "axe-telegram"]),
+];
 
 fn workspace() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))

@@ -35,6 +35,7 @@ pub mod rule;
 pub mod run_meta;
 pub mod runtime;
 pub mod runtime_config;
+pub mod runtime_views;
 pub mod schedule;
 pub mod sealed;
 pub mod service;

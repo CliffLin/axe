@@ -1,0 +1,18 @@
+[package]
+name = "axe-telegram"
+version = "0.5.9"
+edition.workspace = true
+rust-version.workspace = true
+description = "axe's Telegram gateway for bots: an adapter over axe-core's actions (core::Axe)"
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+
+[dependencies]
+axe-core.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+chrono-tz.workspace = true
