@@ -1105,7 +1105,7 @@ session = "preset"
 
 #[test]
 fn api_outage_detection_reads_only_the_last_structured_result() {
-    use axe::agent_proc::api_backoff_seconds;
+    use axe::failure::api_backoff_seconds;
     let dir = tempfile::tempdir().unwrap();
     let check = |name: &str, text: &str| {
         let p = dir.path().join(name);

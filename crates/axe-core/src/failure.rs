@@ -12,6 +12,16 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
+/// Upper bound of the retry backoff after a model-API failure (`failure.rs`).
+pub const API_BACKOFF_CAP_SECONDS: i64 = 1800;
+
+/// Retry delay after `streak` consecutive model-API failure runs (1-based):
+/// 60 s, doubling, capped at [`API_BACKOFF_CAP_SECONDS`].
+pub fn api_backoff_seconds(streak: i64) -> i64 {
+    let shift = streak.clamp(1, 16) - 1;
+    (60_i64 << shift).min(API_BACKOFF_CAP_SECONDS)
+}
+
 pub const QUOTA_EXHAUSTED: &str = "quota_exhausted";
 pub const AUTH_INVALID: &str = "auth_invalid";
 pub const PROVIDER_UNAVAILABLE: &str = "provider_unavailable";

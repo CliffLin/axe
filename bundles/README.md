@@ -9,7 +9,7 @@ conduct, ordered by the `order:` front matter.
 
 The bot protocol itself (runs and wakes, memory, responsiveness, subscriptions, goals,
 authority, the Telegram commands and cards) is core: every bot carries it
-(`crates/axe/src/bot_protocol.md`). Bundles hold opinions on top of it, so a
+(`crates/axe-core/src/bot_protocol.md`). Bundles hold opinions on top of it, so a
 bot with no bundles still works fully.
 
 | Bundle | What it holds |

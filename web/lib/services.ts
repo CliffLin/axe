@@ -1,4 +1,4 @@
-// The Services page model: bot services (crates/axe/src/service.rs) as the
+// The Services page model: bot services (crates/axe-core/src/service.rs) as the
 // dashboard shows them, per node. The labels match `Service::summary` (bot
 // /status and `axe bot show`).
 import type { Service } from "./api";

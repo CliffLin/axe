@@ -718,7 +718,7 @@ fn status_shows_the_live_run_and_attention() {
 #[test]
 fn node_view_without_a_fresh_sample() {
     let (_d, c) = setup();
-    let server = axe::server::version().version;
+    let server = axe::version::version().version;
     let empty = owner_views::node(&c, Some(WEB), now()).unwrap();
     assert_eq!(
         empty,
@@ -760,7 +760,7 @@ fn node_view_without_a_fresh_sample() {
 #[test]
 fn node_view_idle_with_one_version() {
     let (_d, c) = setup();
-    let server = axe::server::version().version;
+    let server = axe::version::version().version;
     let gib: u64 = 1 << 30;
     let s = axe::node_metrics::Sample {
         cpu_percent: Some(2.4),

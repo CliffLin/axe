@@ -753,7 +753,7 @@ fn gib(bytes: u64) -> String {
 /// agree.
 fn node_versions(s: Option<&crate::node_metrics::Sample>) -> String {
     let v = |x: Option<&str>| format!("<code>{}</code>", escape(x.unwrap_or("?")));
-    let server = crate::server::version().version;
+    let server = crate::version::version().version;
     let node = s.and_then(|s| s.node_version.as_deref());
     let cli = s.and_then(|s| s.cli_version.as_deref());
     if node == Some(server.as_str()) && cli == Some(server.as_str()) {

@@ -115,8 +115,10 @@ jobs:
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "TAG=v$version" >> "$GITHUB_ENV"
+      # Every crate, lowest layer first: axe-os needs axe-core, which a
+      # workspace dry run verifies against the others' packages.
       - name: cargo publish --dry-run
-        run: cargo publish --dry-run --locked -p axe-os
+        run: cargo publish --dry-run --locked --workspace
       - name: Log in with this workflow's package token
         if: env.PUBLISH == 'true'
         env:

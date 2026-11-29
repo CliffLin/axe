@@ -87,7 +87,7 @@ pub fn parse_link_map(content: &str, out: &mut HashMap<String, Mapped>) {
 pub fn url_key(url: &str) -> String {
     let url = url.trim();
     let url = url.split(['?', '#']).next().unwrap_or("");
-    crate::server::pct_decode(url, false)
+    crate::url::pct_decode(url, false)
         .trim_end_matches('/')
         .to_string()
 }
@@ -107,7 +107,7 @@ pub fn signed_links(text: &str) -> Vec<(String, Option<String>)> {
             let end = n
                 .find(|c: char| c == '?' || c == '#' || c.is_whitespace() || "\"'<>()".contains(c))
                 .unwrap_or(n.len());
-            let n = crate::server::pct_decode(&n[..end], false);
+            let n = crate::url::pct_decode(&n[..end], false);
             (!n.is_empty() && !n.contains('/')).then_some(n)
         });
         out.push((sha.to_string(), name));

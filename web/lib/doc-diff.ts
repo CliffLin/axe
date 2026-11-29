@@ -1,5 +1,5 @@
 // A doc's history on the doc page (components/dashboard/doc-history.tsx):
-// the git unified diff `/api/docs/diff` returns (crates/axe/src/doc.rs
+// the git unified diff `/api/docs/diff` returns (crates/axe-core/src/doc.rs
 // `Store::diff`), split into files and lines, and the default pair of
 // versions to compare.
 

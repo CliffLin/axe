@@ -1559,7 +1559,7 @@ pub const TEMPLATE_VARS: [&str; 5] = ["session_id", "prompt", "cwd", "task_id", 
 /// The config `axe init` writes: a `stub` agent for a first run without a
 /// model. It must parse (`tests/config.rs`).
 pub const STARTER: &str = r#"# axe config: `axe config` prints it resolved; every field is in `Config`
-# (crates/axe/src/config.rs). The server checks `--agent` names against this
+# (crates/axe-core/src/config.rs). The server checks `--agent` names against this
 # file; restart `axe server` after other edits.
 
 # Tasks without --repo run in <workspace_root>/<project>; repos default to

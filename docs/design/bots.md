@@ -2,7 +2,7 @@
 
 Design approved 2026-11-07. This page records why bots are shaped the way they
 are; the code is the reference for exact behavior (`axe bot --help`,
-`crates/axe/src/bot.rs`, `dispatch/bots.rs`, `telegram.rs`).
+`crates/axe-core/src/bot.rs`, `dispatch/bots.rs`, `telegram.rs`).
 
 ## Context
 
@@ -148,7 +148,7 @@ the latest `rotation` bot event (`bot::Rotation`), so they need no column.
   and failure count, and its wakes wait out a growing backoff before the next
   run. Task runs get the same treatment without spending run budget; a quota
   waits for its reported reset. Claude Code and Codex logs are classified;
-  anything else counts as a failure (`crates/axe/src/failure.rs`).
+  anything else counts as a failure (`crates/axe-core/src/failure.rs`).
 
 Task-event subscriptions (2026-11-08) exist so escalations are not silent
 while token use and Telegram noise stay bounded: chosen events wake the bot in
@@ -223,7 +223,7 @@ Items, and Done today. Lines are written only through typed verbs
 `/api/bots/<name>/board/...`), capped at 50 open lines of 200 characters.
 What the bot does with them (a Decide line per escalation it owns, ticking
 lines on wakes, pruning on scheduled reviews) is in the bot protocol
-(`crates/axe/src/bot_protocol.md`). An escalated task with no card still
+(`crates/axe-core/src/bot_protocol.md`). An escalated task with no card still
 wakes one bot to post a card and add its line (`board::card_needs`); there
 is no server-posted card. The switch converted each bot's derived lines to
 stored ones once (`board::convert`, run at server start).
@@ -266,7 +266,7 @@ server.
 
 **Responsiveness.** A bot runs one wake at a time, so a long run delays every
 new message. The protocol's Responsiveness section
-(`crates/axe/src/bot_protocol.md`) covers acknowledging and offloading;
+(`crates/axe-core/src/bot_protocol.md`) covers acknowledging and offloading;
 `bundles/responsive` adds size thresholds. The dashboard tracks reply
 latency and run duration per bot so blocking shows up.
 

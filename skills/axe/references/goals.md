@@ -103,7 +103,7 @@ observation, keep a next action); change, pause or remove it as you see fit.
 A goal with no next action for 24h shows `idle` on its pin and in the web
 Goals view, and its bots get one `[goal G] idle 24h` wake a day until it has
 one. Code: `review_schedules`, `idle_since` and `idle_tick` in
-`crates/axe/src/goal.rs`.
+`crates/axe-core/src/goal.rs`.
 
 ## 3. Autonomy tier
 

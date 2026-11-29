@@ -193,9 +193,9 @@ pub fn retry_wait(api_error: &Value, streak: i64, now: i64) -> i64 {
         return api_error["retry_at"]
             .as_i64()
             .map_or(QUOTA_RETRY_SECONDS, |at| at - now)
-            .max(crate::agent_proc::api_backoff_seconds(1));
+            .max(crate::failure::api_backoff_seconds(1));
     }
-    crate::agent_proc::api_backoff_seconds(streak)
+    crate::failure::api_backoff_seconds(streak)
 }
 
 /// Retry delay after an exhausted quota with no reported reset time.

@@ -3,7 +3,7 @@ title: "Docs"
 description: "Versioned text documents on the server: skills, docs, memory, conduct and bundles."
 ---
 
-Paths in `crates/axe/src/` unless noted.
+Paths in `crates/axe-core/src/` or `crates/axe/src/` (a file is in one) unless noted.
 
 `axe doc set/show/list/log/diff/attach/detach/rm` (`doc.rs`) keeps versioned text
 documents on the server: skills, docs, memory, conduct and bundles. A doc is a
@@ -41,7 +41,7 @@ like any skill, so runs get it from there instead of a machine install:
 `axe doc set skills/axe skills/axe`, then `axe doc attach skills/axe global`.
 
 **Bundles.** Every bot's system prompt starts with the bot protocol, which
-is core (`crates/axe/src/bot_protocol.md`: runs and wakes, memory,
+is core (`crates/axe-core/src/bot_protocol.md`: runs and wakes, memory,
 subscriptions, goals, authority, the Telegram commands and cards). A bundle's
 `prompt.md` is text a bot carries after it: the bot inlines it, ordered by
 its `order:` front matter, before its identity and conduct. Bundles hold

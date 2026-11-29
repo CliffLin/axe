@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::remote::Store;
+use crate::node_link::Store;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
 
@@ -770,7 +770,7 @@ impl Dispatcher {
         let Some(f) = failure else {
             return;
         };
-        let backoff = agent_proc::api_backoff_seconds(1);
+        let backoff = crate::failure::api_backoff_seconds(1);
         if let Some(alert) = self.runtimes.mark(name, f, backoff, now_unix(), started_at) {
             self.alerts.push(alert);
         }

@@ -2,7 +2,7 @@
 
 Design approved by the owner on 2026-11-11. This page records why goals are
 shaped the way they are; the code is the reference for exact behavior
-(`axe goal --help`, `crates/axe/src/goal.rs`, `goal_board.rs`). The method
+(`axe goal --help`, `crates/axe-core/src/goal.rs`, `goal_board.rs`). The method
 bots follow is in the axe skill's goals reference
 (`skills/axe/references/goals.md`).
 

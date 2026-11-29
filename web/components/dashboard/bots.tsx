@@ -495,7 +495,7 @@ function GoalLineBudget({ name, goal: g }: { name: string; goal: BoardGoal }) {
     </>
   );
 }
-// The bot's board (crates/axe/src/board.rs): Decide, Review, Goals, the item
+// The bot's board (crates/axe-core/src/board.rs): Decide, Review, Goals, the item
 // sections and Done today, in that order, with no length limit. Read-only:
 // the owner acts on it in Telegram. Every section shares one fixed column
 // grid (text, link, age), so links and ages line up across sections.

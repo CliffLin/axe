@@ -19,7 +19,7 @@ include!(concat!(env!("OUT_DIR"), "/skill_files.rs"));
 pub const STAMP: &str = ".axe-skill.json";
 
 /// What `axe --version` prints, which the stamp records.
-pub const BUILD: &str = env!("AXE_VERSION");
+pub const BUILD: &str = crate::version::VERSION;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stamp {

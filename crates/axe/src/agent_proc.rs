@@ -81,16 +81,6 @@ pub fn parse_jsonl_session(text: &str, key: &str) -> Option<String> {
     find(key).or_else(|| find("session_id"))
 }
 
-/// Upper bound of the retry backoff after a model-API failure (`failure.rs`).
-pub const API_BACKOFF_CAP_SECONDS: i64 = 1800;
-
-/// Retry delay after `streak` consecutive model-API failure runs (1-based):
-/// 60 s, doubling, capped at [`API_BACKOFF_CAP_SECONDS`].
-pub fn api_backoff_seconds(streak: i64) -> i64 {
-    let shift = streak.clamp(1, 16) - 1;
-    (60_i64 << shift).min(API_BACKOFF_CAP_SECONDS)
-}
-
 /// Substitutes `{name}` placeholders in one pass so values are never re-expanded.
 pub fn render(template: &str, vars: &BTreeMap<&str, String>) -> String {
     let mut out = String::with_capacity(template.len());
