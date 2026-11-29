@@ -549,6 +549,8 @@ pub fn create(conn: &mut Connection, actor: &Actor, b: &NewBot, now: i64) -> Res
         "created",
         &json!({"project":b.project,"agent":agent,"nudge_after_seconds":nudge}).to_string(),
     )?;
+    // A new bot's board is bot-kept from the start.
+    event(&tx, id, actor, crate::board::CONVERTED, "{\"new\":true}")?;
     insert_wake(
         &tx,
         id,

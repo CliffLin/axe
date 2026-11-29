@@ -181,11 +181,11 @@ key: string, title: string, lines: Array<BoardLine>, };
 
 export type BoardLine = { 
 /**
- * `task`, `card`, `goal` or `item`.
+ * `goal` or `item`.
  */
 kind: string, 
 /**
- * Task id, card message id, goal id or item id.
+ * Goal id or item id.
  */
 id: number, 
 /**
@@ -193,15 +193,11 @@ id: number,
  */
 text: string, 
 /**
- * The bot's words on a derived line (a merged item).
- */
-note: string | null, 
-/**
- * The item behind the line (an item, or the one merged into it).
+ * The item behind the line.
  */
 item: number | null, 
 /**
- * The task a card stands for, or the task an item names.
+ * The task an item's ref names.
  */
 task: number | null, 
 /**
@@ -235,7 +231,7 @@ detail: string | null, };
 
 export type BoardItem = { id: number, 
 /**
- * Its own words; may be empty when `ref` names a task, goal or card.
+ * Its own words.
  */
 text: string, 
 /**
@@ -244,7 +240,8 @@ text: string,
  */
 ref: string | null, 
 /**
- * Empty: Items; `Review`: a parked decision; else a named section.
+ * Empty: Items; `Decide`, `Review` (a parked decision) or a named
+ * section.
  */
 section: string, 
 /**

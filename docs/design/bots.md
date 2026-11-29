@@ -207,22 +207,26 @@ and schedules stay in that bot's `/status`, so the two never repeat.
 ### Board
 
 The board is one core primitive per bot, always on (`board.rs`): what the
-owner should see about the bot, derived from what axe already stores plus
-the bot's own small items. Sections, in a fixed order: Decide (escalated
-tasks in the bot's subscribed projects with no open card, then its open
-cards), Review (parked decisions), Goals (active goals), up to three named
-item sections, Items, and Done today. Derived lines are references, never
-copies: an item whose ref (`task:N`, `goal:N`, `card:N`) is already a line
-becomes that line's note, a task or goal ref takes its title from the source
-at render time and closes when the source does, and doc and blob links are
-built or signed at render time, so they never expire in a pin. Items are
-written only through typed verbs (`axe bot board add|edit|move|done|drop|
-reopen|park`, `/api/bots/<name>/board/...`), capped at 50 open items of 200
-characters. Rendering is mechanical: the server keeps every view in step with
-no bot run; a bot spends tokens only on the wording of its own items.
+owner should see about the bot, kept by the bot (task 2121, store doc
+`harvis/research/20261128-board-gaps-proposal.md`, option A). The server
+only stores the bot's lines (text, an optional ref, a section), renders and
+reposts them, turns a ref into a link at render time (doc and blob links are
+built or signed then, so they never expire in a pin) and shows age and
+overdue. It derives no line from tasks or cards and never reads a linked
+thing's title or state. Sections, in a fixed order: Decide, Review (parked
+decisions), Goals (the bot's active goals), up to three named item sections,
+Items, and Done today. Lines are written only through typed verbs
+(`axe bot board add|set|move|done|rm|reopen|park`,
+`/api/bots/<name>/board/...`), capped at 50 open lines of 200 characters.
+What the bot does with them (a Decide line per escalation it owns, ticking
+lines on wakes, pruning on scheduled reviews) is in the bot protocol
+(`crates/axe/src/bot_protocol.md`). An escalated task with no card still
+wakes one bot to post a card and add its line (`board::card_needs`); there
+is no server-posted card. The switch converted each bot's derived lines to
+stored ones once (`board::convert`, run at server start).
 
 Views are thin adapters. The web shows the board as the first tab of the bot
-pane (a read session sees cards by id only), read-only (task 2094): one
+pane, read-only (task 2094): one
 column grid of text, link and age, and a task's link to open it; the presses
 stay in Telegram. Telegram renders one pinned
 message per chat (`tg_board.rs`), set per chat as a `board_views` row (pin on
@@ -231,7 +235,7 @@ every change and, when it changed since it was posted, re-posted at the
 cadence (default workdays 10:00 in the bot's timezone) so it comes back into
 view; Telegram's 4096 limit drops Done today, then items, then Review before
 Decide, with "+N more" linking the web. Its buttons, in rows: a number per
-Decide line that jumps to it; "☑ Mark done…" and "⏸ Park…", each opening a
+Decide line that jumps to it (its card, its task or its text); "☑ Mark done…" and "⏸ Park…", each opening a
 picker that lists the open items (or decisions) by their own text, one per
 row, so a press says what it does (the item picker stays open for the next
 tick and closes when none is left); and "Web board". The web links ("Web
@@ -241,8 +245,7 @@ presses with no wake (a park asks the bot for a decision doc). A goal line
 shows status, cost and attention against the weekly budgets. `/board pin|buttons on|off` and
 `/board repost off|CRON` set the chat's view. A bot's first send makes a
 view (pin on) in that chat when it has none, and the bot's first pinned view
-is its home chat: escalated tasks get a card there, posted by the server if
-the bot does not post one. The old card pins, goal pins and overview were
+is its home chat: the server asks for task cards only when it has one. The old card pins, goal pins and overview were
 retired in one cutover (schema v26, 2026-11-28): the server unpinned them and
 each old inbox chat became a view.
 

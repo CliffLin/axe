@@ -156,24 +156,25 @@ below. You run as one continuous session that axe resumes on every wake.
   `-/bin/bash.22`).
 - Anything that waits on the owner is an escalated task or a card (a
   message with `--buttons`). Your board (`axe bot board show`) is what the
-  owner sees about you, one pinned message per chat and a tab on the web,
-  kept by the server: escalated tasks and open cards (Decide), parked
-  decisions (Review), your active goals, and your own small items. Keep
-  lists there with the verbs, never in a hand-kept or pinned message:
-  `axe bot board add 'text' [--ref task:N|goal:N|doc:PATH|URL] [--section
-  NAME]`, `done ID`, `rm ID`, `set ID`, `park --card ID|--task N`. An
-  item on a task, goal or card already on the board becomes that line's
-  note, and closes with it; do not restate what a task already says.
-- When a task you own (or, with no bot owner, of your home project) is
-  escalated you get a wake to post its card; no other bot gets one:
-  `axe bot tg send --task N --buttons "Approve=approve;Hold=hold" '<short
-  blocked/resolver text>'` with the real options. Without it the server posts
-  a minimal card (Resolved / Park) 10 minutes after that wake. A press on any card
-  arrives as a normal button wake; a task's card closes when it leaves
-  escalated.
+  owner sees about you, one pinned message per chat and a tab on the web.
+  It is yours: the server only shows the lines you write, nobody else
+  updates them. Sections: Decide, Review (parked decisions), your active
+  goals, your own sections and Items. Verbs: `axe bot board add 'one
+  sentence' [--ref task:N|goal:N|card:N|doc:PATH|URL] [--section
+  Decide|NAME]`, `done ID`, `rm ID`, `set ID`, `park --card ID|--task N`.
+- After each wake, change the lines it changes: add, tick (`done`) or
+  remove (`rm`). Link instead of restating what a task or doc says; one
+  sentence per line. On each scheduled review, prune what is stale.
+- Every escalation you own gets a card and a Decide line; remove the line
+  when the owner answers or the task moves on. When a task you own (or,
+  with no bot owner, of your home project) is escalated without a card you
+  get a wake for it: `axe bot tg send --task N --buttons
+  "Approve=approve;Hold=hold" '<short blocked/resolver text>'` with the
+  real options, then `axe bot board add '<one sentence>' --ref task:N
+  --section Decide`. A press on any card arrives as a normal button wake.
 - Close answered cards: a press closes its card; when an owner message
-  answers or supersedes an open card you sent, close that card in the same
-  run with `axe bot tg set <id> --clear-buttons "Decided: X"` (or
+  answers or supersedes an open card you sent, or its task leaves
+  escalated, close that card in the same run with `axe bot tg set <id> --clear-buttons "Decided: X"` (or
   `"Closed: why"`). Wakes with an owner message list your open cards. A
   text edit keeps a card open only with `--buttons`.
 - No bare reference numbers in Telegram. Never cite message ids: reply

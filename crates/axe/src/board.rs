@@ -1,23 +1,17 @@
 //! The board: one core primitive per bot, always on, that lists what the
 //! owner should see about the bot (design: `docs/design/bots.md`, "Board").
-//! It is a query plus one small table. The query derives, by reference, what
-//! axe already stores; the table (`board_items`) holds only the bot's own
-//! small items, written through typed verbs ([`add`], [`edit`],
-//! [`set_state`], [`park`]). Nothing is copied: an item that names a task,
-//! goal or card reads its title and state from the source at render time,
-//! and an item whose ref is already a derived line merges into that line.
+//! The bot keeps it: its lines are rows of one small table (`board_items`),
+//! written only through typed verbs ([`add`], [`edit`], [`set_state`],
+//! [`park`]). The server stores and renders them; it derives no line from
+//! tasks or cards and reads nothing from what a line links to except the
+//! name a goal URL needs ([`link_of`]). A line's `ref` becomes its link at
+//! render time; its text, state and section are the bot's.
 //!
 //! Sections, in this fixed order ([`board`]):
 //!
-//! - **Decide**: escalated tasks in the bot's subscribed projects (`*` is
-//!   every project) with no open card, then the bot's open cards. A card
-//!   is one of its own text messages that still has inline buttons; a press
-//!   (`flags.answered`), an edit that removes the keyboard or a delete
-//!   closes it. A card sent with `--task N` (`flags.task`) stands for
-//!   escalated task N and closes when the task leaves escalated. A weekly
-//!   retro card (`flags.retro`) is never one.
-//! - **Review**: parked decisions, items in the `Review` section ([`park`]);
-//!   a parked task or card leaves Decide.
+//! - **Decide**: items in the `Decide` section, what the bot asks the owner
+//!   to decide (an escalation it owns, a card).
+//! - **Review**: parked decisions, items in the `Review` section ([`park`]).
 //! - **Goals**: the bot's active goals, one line each.
 //! - The bot's named item sections (up to [`MAX_SECTIONS`]), then **Items**.
 //! - **Done today**: items ticked since `done_since` (the view's choice).
@@ -27,17 +21,17 @@
 //! `tg_board.rs`). A view's per-chat settings are rows of `board_views`
 //! ([`set_view`]); the pinned message itself is channel state.
 //!
-//! An escalated task with no card since its escalation gets one, from one
-//! bot: its owner bot, else its project's bot, else (neither exists) each bot
-//! subscribed to its project ([`card_needs`]). That bot is woken to post it
-//! with its real options, and [`CARD_WAIT`] after that wake the server posts a
-//! minimal card itself ([`fallback_card`]) in the bot's home chat ([`home`]).
+//! An escalated task with no card since its escalation wakes one bot to post
+//! a card and add its Decide line ([`card_needs`], [`card_wake_note`]): its
+//! owner bot, else its project's bot, else each bot subscribed to its
+//! project. [`convert`] turned what the server once derived into stored
+//! lines, once per bot.
 use anyhow::{bail, Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::bot::{self, epoch_of};
-use crate::channel::{bot_id, get_message, StoredMessage};
+use crate::channel::{bot_id, get_message};
 use crate::db::Actor;
 use crate::goal_board::{self, GoalLine};
 use crate::subscription::ALL_PROJECTS;
@@ -84,20 +78,17 @@ pub(crate) const TEXT_LIMIT: usize = 4096;
 /// Room kept for the "+N more" line and the footer.
 pub(crate) const FOOTER_ROOM: usize = 120;
 const TITLE_CAP: usize = 60;
-/// Text of the blocked and resolver lines of a fallback card.
-const NOTE_CAP: usize = 300;
-/// How long an escalated task waits for its bot's card before the server
-/// posts a minimal one (seconds since the bot was woken to post it).
-pub const CARD_WAIT: i64 = 600;
 pub const EMPTY: &str = "Nothing on the board.";
 /// Open items per bot.
 pub const MAX_OPEN: usize = 50;
 /// Characters of an item's text.
 pub const ITEM_CAP: usize = 200;
-/// Named item sections per bot, besides Items and Review.
+/// Named item sections per bot, besides Items, Decide and Review.
 pub const MAX_SECTIONS: usize = 3;
 /// Characters of a section name.
 pub const SECTION_CAP: usize = 24;
+/// The section of what the bot asks the owner to decide.
+pub const DECIDE: &str = "Decide";
 /// The section of parked decisions.
 pub const REVIEW: &str = "Review";
 /// The default repost cadence of a new view: workdays at 10:00 in the
@@ -106,35 +97,20 @@ pub const DEFAULT_REPOST: &str = "0 10 * * 1-5";
 /// Channels a view can be on.
 pub const CHANNELS: [&str; 1] = ["telegram"];
 
-/// One thing waiting on the owner (a Decide line before merging).
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Line {
-    /// `task` or `card`.
-    pub kind: &'static str,
-    /// Task id, or the card's local message id.
-    pub id: i64,
-    pub title: String,
-    /// Project of a task; empty for a card.
-    pub project: String,
-    /// When it started waiting (epoch seconds).
-    pub since: i64,
-    /// The escalated task a card stands for (`--task`).
-    pub task: Option<i64>,
-}
-
 /// One item the bot keeps on its board.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(rename = "BoardItem"))]
 pub struct Item {
     pub id: i64,
-    /// Its own words; may be empty when `ref` names a task, goal or card.
+    /// Its own words.
     pub text: String,
     /// `task:N`, `goal:N`, `card:N` (a local message id), `doc:<path>`,
     /// `blob:<sha256>` or an `http(s)://` URL.
     #[serde(rename = "ref")]
     #[cfg_attr(feature = "ts", ts(rename = "ref"))]
     pub reference: Option<String>,
-    /// Empty: Items; `Review`: a parked decision; else a named section.
+    /// Empty: Items; `Decide`, `Review` (a parked decision) or a named
+    /// section.
     pub section: String,
     /// What a parked decision came from: `card:N` or `task:N` ([`park`]).
     pub source: Option<String>,
@@ -152,17 +128,15 @@ pub struct Item {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(rename = "BoardLine"))]
 pub struct BoardLine {
-    /// `task`, `card`, `goal` or `item`.
+    /// `goal` or `item`.
     pub kind: String,
-    /// Task id, card message id, goal id or item id.
+    /// Goal id or item id.
     pub id: i64,
     /// What the line says (plain text).
     pub text: String,
-    /// The bot's words on a derived line (a merged item).
-    pub note: Option<String>,
-    /// The item behind the line (an item, or the one merged into it).
+    /// The item behind the line.
     pub item: Option<i64>,
-    /// The task a card stands for, or the task an item names.
+    /// The task an item's ref names.
     pub task: Option<i64>,
     /// The item's ref, as written.
     #[serde(rename = "ref")]
@@ -257,10 +231,12 @@ pub struct ItemEdit {
     pub pos: Option<i64>,
 }
 
-/// What to park for review ([`park`]): a card, a task, or text alone, with
-/// an optional doc ref.
+/// What to park for review ([`park`]): an item (a Decide line), a card, a
+/// task, or text alone, with an optional doc ref.
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct Park {
+    #[serde(default)]
+    pub item: Option<i64>,
     #[serde(default)]
     pub card: Option<i64>,
     #[serde(default)]
@@ -299,9 +275,6 @@ pub struct CardNeed {
     pub title: String,
     /// When it was escalated (epoch seconds).
     pub since: i64,
-    /// The `blocked:` and `resolver:` lines of its escalation note.
-    pub blocked: String,
-    pub resolver: String,
 }
 
 /// The bot's subscribed projects: (every project, the named ones).
@@ -314,19 +287,6 @@ pub(crate) fn projects(conn: &Connection, bot: i64) -> Result<(bool, Vec<String>
         .query_map([bot], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     Ok((projects.iter().any(|p| p == ALL_PROJECTS), projects))
-}
-
-/// Escalated tasks in the bot's projects: (id, project, title, escalated at).
-fn escalated(conn: &Connection, bot: i64) -> Result<Vec<(i64, String, String, i64)>> {
-    let (all, projects) = projects(conn, bot)?;
-    if !all && projects.is_empty() {
-        return Ok(vec![]);
-    }
-    Ok(escalated_tasks(conn)?
-        .into_iter()
-        .filter(|t| all || projects.contains(&t.project))
-        .map(|t| (t.id, t.project, t.title, t.since))
-        .collect())
 }
 
 /// An escalated task, in any project.
@@ -377,8 +337,7 @@ fn escalated_tasks(conn: &Connection) -> Result<Vec<Escalated>> {
     Ok(out)
 }
 
-/// The one bot that posts the card of an escalated task (its card wake and
-/// fallback): its owner bot (`owner` is `bot:<name>`, renames followed), else
+/// The one bot woken to post the card of an escalated task: its owner bot (`owner` is `bot:<name>`, renames followed), else
 /// the bot whose home project is the task's (an active one first, then the
 /// oldest). `None`: neither exists, and every bot subscribed to the project
 /// gets it.
@@ -405,8 +364,9 @@ const OPEN_CARD: &str = "direction='out' AND kind='text'
     AND json_type(flags,'$.board_view') IS NULL
     AND json_type(flags,'$.retro') IS NULL";
 
-/// The bot's open cards, oldest first.
-fn open_cards(conn: &Connection, bot: i64) -> Result<Vec<Line>> {
+/// The bot's open cards for an owner-message wake, oldest first
+/// (`bot::render_prompt`, `bot::hook_output`).
+pub fn open_card_list(conn: &Connection, bot: i64) -> Result<Vec<bot::OpenCard>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT id, text, flags, at FROM bot_messages WHERE bot_id=?1 AND {OPEN_CARD} ORDER BY id"
     ))?;
@@ -422,63 +382,28 @@ fn open_cards(conn: &Connection, bot: i64) -> Result<Vec<Line>> {
     for row in rows {
         let (id, text, flags, at) = row?;
         let flags: serde_json::Value = serde_json::from_str(&flags).unwrap_or_default();
-        let plain = if flags["html"] == true {
-            strip_html(&text)
-        } else {
-            text
-        };
-        let first = plain
-            .lines()
-            .map(str::trim)
-            .find(|l| !l.is_empty())
-            .unwrap_or("");
-        out.push(Line {
-            kind: "card",
+        out.push(bot::OpenCard {
             id,
-            title: short(first),
-            project: String::new(),
-            since: epoch_of(&at).unwrap_or(0),
-            task: flags["task"].as_i64(),
+            text: short(&first_line(&text, &flags)),
+            at,
         });
     }
     Ok(out)
 }
 
-/// The bot's open cards for an owner-message wake, oldest first
-/// (`bot::render_prompt`, `bot::hook_output`).
-pub fn open_card_list(conn: &Connection, bot: i64) -> Result<Vec<bot::OpenCard>> {
-    Ok(open_cards(conn, bot)?
-        .into_iter()
-        .map(|l| bot::OpenCard {
-            id: l.id,
-            text: l.title,
-            at: bot::ts(l.since),
-        })
-        .collect())
-}
-
-/// What waits on the owner for bot `name`: escalated tasks without an open
-/// card first (oldest first), then open cards (oldest first). A card for an
-/// escalated task stands for it.
-pub fn lines(conn: &Connection, name: &str) -> Result<Vec<Line>> {
-    let b = bot::get(conn, name)?;
-    let cards = open_cards(conn, b.id)?;
-    let mut out = Vec::new();
-    for (id, project, title, since) in escalated(conn, b.id)? {
-        if cards.iter().any(|c| c.task == Some(id)) {
-            continue;
-        }
-        out.push(Line {
-            kind: "task",
-            id,
-            title: short(&title),
-            project,
-            since,
-            task: None,
-        });
-    }
-    out.extend(cards);
-    Ok(out)
+/// The first non-empty line of a message's text, plain.
+fn first_line(text: &str, flags: &serde_json::Value) -> String {
+    let plain = if flags["html"] == true {
+        strip_html(text)
+    } else {
+        text.to_string()
+    };
+    plain
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("")
+        .to_string()
 }
 
 /// Escalated tasks whose card bot ([`card_bot`]) is bot `name`, with no card
@@ -516,83 +441,25 @@ pub fn card_needs(conn: &Connection, name: &str) -> Result<Vec<CardNeed>> {
         {
             continue;
         }
-        let note: Option<String> = conn
-            .query_row(
-                "SELECT body FROM events WHERE task_id=?1 AND kind='note' AND body LIKE 'blocked:%'
-                 ORDER BY id DESC LIMIT 1",
-                [task],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let field = |k: &str| {
-            note.as_deref()
-                .unwrap_or("")
-                .lines()
-                .find_map(|l| l.strip_prefix(k))
-                .map(|v| cap(v.trim(), NOTE_CAP))
-                .unwrap_or_default()
-        };
         out.push(CardNeed {
             task,
             project,
             title,
             since,
-            blocked: field("blocked:"),
-            resolver: field("resolver:"),
         });
     }
     Ok(out)
 }
 
-/// Open cards of bot `name` that stand for a task no longer escalated:
-/// (local id, task id, its state).
-pub fn stale_task_cards(conn: &Connection, name: &str) -> Result<Vec<(i64, i64, String)>> {
-    let b = bot_id(conn, name)?;
-    Ok(conn
-        .prepare(&format!(
-            "SELECT m.id, t.id, t.state FROM bot_messages m
-             JOIN tasks t ON t.id=json_extract(m.flags,'$.task')
-             WHERE m.bot_id=?1 AND {OPEN_CARD} AND t.state!='escalated' ORDER BY m.id"
-        ))?
-        .query_map([b], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-        .collect::<rusqlite::Result<_>>()?)
-}
-
-/// The minimal card the server posts for an escalated task whose bot did not
-/// post one in time: Telegram HTML and its buttons, one row each. Resolved is
-/// an ordinary button wake for the bot (`task #N resolved`); Park parks the
-/// task for review with no wake but the one asking for its doc.
-pub fn fallback_card(n: &CardNeed) -> (String, Vec<(String, String)>) {
-    let mut text = format!(
-        "<b>Task #{}</b> · {}\n{}",
-        n.task,
-        escape(&n.project),
-        escape(&short(&n.title))
-    );
-    if !n.blocked.is_empty() {
-        text.push_str(&format!("\nBlocked: {}", escape(&n.blocked)));
-    }
-    if !n.resolver.is_empty() {
-        text.push_str(&format!("\nResolver: {}", escape(&n.resolver)));
-    }
-    let buttons = vec![
-        ("Resolved".to_string(), format!("task #{} resolved", n.task)),
-        ("Park".to_string(), format!("brd:p:task:{}", n.task)),
-    ];
-    (text, buttons)
-}
-
-/// The note of the wake asking the bot to post a card; the server posts a
-/// minimal one at `fallback` (epoch seconds).
-pub fn card_wake_note(n: &CardNeed, fallback: i64) -> String {
+/// The note of the wake asking the bot to post the card of escalated task
+/// `n` and add its Decide line.
+pub fn card_wake_note(n: &CardNeed) -> String {
     format!(
         "Task #{} ({}) is escalated and has no card. Post one with its real options: \
-         axe bot tg send --task {} --buttons \"<label>=<data>;...\" \"<short blocked/resolver text>\". \
-         Without one the server posts a minimal card at {}.",
-        n.task,
-        n.project,
-        n.task,
-        bot::ts(fallback)
+         axe bot tg send --task {} --buttons \"<label>=<data>;...\" \"<short blocked/resolver text>\", \
+         and add its Decide line: axe bot board add '<one sentence>' --ref task:{} --section Decide. \
+         Remove the line when the owner answers.",
+        n.task, n.project, n.task, n.task
     )
 }
 
@@ -701,15 +568,10 @@ fn check_ref(conn: &Connection, name: &str, r: &str) -> Result<String> {
     })
 }
 
-/// `task:N`, `goal:N` and `card:N` refs give a line its title.
-fn titled(r: Option<&str>) -> bool {
-    r.is_some_and(|r| ["task:", "goal:", "card:"].iter().any(|p| r.starts_with(p)))
-}
-
-fn check_text(text: &str, r: Option<&str>) -> Result<String> {
+fn check_text(text: &str) -> Result<String> {
     let t = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if t.is_empty() && !titled(r) {
-        bail!("an item needs text, or a task:, goal: or card: ref to take its title from");
+    if t.is_empty() {
+        bail!("an item needs text: one sentence, and link the detail with --ref");
     }
     let n = t.chars().count();
     if n > ITEM_CAP {
@@ -719,14 +581,16 @@ fn check_text(text: &str, r: Option<&str>) -> Result<String> {
 }
 
 /// A section name in its stored form: empty (or `Items`) is Items, any
-/// case of `review` is [`REVIEW`].
+/// case of `decide` or `review` is [`DECIDE`] or [`REVIEW`].
 fn check_section(s: &str) -> Result<String> {
     let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
     if s.is_empty() || s.eq_ignore_ascii_case("items") {
         return Ok(String::new());
     }
-    if s.eq_ignore_ascii_case(REVIEW) {
-        return Ok(REVIEW.into());
+    for fixed in [DECIDE, REVIEW] {
+        if s.eq_ignore_ascii_case(fixed) {
+            return Ok(fixed.into());
+        }
     }
     if s.chars().count() > SECTION_CAP {
         bail!("section name {s:?} is over {SECTION_CAP} characters");
@@ -736,13 +600,13 @@ fn check_section(s: &str) -> Result<String> {
 
 /// A new named section must leave at most [`MAX_SECTIONS`] in use.
 fn check_new_section(conn: &Connection, bot: i64, section: &str) -> Result<()> {
-    if section.is_empty() || section == REVIEW {
+    if section.is_empty() || section == DECIDE || section == REVIEW {
         return Ok(());
     }
     let used: Vec<String> = conn
         .prepare(
             "SELECT DISTINCT section FROM board_items WHERE bot_id=?1 AND state='open'
-               AND section NOT IN ('', 'Review')",
+               AND section NOT IN ('', 'Decide', 'Review')",
         )?
         .query_map([bot], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
@@ -805,7 +669,7 @@ pub fn add(
         .filter(|r| !r.trim().is_empty())
         .map(|r| check_ref(conn, name, r))
         .transpose()?;
-    let text = check_text(&n.text, reference.as_deref())?;
+    let text = check_text(&n.text)?;
     let section = check_section(n.section.as_deref().unwrap_or(""))?;
     let until = check_until(n.until.as_deref().unwrap_or(""), now)?;
     insert(
@@ -877,7 +741,7 @@ pub fn edit(
         Some(r) if r.trim().is_empty() => None,
         Some(r) => Some(check_ref(conn, name, r)?),
     };
-    let text = check_text(e.text.as_deref().unwrap_or(&old.text), reference.as_deref())?;
+    let text = check_text(e.text.as_deref().unwrap_or(&old.text))?;
     let section = match e.section.as_deref() {
         None => old.section.clone(),
         Some(s) => check_section(s)?,
@@ -938,13 +802,30 @@ pub fn set_state(
     Ok(item)
 }
 
-/// Parks a decision for review: a Review item for card `card` (which
-/// closes, `flags.closed`; the channel drops its keyboard, `flags.parked`),
-/// task `task` (which leaves Decide while the item is open), or `text`
-/// alone; `ref` is its doc. Parking the same card or task again returns
-/// the open item.
+/// Parks a decision for review. Item `item` (a Decide line) moves to Review.
+/// Card `card` (which closes, `flags.closed`; the channel drops its
+/// keyboard, `flags.parked`) or task `task`: the open Decide line that links
+/// it moves to Review, else a Review item is made; so does `text` alone.
+/// `ref` is its doc. Parking the same card or task again returns the open
+/// item.
 pub fn park(conn: &mut Connection, actor: &Actor, name: &str, p: &Park, now: i64) -> Result<Item> {
     let b = bot_id(conn, name)?;
+    if let Some(id) = p.item {
+        if p.card.is_some() || p.task.is_some() {
+            bail!("park an item, a card or a task, not more than one");
+        }
+        let i = get_item(conn, b, name, id)?;
+        if i.state != "open" {
+            bail!("board item {id} is {}", i.state);
+        }
+        let card = i
+            .reference
+            .as_deref()
+            .and_then(|r| r.strip_prefix("card:"))
+            .and_then(|c| c.parse().ok());
+        return to_review(conn, actor, name, b, i, card, now);
+    }
+    let mut card_task = None;
     let source = match (p.card, p.task) {
         (Some(_), Some(_)) => bail!("park a card or a task, not both"),
         (Some(c), None) => {
@@ -952,8 +833,9 @@ pub fn park(conn: &mut Connection, actor: &Actor, name: &str, p: &Park, now: i64
             if m.direction != "out" || m.kind != "text" {
                 bail!("message {c} is not one of the bot's own cards");
             }
-            // A card for a task parks the task: it leaves Decide too.
-            Some(match m.flags["task"].as_i64() {
+            card_task = m.flags["task"].as_i64();
+            // A card for a task parks the task.
+            Some(match card_task {
                 Some(t) => format!("task:{t}"),
                 None => format!("card:{c}"),
             })
@@ -975,6 +857,21 @@ pub fn park(conn: &mut Connection, actor: &Actor, name: &str, p: &Park, now: i64
         if let Some(id) = open {
             return get_item(conn, b, name, id);
         }
+        // The bot's Decide line for it moves.
+        let card_ref = p.card.map(|c| format!("card:{c}"));
+        let task_ref = p.task.or(card_task).map(|t| format!("task:{t}"));
+        let line: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM board_items WHERE bot_id=?1 AND state='open' AND section=?2
+                   AND (ref=?3 OR ref=?4) ORDER BY id LIMIT 1",
+                params![b, DECIDE, card_ref, task_ref],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(id) = line {
+            let i = get_item(conn, b, name, id)?;
+            return to_review(conn, actor, name, b, i, p.card, now);
+        }
     }
     let reference = p
         .reference
@@ -985,15 +882,15 @@ pub fn park(conn: &mut Connection, actor: &Actor, name: &str, p: &Park, now: i64
     let mut text = p.text.clone();
     if text.trim().is_empty() {
         text = match (p.card, p.task) {
-            (Some(c), _) => card_title(&get_message(conn, name, c)?),
+            (Some(c), _) => {
+                let m = get_message(conn, name, c)?;
+                first_line(&m.text, &m.flags)
+            }
             (_, Some(t)) => crate::db::get_task(conn, t)?.title,
             _ => String::new(),
         };
     }
-    let text = check_text(
-        &cap(text.trim(), ITEM_CAP),
-        reference.as_deref().or(source.as_deref()),
-    )?;
+    let text = check_text(&cap(text.trim(), ITEM_CAP))?;
     let item = insert(
         conn,
         actor,
@@ -1008,25 +905,52 @@ pub fn park(conn: &mut Connection, actor: &Actor, name: &str, p: &Park, now: i64
         "park",
     )?;
     if let Some(c) = p.card {
-        crate::channel::close_card(conn, c, "parked for review")?;
-        crate::channel::set_flag(conn, c, "$.parked", &serde_json::json!(item.id))?;
+        park_card(conn, c, item.id)?;
     }
     Ok(item)
 }
 
-/// The first line of a card's text, plain.
-fn card_title(m: &StoredMessage) -> String {
-    let plain = if m.flags["html"] == true {
-        strip_html(&m.text)
-    } else {
-        m.text.clone()
-    };
-    plain
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("")
-        .to_string()
+/// Moves open item `i` to Review (a parked decision); card `card` closes.
+#[allow(clippy::too_many_arguments)]
+fn to_review(
+    conn: &mut Connection,
+    actor: &Actor,
+    name: &str,
+    b: i64,
+    i: Item,
+    card: Option<i64>,
+    now: i64,
+) -> Result<Item> {
+    let source = i
+        .reference
+        .clone()
+        .filter(|r| r.starts_with("task:") || r.starts_with("card:"));
+    let tx = conn.transaction()?;
+    tx.execute(
+        "UPDATE board_items SET section=?1, source=?2, updated_at=?3 WHERE id=?4",
+        params![REVIEW, source, bot::ts(now), i.id],
+    )?;
+    let item = get_item(&tx, b, name, i.id)?;
+    item_event(&tx, b, actor, "park", &item, "")?;
+    if let Some(c) = card {
+        park_card(&tx, c, item.id)?;
+    }
+    tx.commit()?;
+    Ok(item)
+}
+
+/// Card `c` closes, parked as item `item`.
+fn park_card(conn: &Connection, c: i64, item: i64) -> Result<()> {
+    crate::channel::close_card(conn, c, "parked for review")?;
+    crate::channel::set_flag(conn, c, "$.parked", &serde_json::json!(item))
+}
+
+/// Whether item `i` links its decision doc: a ref that is not a task, goal
+/// or card (a parked Decide line keeps the one it had).
+pub fn has_doc(i: &Item) -> bool {
+    i.reference
+        .as_deref()
+        .is_some_and(|r| !["task:", "goal:", "card:"].iter().any(|p| r.starts_with(p)))
 }
 
 /// The note of the wake that asks bot `name` for the doc of parked item `i`.
@@ -1083,8 +1007,8 @@ pub fn views(conn: &Connection, name: &str) -> Result<Vec<View>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-/// The bot's home chat: its first view with the pin on. Fallback cards are
-/// posted there, and the server asks for task cards only with one.
+/// The bot's home chat: its first view with the pin on. The server asks for
+/// task cards only with one.
 pub fn home(conn: &Connection, name: &str) -> Result<Option<View>> {
     Ok(views(conn, name)?.into_iter().find(|v| v.pin))
 }
@@ -1260,27 +1184,9 @@ fn goal_detail(g: &GoalLine) -> String {
     parts.join(" · ")
 }
 
-/// A task's state, title and when it entered that state (epoch seconds).
-fn task_facts(conn: &Connection, id: i64) -> Result<Option<(String, String, i64)>> {
-    Ok(conn
-        .query_row(
-            "SELECT state, title, updated_at FROM tasks WHERE id=?1",
-            [id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                ))
-            },
-        )
-        .optional()?
-        .map(|(s, t, u)| (s, t, epoch_of(&u).unwrap_or(0))))
-}
-
 /// Bot `name`'s board at `now`: Decide, Review, Goals, the named item
 /// sections, Items, then items done since `done_since`. Empty sections are
-/// left out. See the module doc for what each holds and how items merge.
+/// left out. Each item renders as stored; its ref becomes its link.
 pub fn board(
     conn: &Connection,
     name: &str,
@@ -1289,57 +1195,15 @@ pub fn board(
     links: &Links,
 ) -> Result<Board> {
     let b = bot::get(conn, name)?;
-    let mut decide = lines(conn, name)?;
     let goals = goal_board::pinned_lines(conn, name, links.web)?;
     let items = items_of(conn, b.id, Some(done_since))?;
     let open_items = items.iter().filter(|i| i.state == "open").count();
-    let open = |i: &&Item| i.state == "open";
-    // Parked tasks and cards leave Decide.
-    let parked: Vec<&str> = items
-        .iter()
-        .filter(open)
-        .filter(|i| i.section == REVIEW)
-        .filter_map(|i| i.source.as_deref())
-        .collect();
-    decide.retain(|l| {
-        let me = format!("{}:{}", l.kind, l.id);
-        let task = l.task.map(|t| format!("task:{t}"));
-        !parked
-            .iter()
-            .any(|p| *p == me || Some(*p) == task.as_deref())
-    });
-    let mut decide: Vec<BoardLine> = decide
-        .into_iter()
-        .map(|l| {
-            let task = if l.kind == "task" { Some(l.id) } else { l.task };
-            let (link, label) = match task {
-                Some(t) => link_of(conn, &format!("task:{t}"), links).unwrap_or((None, None)),
-                None => (None, None),
-            };
-            BoardLine {
-                kind: l.kind.into(),
-                id: l.id,
-                text: l.title,
-                note: None,
-                item: None,
-                task,
-                reference: None,
-                link,
-                link_label: label,
-                since: l.since,
-                state: "open".into(),
-                overdue: false,
-                detail: None,
-            }
-        })
-        .collect();
-    let mut goal_lines: Vec<BoardLine> = goals
+    let goal_lines: Vec<BoardLine> = goals
         .iter()
         .map(|g| BoardLine {
             kind: "goal".into(),
             id: g.id,
             text: g.name.clone(),
-            note: None,
             item: None,
             task: None,
             reference: None,
@@ -1351,73 +1215,16 @@ pub fn board(
             detail: Some(goal_detail(g)),
         })
         .collect();
+    let mut decide = Vec::new();
     let mut review = Vec::new();
     let mut named: Vec<(String, Vec<BoardLine>)> = Vec::new();
     let mut plain = Vec::new();
     let mut done = Vec::new();
     for i in &items {
+        if i.state == "dropped" {
+            continue;
+        }
         let r = i.reference.as_deref();
-        let (kind, rest) = r.and_then(|r| r.split_once(':')).unwrap_or(("", ""));
-        let rid: Option<i64> = rest.parse().ok();
-        // An open item on a derived line is that line's note.
-        if i.state == "open" && i.section != REVIEW {
-            let target = match kind {
-                "task" => decide.iter_mut().find(|l| l.task == rid),
-                "card" => decide
-                    .iter_mut()
-                    .find(|l| l.kind == "card" && Some(l.id) == rid),
-                "goal" => goal_lines.iter_mut().find(|l| Some(l.id) == rid),
-                _ => None,
-            };
-            if let Some(l) = target {
-                if !i.text.is_empty() {
-                    l.note = Some(i.text.clone());
-                }
-                l.item = Some(i.id);
-                continue;
-            }
-        }
-        // Its title and state from the source; a closed ref closes it.
-        let mut text = i.text.clone();
-        let mut state = i.state.clone();
-        let mut closed_at = i.closed_at.as_deref().and_then(epoch_of);
-        let mut task = None;
-        match (kind, rid) {
-            ("task", Some(t)) => {
-                task = Some(t);
-                if let Some((st, title, at)) = task_facts(conn, t)? {
-                    if text.is_empty() {
-                        text = short(&title);
-                    }
-                    if st == "done" && state == "open" {
-                        state = "done".into();
-                        closed_at = Some(at);
-                    }
-                }
-            }
-            ("goal", Some(g)) => {
-                if let Ok(Some(n)) = crate::goal::name_of(conn, g) {
-                    let gl = crate::goal::get(conn, &n)?;
-                    if text.is_empty() {
-                        text = n;
-                    }
-                    if matches!(gl.state.as_str(), "done" | "dropped") && state == "open" {
-                        state = "done".into();
-                        closed_at = epoch_of(&gl.updated_at);
-                    }
-                }
-            }
-            ("card", Some(c)) if text.is_empty() => {
-                text = get_message(conn, name, c).map(|m| short(&card_title(&m)))?;
-            }
-            _ => {}
-        }
-        if state == "dropped" {
-            continue;
-        }
-        if state == "done" && closed_at.is_none_or(|t| t < done_since) {
-            continue;
-        }
         let (link, link_label) = match r {
             Some(r) => link_of(conn, r, links)?,
             None => (None, None),
@@ -1425,24 +1232,27 @@ pub fn board(
         let line = BoardLine {
             kind: "item".into(),
             id: i.id,
-            text,
-            note: None,
+            text: i.text.clone(),
             item: Some(i.id),
-            task,
+            task: r
+                .and_then(|r| r.strip_prefix("task:"))
+                .and_then(|t| t.parse().ok()),
             reference: i.reference.clone(),
             link,
             link_label,
             since: epoch_of(&i.created_at).unwrap_or(0),
-            state: state.clone(),
-            overdue: state == "open"
+            state: i.state.clone(),
+            overdue: i.state == "open"
                 && i.until
                     .as_deref()
                     .and_then(epoch_of)
                     .is_some_and(|u| u < now),
             detail: None,
         };
-        if state == "done" {
+        if i.state == "done" {
             done.push(line);
+        } else if i.section == DECIDE {
+            decide.push(line);
         } else if i.section == REVIEW {
             review.push(line);
         } else if i.section.is_empty() {
@@ -1465,7 +1275,7 @@ pub fn board(
         }
     };
     let n_decide = decide.len();
-    push("decide", "Decide", decide);
+    push("decide", DECIDE, decide);
     push("review", REVIEW, review);
     push("goals", "Goals", goal_lines);
     for (title, lines) in named {
@@ -1481,6 +1291,175 @@ pub fn board(
         done_since,
         views: views(conn, name)?,
     })
+}
+
+/// The bot event that marks a bot's board as bot-kept ([`convert`]); a new
+/// bot gets it at creation (`bot::create`).
+pub const CONVERTED: &str = "board_convert";
+
+/// The one-time switch to the bot-kept board, for every bot without a
+/// [`CONVERTED`] event: what the server derived at render time becomes stored
+/// rows, so nothing shown is lost. Each Decide line it derived (an escalated
+/// task in the bot's subscribed projects with no open card for it, then each
+/// open card; parked ones left out) becomes a Decide item, or moves the open
+/// item merged into it there. Open items with no text take their linked
+/// task's, goal's or card's title, and open items on a done task or a done or
+/// dropped goal are ticked as of then. Returns the bots converted.
+pub fn convert(conn: &mut Connection, now: i64) -> Result<usize> {
+    let bots: Vec<i64> = conn
+        .prepare(
+            "SELECT id FROM bots b WHERE NOT EXISTS (SELECT 1 FROM bot_events e
+               WHERE e.bot_id=b.id AND e.kind=?1) ORDER BY id",
+        )?
+        .query_map([CONVERTED], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let at = bot::ts(now);
+    for b in &bots {
+        let tx = conn.transaction()?;
+        let parked: Vec<String> = tx
+            .prepare(
+                "SELECT source FROM board_items WHERE bot_id=?1 AND state='open'
+                   AND section='Review' AND source IS NOT NULL",
+            )?
+            .query_map([b], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        // (ref, the task a card stands for, title, since), as the server
+        // derived them.
+        let mut derived: Vec<(String, Option<i64>, String, String)> = Vec::new();
+        let cards = open_card_list(&tx, *b)?;
+        let card_tasks: Vec<Option<i64>> = cards
+            .iter()
+            .map(|c| -> Result<Option<i64>> {
+                let f: String =
+                    tx.query_row("SELECT flags FROM bot_messages WHERE id=?1", [c.id], |r| {
+                        r.get(0)
+                    })?;
+                let f: serde_json::Value = serde_json::from_str(&f).unwrap_or_default();
+                Ok(f["task"].as_i64())
+            })
+            .collect::<Result<_>>()?;
+        let (all, projects) = projects(&tx, *b)?;
+        if all || !projects.is_empty() {
+            for t in escalated_tasks(&tx)? {
+                if (all || projects.contains(&t.project)) && !card_tasks.contains(&Some(t.id)) {
+                    derived.push((
+                        format!("task:{}", t.id),
+                        None,
+                        short(&t.title),
+                        bot::ts(t.since),
+                    ));
+                }
+            }
+        }
+        for (c, task) in cards.iter().zip(&card_tasks) {
+            derived.push((
+                format!("card:{}", c.id),
+                *task,
+                c.text.clone(),
+                c.at.clone(),
+            ));
+        }
+        derived.retain(|(r, task, _, _)| {
+            let task = task.map(|t| format!("task:{t}"));
+            !parked.iter().any(|p| p == r || Some(p) == task.as_ref())
+        });
+        let mut moved = 0;
+        for (r, task, title, since) in &derived {
+            let task = task.map(|t| format!("task:{t}"));
+            let merged: Option<(i64, String)> = tx
+                .query_row(
+                    "SELECT id, text FROM board_items WHERE bot_id=?1 AND state='open'
+                       AND section!='Review' AND (ref=?2 OR ref=?3) ORDER BY id LIMIT 1",
+                    params![b, r, task],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            match merged {
+                Some((id, text)) => {
+                    // The line showed the title, then the item's words.
+                    let text = match text.is_empty() {
+                        true => title.clone(),
+                        false => cap(&format!("{title} — {text}"), ITEM_CAP),
+                    };
+                    tx.execute(
+                        "UPDATE board_items SET section=?1, text=?2, updated_at=?3 WHERE id=?4",
+                        params![DECIDE, text, at, id],
+                    )?;
+                    moved += 1;
+                }
+                None => {
+                    tx.execute(
+                        "INSERT INTO board_items (bot_id, text, ref, section, created_at, updated_at)
+                         VALUES (?1,?2,?3,?4,?5,?6)",
+                        params![b, title, r, DECIDE, since, at],
+                    )?;
+                }
+            }
+        }
+        // Render-time reads on the bot's other open items, frozen.
+        let open: Vec<Item> = items_of(&tx, *b, None)?;
+        let (mut titled, mut ticked) = (0, 0);
+        for i in open {
+            let Some((kind, rest)) = i.reference.as_deref().and_then(|r| r.split_once(':')) else {
+                continue;
+            };
+            let Ok(id) = rest.parse::<i64>() else {
+                continue;
+            };
+            // (title, when it closed)
+            let facts: Option<(String, Option<String>)> = match kind {
+                "task" => tx
+                    .query_row(
+                        "SELECT title, CASE WHEN state='done' THEN updated_at END FROM tasks WHERE id=?1",
+                        [id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?,
+                "goal" => tx
+                    .query_row(
+                        "SELECT name, CASE WHEN state IN ('done','dropped') THEN updated_at END
+                         FROM goals WHERE id=?1",
+                        [id],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )
+                    .optional()?,
+                "card" => tx
+                    .query_row(
+                        "SELECT text, flags FROM bot_messages WHERE id=?1",
+                        [id],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                    )
+                    .optional()?
+                    .map(|(t, f)| {
+                        let f = serde_json::from_str(&f).unwrap_or_default();
+                        (first_line(&t, &f), None)
+                    }),
+                _ => None,
+            };
+            let Some((title, closed)) = facts else {
+                continue;
+            };
+            if i.text.is_empty() {
+                tx.execute(
+                    "UPDATE board_items SET text=?1, updated_at=?2 WHERE id=?3",
+                    params![short(&title), at, i.id],
+                )?;
+                titled += 1;
+            }
+            if let Some(c) = closed {
+                tx.execute(
+                    "UPDATE board_items SET state='done', closed_at=?1, updated_at=?2 WHERE id=?3",
+                    params![c, at, i.id],
+                )?;
+                ticked += 1;
+            }
+        }
+        let body = serde_json::json!({"decide": derived.len(), "merged": moved,
+            "titled": titled, "ticked": ticked});
+        bot::event(&tx, *b, &Actor::new("server"), CONVERTED, &body.to_string())?;
+        tx.commit()?;
+    }
+    Ok(bots.len())
 }
 
 /// `45s`, `12m`, `3h`, `2d`.
@@ -1539,33 +1518,6 @@ pub(crate) fn utf16(s: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn fallback_cards_fit_telegram_limits() {
-        let n = CardNeed {
-            task: i64::MAX,
-            project: "p<".into(),
-            title: "t".repeat(200),
-            since: 0,
-            blocked: "needs <a> call".into(),
-            resolver: "owner: decide".into(),
-        };
-        let (text, buttons) = fallback_card(&n);
-        assert!(
-            text.starts_with(&format!("<b>Task #{}</b> · p&lt;\n", i64::MAX)),
-            "{text}"
-        );
-        assert!(
-            text.contains("\nBlocked: needs &lt;a&gt; call\nResolver: owner: decide"),
-            "{text}"
-        );
-        assert!(utf16(&text) < TEXT_LIMIT);
-        for (label, data) in &buttons {
-            assert!(data.len() <= 64 && label.len() <= 32, "{buttons:?}");
-        }
-        assert_eq!(buttons[0].1, format!("task #{} resolved", i64::MAX));
-        assert!(card_wake_note(&n, 0).contains(&format!("axe bot tg send --task {}", i64::MAX)));
-    }
 
     #[test]
     fn goal_detail_shows_cost_and_attention_budgets() {

@@ -503,7 +503,6 @@ export function BoardTab({ board, now }: { board: Board | null; now: number }) {
                       {l.text}
                     </span>
                     {l.detail && <div className={styles.sub}>{l.detail}</div>}
-                    {l.note && <div className={styles.sub}>{l.note}</div>}
                   </Td>
                   <Td className={styles.boardLink}>
                     {l.link_label &&
@@ -514,7 +513,7 @@ export function BoardTab({ board, now }: { board: Board | null; now: number }) {
                       ) : (
                         <Tag mono>{l.link_label}</Tag>
                       ))}
-                    {!l.link_label && l.kind === "card" && <Tag mono>Telegram</Tag>}
+                    {!l.link_label && l.ref?.startsWith("card:") && <Tag mono>Telegram</Tag>}
                   </Td>
                   <Td numeric className={styles.boardAge}>
                     {[l.overdue && "overdue", lineAge(l, now)].filter(Boolean).join(" · ")}

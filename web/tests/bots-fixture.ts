@@ -47,7 +47,6 @@ export const bots: BotSummary[] = [
 const diff = (field: string, from: string, to: string) =>
   `why: tighten\n--- ${field}\n+++ ${field}\n@@ -1 +1 @@\n-${from}\n+${to}\n`;
 const line = (l: Partial<BoardLine> & Pick<BoardLine, "kind" | "id" | "text">): BoardLine => ({
-  note: null,
   item: null,
   task: null,
   ref: null,
@@ -59,7 +58,7 @@ const line = (l: Partial<BoardLine> & Pick<BoardLine, "kind" | "id" | "text">): 
   detail: null,
   ...l,
 });
-// The board of ops-bot: every section, a merged note, a link and a done line.
+// The board of ops-bot: every section, the bot's own lines, a link and a done line.
 export const board: Board = {
   bot: "ops-bot",
   decide: 2,
@@ -70,8 +69,8 @@ export const board: Board = {
       key: "decide",
       title: "Decide",
       lines: [
-        line({ kind: "task", id: 12, text: "Deploy the site", task: 12, link: "http://axe.test/?task=12", link_label: "task #12", since: 1, note: "waits on your CI host" }),
-        line({ kind: "card", id: 40, text: "Which host?" }),
+        line({ kind: "item", id: 12, item: 12, text: "Deploy waits on your CI host", task: 12, ref: "task:12", link: "http://axe.test/?task=12", link_label: "task #12", since: 1 }),
+        line({ kind: "item", id: 40, item: 40, text: "Which host?", ref: "card:40" }),
       ],
     },
     { key: "review", title: "Review", lines: [line({ kind: "item", id: 3, item: 3, text: "Core fixes", link: "http://axe.test/doc?path=a.md", link_label: "doc" })] },

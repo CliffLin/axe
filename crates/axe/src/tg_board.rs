@@ -64,7 +64,7 @@ fn link(l: &BoardLine) -> String {
     }
 }
 
-/// One line: `☐ text · task #12 · 2d — note`; done lines are struck out.
+/// One line: `☐ text · task #12 · 2d`; done lines are struck out.
 fn line(l: &BoardLine, n: Option<usize>, now: i64) -> String {
     if l.state == "done" {
         return format!("☑ <s>{}</s>", escape(&l.text));
@@ -98,9 +98,6 @@ fn line(l: &BoardLine, n: Option<usize>, now: i64) -> String {
         if l.since > 0 && now - l.since >= 86_400 {
             out.push_str(&format!(" · {}", age(now - l.since)));
         }
-    }
-    if let Some(note) = &l.note {
-        out.push_str(&format!(" — <i>{}</i>", escape(note)));
     }
     out
 }
@@ -187,9 +184,13 @@ fn data(label: &str, data: String) -> Value {
     json!({"text": label, "callback_data": data})
 }
 
-/// `task:12` or `card:40` for a Decide line.
+/// `card:40` or `task:12` for a Decide line that links one, else
+/// `item:7`.
 fn target(l: &BoardLine) -> String {
-    format!("{}:{}", l.kind, l.id)
+    match l.reference.as_deref() {
+        Some(r) if r.starts_with("card:") || r.starts_with("task:") => r.to_string(),
+        _ => format!("{}:{}", l.kind, l.id),
+    }
 }
 
 /// The pin's inline keyboard. The main view (`menu` `None`): a row of jump
@@ -290,7 +291,7 @@ impl Press {
         let (op, arg) = rest.split_once(':')?;
         let kind_id = |a: &str| -> Option<(String, i64)> {
             let (k, id) = a.split_once(':')?;
-            matches!(k, "task" | "card").then_some(())?;
+            matches!(k, "task" | "card" | "item").then_some(())?;
             Some((k.to_string(), id.parse().ok()?))
         };
         match op {
@@ -310,15 +311,16 @@ mod tests {
     use super::*;
     use crate::board::{Section, View};
 
+    /// A `goal` line, or an item; a `task` or `card` one is an item that
+    /// links it.
     fn l(kind: &str, id: i64, text: &str) -> BoardLine {
         BoardLine {
-            kind: kind.into(),
+            kind: if kind == "goal" { "goal" } else { "item" }.into(),
             id,
             text: text.into(),
-            note: None,
-            item: (kind == "item").then_some(id),
+            item: (kind != "goal").then_some(id),
             task: (kind == "task").then_some(id),
-            reference: None,
+            reference: matches!(kind, "task" | "card").then(|| format!("{kind}:{id}")),
             link: None,
             link_label: None,
             since: 0,
@@ -355,12 +357,11 @@ mod tests {
     const NOW: i64 = 1_796_029_200;
 
     #[test]
-    fn renders_sections_in_order_with_links_ages_and_notes() {
+    fn renders_sections_in_order_with_links_and_ages() {
         let mut t = l("task", 12, "Deploy <site>");
         t.link = Some("http://axe/?task=12".into());
         t.link_label = Some("task #12".into());
         t.since = NOW - 2 * 86_400;
-        t.note = Some("waits on your CI host".into());
         let mut doc = l("item", 3, "Core fixes");
         doc.link = Some("http://axe/doc?path=a&b".into());
         doc.link_label = Some("doc".into());
@@ -382,7 +383,7 @@ mod tests {
             render(&b, NOW, "UTC", None),
             "<b>cos</b> · Mon 30 Nov · 2 to decide\n\n\
              <b>Decide</b>\n\
-             1. ☐ Deploy &lt;site&gt; · <a href=\"http://axe/?task=12\">task #12</a> · 2d — <i>waits on your CI host</i>\n\
+             1. ☐ Deploy &lt;site&gt; · <a href=\"http://axe/?task=12\">task #12</a> · 2d\n\
              2. ☐ Which one?\n\n\
              <b>Review</b>\n\
              ☐ Core fixes · <a href=\"http://axe/doc?path=a&amp;b\">doc</a>\n\n\
@@ -455,7 +456,11 @@ mod tests {
             (
                 "decide",
                 "Decide",
-                vec![l("task", 12, "Deploy"), l("card", 40, "Which one?")],
+                vec![
+                    l("task", 12, "Deploy"),
+                    l("card", 40, "Which one?"),
+                    l("item", 8, "Pick a name"),
+                ],
             ),
             ("review", "Review", vec![l("item", 3, "Core fixes")]),
             ("items", "Items", vec![l("item", 7, &"a".repeat(80)), done]),
@@ -466,7 +471,8 @@ mod tests {
             json!({"inline_keyboard": [
                 [
                     {"text": "1", "callback_data": "brd:j:task:12"},
-                    {"text": "2", "callback_data": "brd:j:card:40"}
+                    {"text": "2", "callback_data": "brd:j:card:40"},
+                    {"text": "3", "callback_data": "brd:j:item:8"}
                 ],
                 [
                     {"text": "☑ Mark done…", "callback_data": "brd:m:tick"},
@@ -537,6 +543,10 @@ mod tests {
         assert_eq!(
             Press::parse("brd:p:card:40"),
             Some(Press::Park("card".into(), 40))
+        );
+        assert_eq!(
+            Press::parse("brd:p:item:8"),
+            Some(Press::Park("item".into(), 8))
         );
         assert_eq!(Press::parse("brd:d:7"), Some(Press::Done(7)));
         assert_eq!(

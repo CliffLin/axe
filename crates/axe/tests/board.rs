@@ -1,6 +1,7 @@
-//! The board as a core primitive (`board.rs`): what it derives from tasks,
-//! cards and goals, how the bot's items merge into those lines, the verbs
-//! and their caps, per-chat views, and the v25 -> v26 migration.
+//! The board as a core primitive (`board.rs`): the bot's stored lines and
+//! its goals render as written, nothing is derived from tasks or cards, the
+//! verbs and their caps, per-chat views, the one-time conversion of the
+//! derived Decide lines, and the v25 -> v26 migration.
 
 use axe::board::{self, ItemEdit, Links, NewItem, Park, ViewEdit};
 use axe::bot::{self, NewBot, NewMessage};
@@ -96,19 +97,14 @@ fn show(c: &Connection, done_since: i64) -> board::Board {
     board::board(c, "cos", done_since, T0 + 86_400 * 3, &links).unwrap()
 }
 
-/// `section: kind id text [note]` per line, for compact asserts.
+/// `section: kind id text` per line, for compact asserts.
 fn lines(b: &board::Board) -> Vec<String> {
     b.sections
         .iter()
         .flat_map(|s| {
-            s.lines.iter().map(move |l| {
-                let note = l
-                    .note
-                    .as_deref()
-                    .map(|n| format!(" [{n}]"))
-                    .unwrap_or_default();
-                format!("{}: {} {} {}{note}", s.title, l.kind, l.id, l.text)
-            })
+            s.lines
+                .iter()
+                .map(move |l| format!("{}: {} {} {}", s.title, l.kind, l.id, l.text))
         })
         .collect()
 }
@@ -123,19 +119,9 @@ fn add(c: &mut Connection, text: &str, r: Option<&str>, section: Option<&str>) -
     board::add(c, &Actor::new("bot:cos"), "cos", &n, T0).unwrap()
 }
 
-#[test]
-fn derives_decide_and_goals_and_merges_items_by_reference() {
-    let (_d, mut c) = setup();
-    let t1 = task(&mut c, "Deploy the site");
-    let t2 = task(&mut c, "Pick a host");
-    let t3 = task(&mut c, "Write the notes");
-    escalate(&mut c, t1);
-    escalate(&mut c, t2);
-    // A card for t2 stands for it; an unrelated card is its own line.
-    let c2 = card(&mut c, "Host A or B?", Some(t2));
-    let ask = card(&mut c, "Ship it?", None);
+fn active_goal(c: &mut Connection) -> i64 {
     let g = goal::propose(
-        &mut c,
+        c,
         &Actor::new("bot:cos"),
         &NewGoal {
             name: "bot-cost".into(),
@@ -147,71 +133,111 @@ fn derives_decide_and_goals_and_merges_items_by_reference() {
         T0,
     )
     .unwrap();
-    goal::change(&mut c, &human(), "bot-cost", "activate", "go", None).unwrap();
+    goal::change(c, &human(), "bot-cost", "activate", "go", None).unwrap();
+    g.id
+}
 
-    // Items: one names escalated t1 (a note on its Decide line), one the
-    // goal (a note), one the card, one a pending task, one plain, and one in
-    // a named section.
-    add(&mut c, "waits on your CI host", Some("task:1"), None);
-    add(&mut c, "on track", Some(&format!("goal:{}", g.id)), None);
-    add(&mut c, "", Some(&format!("card:{ask}")), None);
-    let notes = add(&mut c, "", Some(&format!("task:{t3}")), None);
-    add(&mut c, "Log retention cap", None, None);
-    add(&mut c, "Contract", None, Some("Waiting on you"));
+#[test]
+fn stored_lines_render_as_written_and_nothing_is_derived() {
+    let (_d, mut c) = setup();
+    let t1 = task(&mut c, "Deploy the site");
+    let t2 = task(&mut c, "Pick a host");
+    let t3 = task(&mut c, "Write the notes");
+    escalate(&mut c, t1);
+    escalate(&mut c, t2);
+    let ask = card(&mut c, "Ship it?", None);
+    card(&mut c, "Host A or B?", Some(t2));
+    let g = active_goal(&mut c);
 
+    // Escalated tasks and open cards put nothing on any board by themselves,
+    // even for a bot subscribed to their project.
+    let b = show(&c, 0);
+    assert_eq!(lines(&b), [format!("Goals: goal {g} bot-cost")], "{b:#?}");
+    assert_eq!(b.decide, 0);
+    let blob = |_: &str| None;
+    let links = Links {
+        web: None,
+        blob: &blob,
+    };
+    assert!(board::board(&c, "other", 0, T0, &links)
+        .unwrap()
+        .sections
+        .is_empty());
+
+    // The bot's lines, in its sections; Decide is a section it writes.
+    let d = add(
+        &mut c,
+        "Deploy waits on your CI host",
+        Some(&format!("task:{t1}")),
+        Some("decide"),
+    );
+    let k = add(
+        &mut c,
+        "Ship it?",
+        Some(&format!("card:{ask}")),
+        Some("Decide"),
+    );
+    let gi = add(&mut c, "on track", Some(&format!("goal:{g}")), None);
+    let n = add(
+        &mut c,
+        "Notes for the release",
+        Some(&format!("task:{t3}")),
+        None,
+    );
+    let w = add(&mut c, "Contract", None, Some("Waiting on you"));
     let b = show(&c, 0);
     assert_eq!(
         lines(&b),
         [
-            format!("Decide: task {t1} Deploy the site [waits on your CI host]"),
-            format!("Decide: card {c2} Host A or B?"),
-            format!("Decide: card {ask} Ship it?"),
-            format!("Goals: goal {} bot-cost [on track]", g.id),
-            "Waiting on you: item 6 Contract".to_string(),
-            format!("Items: item {} Write the notes", notes.id),
-            "Items: item 5 Log retention cap".to_string(),
+            format!("Decide: item {} Deploy waits on your CI host", d.id),
+            format!("Decide: item {} Ship it?", k.id),
+            format!("Goals: goal {g} bot-cost"),
+            format!("Waiting on you: item {} Contract", w.id),
+            format!("Items: item {} on track", gi.id),
+            format!("Items: item {} Notes for the release", n.id),
         ],
-        "{b:#?}"
+        "an item on a goal or task is its own line: {b:#?}"
     );
-    assert_eq!(b.decide, 3);
-    assert_eq!(b.open_items, 6);
+    assert_eq!((b.decide, b.open_items), (2, 5));
     let decide = &b.sections[0].lines;
+    assert_eq!(decide[0].task, Some(t1));
     assert_eq!(
-        decide[0].link.as_deref(),
-        Some(&*format!("http://axe/?task={t1}"))
+        (decide[0].link.as_deref(), decide[0].link_label.as_deref()),
+        (
+            Some(&*format!("http://axe/?task={t1}")),
+            Some(&*format!("task #{t1}"))
+        )
     );
-    assert_eq!(decide[1].task, Some(t2), "the card stands for its task");
-    assert_eq!(
-        decide[1].link_label.as_deref(),
-        Some(&*format!("task #{t2}"))
-    );
-    // The derived title is read at render time: a rename shows at once.
+    assert_eq!(decide[1].link, None, "a card has no link");
+
+    // The linked task is not read: a rename or its end changes nothing.
     c.execute(
-        "UPDATE tasks SET title='Write the release notes' WHERE id=?1",
-        [t3],
-    )
-    .unwrap();
-    assert!(
-        lines(&show(&c, 0)).contains(&format!("Items: item {} Write the release notes", notes.id))
-    );
-    // A task that closes closes its item: it shows as done today, then not.
-    c.execute(
-        "UPDATE tasks SET state='done', updated_at=?1 WHERE id=?2",
+        "UPDATE tasks SET title='Renamed', state='done', updated_at=?1 WHERE id=?2",
         rusqlite::params![bot::ts(T0 + 86_400), t3],
     )
     .unwrap();
-    let b = show(&c, T0);
-    assert!(
-        lines(&b).contains(&format!(
-            "Done today: item {} Write the release notes",
-            notes.id
-        )),
-        "{:?}",
-        lines(&b)
-    );
-    assert!(!lines(&show(&c, T0 + 2 * 86_400))
-        .iter()
-        .any(|l| l.contains("release notes")));
+    c.execute("UPDATE tasks SET state='pending' WHERE id=?1", [t1])
+        .unwrap();
+    let after = show(&c, T0);
+    assert_eq!(lines(&after), lines(&b));
+    // A new escalation or card adds no line either.
+    let t4 = task(&mut c, "Another");
+    escalate(&mut c, t4);
+    card(&mut c, "Which one?", Some(t4));
+    assert_eq!(lines(&show(&c, T0)), lines(&b));
+    // An item needs its own words now: a ref alone is refused.
+    let e = board::add(
+        &mut c,
+        &human(),
+        "cos",
+        &NewItem {
+            reference: Some(format!("task:{t4}")),
+            ..Default::default()
+        },
+        T0,
+    )
+    .unwrap_err();
+    assert!(format!("{e:#}").contains("needs text"), "{e:#}");
 }
 
 #[test]
@@ -357,10 +383,11 @@ fn caps_refs_and_sections_are_checked() {
     }
     // Duplicate refs in one section are refused.
     let t = task(&mut c, "T");
-    add(&mut c, "", Some(&format!("task:{t}")), None);
+    add(&mut c, "T", Some(&format!("task:{t}")), None);
     assert!(err(
         &mut c,
         NewItem {
+            text: "again".into(),
             reference: Some(format!("task:#{t}")),
             ..Default::default()
         }
@@ -390,84 +417,256 @@ fn caps_refs_and_sections_are_checked() {
     add(&mut c, "one more", None, None);
 }
 
+fn park(c: &mut Connection, p: Park) -> board::Item {
+    board::park(c, &human(), "cos", &p, T0).unwrap()
+}
+
 #[test]
 fn park_moves_a_decision_to_review_and_closes_its_card() {
     let (_d, mut c) = setup();
     let t1 = task(&mut c, "Deploy");
     let t2 = task(&mut c, "Host");
+    let t3 = task(&mut c, "Name");
     escalate(&mut c, t1);
     escalate(&mut c, t2);
     let c2 = card(&mut c, "Host A or B?", Some(t2));
     let ask = card(&mut c, "Ship it?", None);
-    let owner = human();
-    // A task parks with its title; parking it again returns the same item.
-    let p1 = board::park(
+    let d1 = add(
         &mut c,
-        &owner,
-        "cos",
-        &Park {
+        "Deploy needs a call",
+        Some(&format!("task:{t1}")),
+        Some("Decide"),
+    );
+    let d2 = add(
+        &mut c,
+        "Host A or B",
+        Some(&format!("task:{t2}")),
+        Some("Decide"),
+    );
+    let d3 = add(&mut c, "Pick a name", None, Some("Decide"));
+    // A task parks its Decide line; parking it again returns the same item.
+    let p1 = park(
+        &mut c,
+        Park {
             task: Some(t1),
             ..Default::default()
         },
-        T0,
-    )
-    .unwrap();
-    let again = board::park(
+    );
+    assert_eq!((p1.id, p1.section.as_str()), (d1.id, "Review"));
+    assert_eq!(p1.source.as_deref(), Some(&*format!("task:{t1}")));
+    let again = park(
         &mut c,
-        &owner,
-        "cos",
-        &Park {
+        Park {
             task: Some(t1),
             ..Default::default()
         },
-        T0,
-    )
-    .unwrap();
+    );
     assert_eq!(p1.id, again.id);
-    // A task's card parks its task (and closes); a plain card parks itself.
-    let p2 = board::park(
+    // A task's card parks the line of its task, and closes.
+    let p2 = park(
         &mut c,
-        &owner,
-        "cos",
-        &Park {
+        Park {
             card: Some(c2),
             ..Default::default()
         },
-        T0,
-    )
-    .unwrap();
-    assert_eq!(p2.source.as_deref(), Some(&*format!("task:{t2}")));
-    let p3 = board::park(
+    );
+    assert_eq!(p2.id, d2.id);
+    assert_eq!(
+        axe::channel::get_message(&c, "cos", c2).unwrap().flags["parked"],
+        d2.id
+    );
+    // A line parks by its id; a card or task with no line gets a new item.
+    let p3 = park(
         &mut c,
-        &owner,
-        "cos",
-        &Park {
+        Park {
+            item: Some(d3.id),
+            ..Default::default()
+        },
+    );
+    assert_eq!(p3.id, d3.id);
+    let p4 = park(
+        &mut c,
+        Park {
             card: Some(ask),
             reference: Some("doc:notes/ship.md".into()),
             ..Default::default()
         },
-        T0,
-    )
-    .unwrap();
-    assert_eq!(p3.reference.as_deref(), Some("doc:notes/ship.md"));
+    );
+    assert_eq!(p4.reference.as_deref(), Some("doc:notes/ship.md"));
+    let p5 = park(
+        &mut c,
+        Park {
+            task: Some(t3),
+            ..Default::default()
+        },
+    );
     let b = show(&c, 0);
     assert_eq!(
         lines(&b),
         [
-            format!("Review: item {} Deploy", p1.id),
-            format!("Review: item {} Host A or B?", p2.id),
-            format!("Review: item {} Ship it?", p3.id),
+            format!("Review: item {} Deploy needs a call", d1.id),
+            format!("Review: item {} Host A or B", d2.id),
+            format!("Review: item {} Pick a name", d3.id),
+            format!("Review: item {} Ship it?", p4.id),
+            format!("Review: item {} Name", p5.id),
         ]
     );
+    assert_eq!(b.decide, 0);
     let flags = axe::channel::get_message(&c, "cos", ask).unwrap().flags;
     assert_eq!(flags["closed"], "parked for review");
-    assert_eq!(flags["parked"], p3.id);
+    assert_eq!(flags["parked"], p4.id);
     assert!(flags["buttons"].is_null(), "the card closed");
     assert!(board::park_wake_note(&p1).contains(&format!("axe bot board set {} --ref doc:", p1.id)));
-    // Deciding the review item brings nothing back: the task is still
-    // escalated, so it is on Decide again.
-    board::set_state(&mut c, &owner, "cos", p1.id, "done", "", T0).unwrap();
-    assert!(lines(&show(&c, T0 + 86_400 * 3)).contains(&format!("Decide: task {t1} Deploy")));
+    // Deciding the review item brings nothing back to Decide.
+    board::set_state(&mut c, &human(), "cos", p1.id, "done", "", T0).unwrap();
+    assert!(!lines(&show(&c, T0 + 86_400 * 3))
+        .iter()
+        .any(|l| l.starts_with("Decide")));
+}
+
+/// The switch to the bot-kept board: what the server derived becomes stored
+/// lines once per bot, and a bot created afterwards has nothing to convert.
+#[test]
+fn convert_turns_derived_decide_lines_into_stored_lines_once() {
+    let (_d, mut c) = setup();
+    // Bots made by an earlier release have no conversion mark.
+    c.execute("DELETE FROM bot_events WHERE kind=?1", [board::CONVERTED])
+        .unwrap();
+    let t1 = task(&mut c, "Deploy the site");
+    let t2 = task(&mut c, "Pick a host");
+    let t3 = task(&mut c, "Parked one");
+    let t4 = task(&mut c, "Write the notes");
+    let t5 = task(&mut c, "Finished");
+    for t in [t1, t2, t3] {
+        escalate(&mut c, t);
+    }
+    let c2 = card(&mut c, "Host A or B?", Some(t2));
+    let ask = card(&mut c, "Ship it?", None);
+    let g = active_goal(&mut c);
+    // Rows as the old release stored them: a note on t1's derived line,
+    // a parked task, items with no text of their own, one on a done task.
+    let ins = |c: &Connection, text: &str, r: &str, section: &str, source: Option<String>| {
+        c.execute(
+            "INSERT INTO board_items (bot_id, text, ref, section, source, created_at, updated_at)
+             VALUES ((SELECT id FROM bots WHERE name='cos'),?1,?2,?3,?4,?5,?5)",
+            rusqlite::params![text, r, section, source, bot::ts(T0)],
+        )
+        .unwrap();
+        c.last_insert_rowid()
+    };
+    let note = ins(&c, "waits on CI", &format!("task:{t1}"), "", None);
+    ins(&c, "Parked one", "", "Review", Some(format!("task:{t3}")));
+    let untitled = ins(&c, "", &format!("task:{t4}"), "", None);
+    let goal_item = ins(&c, "", &format!("goal:{g}"), "Later", None);
+    let finished = ins(&c, "ship notes", &format!("task:{t5}"), "", None);
+    c.execute(
+        "UPDATE tasks SET state='done', updated_at=?1 WHERE id=?2",
+        rusqlite::params![bot::ts(T0 + 60), t5],
+    )
+    .unwrap();
+
+    assert_eq!(
+        board::convert(&mut c, T0 + 100).unwrap(),
+        2,
+        "cos and other"
+    );
+    let b = show(&c, T0);
+    let decide: Vec<String> = lines(&b)
+        .into_iter()
+        .filter(|l| l.starts_with("Decide"))
+        .collect();
+    assert_eq!(
+        decide,
+        [
+            format!("Decide: item {note} Deploy the site — waits on CI"),
+            format!("Decide: item {} Host A or B?", note + 5),
+            format!("Decide: item {} Ship it?", note + 6),
+        ],
+        "t1 by its merged item, then the open cards; parked t3 is left out: {b:#?}"
+    );
+    let all = board::items(&c, "cos").unwrap();
+    let by_ref = |r: &str| {
+        all.iter()
+            .find(|i| i.reference.as_deref() == Some(r))
+            .unwrap()
+    };
+    assert_eq!(by_ref(&format!("card:{c2}")).section, "Decide");
+    assert_eq!(by_ref(&format!("card:{ask}")).created_at, bot::ts(T0));
+    assert_eq!(by_ref(&format!("task:{t4}")).text, "Write the notes");
+    assert_eq!(by_ref(&format!("goal:{g}")).text, "bot-cost");
+    assert!(
+        all.iter().all(|i| i.id != finished),
+        "the done task's item is ticked"
+    );
+    assert!(lines(&b).contains(&format!("Done today: item {finished} ship notes")));
+    assert!(lines(&b).contains(&format!("Later: item {goal_item} bot-cost")));
+    assert!(lines(&b).contains(&format!("Items: item {untitled} Write the notes")));
+    assert!(board::board(
+        &c,
+        "other",
+        0,
+        T0,
+        &Links {
+            web: None,
+            blob: &no_blob
+        }
+    )
+    .unwrap()
+    .sections
+    .is_empty());
+
+    // Idempotent: a second pass converts nothing, and new escalations stay
+    // off the board.
+    let t6 = task(&mut c, "Later escalation");
+    escalate(&mut c, t6);
+    assert_eq!(board::convert(&mut c, T0 + 200).unwrap(), 0);
+    assert_eq!(lines(&show(&c, T0)), lines(&b));
+    // A bot created now is bot-kept from the start.
+    let nb = NewBot {
+        name: "fresh".into(),
+        project: "p".into(),
+        agent: Some("fake".into()),
+        identity: String::new(),
+        conduct: String::new(),
+        notes: String::new(),
+        heartbeat: None,
+        nudge_after: None,
+    };
+    bot::create(&mut c, &human(), &nb, T0).unwrap();
+    assert_eq!(board::convert(&mut c, T0 + 300).unwrap(), 0);
+    let marks: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM bot_events WHERE kind=?1",
+            [board::CONVERTED],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(marks, 3);
+}
+
+/// The wake that asks a bot for an escalated task's card names the Decide
+/// line, and no server card follows it.
+#[test]
+fn card_wake_asks_for_the_card_and_the_decide_line() {
+    let (_d, mut c) = setup();
+    let t = task(&mut c, "Deploy");
+    escalate(&mut c, t);
+    // Task in project p: its project bot is cos (the oldest), not other.
+    let needs = board::card_needs(&c, "cos").unwrap();
+    assert_eq!(needs.len(), 1);
+    assert!(board::card_needs(&c, "other").unwrap().is_empty());
+    let note = board::card_wake_note(&needs[0]);
+    assert!(
+        note.contains(&format!("axe bot tg send --task {t}")),
+        "{note}"
+    );
+    assert!(
+        note.contains(&format!("--ref task:{t} --section Decide")),
+        "{note}"
+    );
+    assert!(!note.contains("server posts"), "{note}");
+    card(&mut c, "Deploy now?", Some(t));
+    assert!(board::card_needs(&c, "cos").unwrap().is_empty());
 }
 
 #[test]
@@ -601,9 +800,9 @@ fn migrates_v25_inbox_chats_into_views() {
 mod common;
 
 /// The API and CLI are thin: `axe bot board` writes through the core verbs,
-/// and a dashboard read session sees the board with cards as ids only.
+/// and a card the gateway stores adds no line.
 #[test]
-fn the_cli_and_api_drive_the_verbs_and_a_read_session_sees_no_card_text() {
+fn the_cli_and_api_drive_the_verbs_and_a_card_adds_no_line() {
     let dir = tempfile::tempdir().unwrap();
     let srv = common::Server::start(dir.path());
     let f = dir.path().join("bot.json");
@@ -660,13 +859,13 @@ fn the_cli_and_api_drive_the_verbs_and_a_read_session_sees_no_card_text() {
         serde_json::from_str(&b(&["view", "--chat", "111", "--buttons", "off"])).unwrap();
     assert_eq!((&v["pin"], &v["keyboard"]), (&json!(true), &json!(false)));
 
-    // A card (stored as the gateway would) shows its text with the token,
-    // and only its id to a read session.
+    // A card (stored as the gateway would) is not a board line.
     let mut c = db::open(&srv.db).unwrap();
     card(&mut c, "Secret plan?", None);
     drop(c);
     let full = srv.get("/api/bots/cos/board");
-    assert_eq!(full["sections"][0]["lines"][0]["text"], "Secret plan?");
+    assert_eq!(full["decide"], 0, "{full}");
+    assert!(!full.to_string().contains("Secret plan"));
     let session = ureq::post(&format!("{}/api/session", srv.url))
         .set("Authorization", &format!("Bearer {}", common::TOKEN))
         .call()
@@ -678,14 +877,6 @@ fn the_cli_and_api_drive_the_verbs_and_a_read_session_sees_no_card_text() {
         .next()
         .unwrap()
         .to_string();
-    let read: serde_json::Value = ureq::get(&format!("{}/api/bots/cos/board", srv.url))
-        .set("Cookie", &cookie)
-        .call()
-        .unwrap()
-        .into_json()
-        .unwrap();
-    assert_eq!(read["sections"][0]["lines"][0]["text"], "Card #1", "{read}");
-    assert!(!read.to_string().contains("Secret plan"));
 
     // The web board's presses (task 2044): a read session may tick, reopen
     // and park from this server's own pages, recorded as the owner, and

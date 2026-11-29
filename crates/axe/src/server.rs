@@ -385,7 +385,15 @@ pub fn run(opts: Options, cfg: Config, stop: Arc<AtomicBool>) -> Result<()> {
             opts.token_path.display()
         );
     }
-    let api_conn = db::open(&opts.db_path)?;
+    let mut api_conn = db::open(&opts.db_path)?;
+    // A failed conversion is retried at the next start; it never blocks this one.
+    match crate::board::convert(&mut api_conn, crate::remote::epoch()) {
+        Ok(0) => {}
+        Ok(n) => eprintln!("axe server: {n} bot boards are bot-kept now (board::convert)"),
+        Err(e) => {
+            eprintln!("axe server: board conversion failed, retried at the next start: {e:#}")
+        }
+    }
     let blobs = blob::Store::open(&cfg.blobs, &opts.db_path).context("open the blob store")?;
     let docs = doc::Store::open(&cfg.docs, &opts.db_path)
         .map_err(|e| eprintln!("axe server: doc store disabled: {e:#}"))
@@ -3809,15 +3817,7 @@ fn bot_route(st: &State, req: &Request, path: &[&str]) -> Result<Option<Response
         }
         ("GET", ["api", "bots", name, "board"]) => {
             let since = req.query("since").map(task_id).transpose()?;
-            let mut b = st.board(name, since, st.blobs.public_url.as_deref())?;
-            // A dashboard read session sees no message text: a card is its id.
-            if !authorized(st, req) {
-                for l in b.sections.iter_mut().flat_map(|s| s.lines.iter_mut()) {
-                    if l.kind == "card" {
-                        l.text = format!("Card #{}", l.id);
-                    }
-                }
-            }
+            let b = st.board(name, since, st.blobs.public_url.as_deref())?;
             ok(200, &b)
         }
         ("GET", ["api", "bots", name, "board", "items"]) => ok(200, &st.board_items(name)?),

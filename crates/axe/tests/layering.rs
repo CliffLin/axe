@@ -41,12 +41,13 @@ const CONN: &[&str] = &[".conn()"];
 /// actions since step 6 (zero). `channel.rs`, `board.rs` and `owner_views.rs`
 /// are the storage and queries those actions call (`bot_messages`, the
 /// board, the views): their SQL stays there, counted so it moves only on
-/// purpose. Server route arms keep their raw SQL until they call actions.
+/// purpose (`board.rs` includes the one-time `board::convert`). Server route
+/// arms keep their raw SQL until they call actions.
 const CHANNEL_ALLOWLIST: &[(&str, &str, usize)] = &[
     ("telegram.rs", "sql", 0),
     ("telegram.rs", "conn", 0),
     ("owner_views.rs", "sql", 1),
-    ("board.rs", "sql", 51),
+    ("board.rs", "sql", 65),
     ("channel.rs", "sql", 42),
     ("server.rs", "sql", 15),
 ];
@@ -346,9 +347,7 @@ const CHANNEL_ONLY: &[&str] = &[
     "bot_timezone",
     // Cards and voice acks.
     "card_needs",
-    "close_card",
     "claim_close",
-    "stale_task_cards",
     "parked_cards",
     "open_runtime_cards",
     "mark_runtime_alert",

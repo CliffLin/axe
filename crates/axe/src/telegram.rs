@@ -1347,6 +1347,7 @@ impl Gateway {
             Press::Park(kind, id) => {
                 let mut p = board::Park::default();
                 match (kind.as_str(), &pressed) {
+                    ("item", _) => p.item = Some(id),
                     ("card", _) => p.card = Some(id),
                     // A Park button on a card closes that card too.
                     (_, Some(m)) if pin.is_none() && m.flags["task"].as_i64() == Some(id) => {
@@ -1368,7 +1369,8 @@ impl Gateway {
     }
 
     /// Jumps to Decide line `kind:id` from the board: a reply to its card,
-    /// so a tap scrolls to it; a task without a card gets its card now.
+    /// so a tap scrolls to it; a task gets its link; a line with neither is
+    /// shown in the toast.
     fn board_jump(
         &self,
         b: &TgBot,
@@ -1399,36 +1401,36 @@ impl Gateway {
             )?;
             return Ok("Replied to that card".into());
         }
-        match store.card_needs(&name)?.into_iter().find(|n| n.task == id) {
-            Some(n) => {
-                post_fallback(b, store, chat, thread, &n)?;
-                Ok(format!("Card for task #{id} posted"))
-            }
-            None => {
-                let link = b
-                    .web
-                    .as_deref()
-                    .map(|w| format!(" {}/?task={id}", w.trim_end_matches('/')))
-                    .unwrap_or_default();
-                let text = format!("Task #{id}: its card is with another bot.{link}");
-                let mut p = json!({"chat_id": chat, "text": text});
-                if let Some(t) = thread {
-                    p["message_thread_id"] = json!(t);
-                }
-                let sent = b.paced(store, chat, || b.api.call("sendMessage", &p))?;
-                record_out(
-                    store,
-                    &name,
-                    &sent,
-                    "text",
-                    &text,
-                    None,
-                    json!([]),
-                    json!({"system": true}),
-                )?;
-                Ok(format!("Task #{id}"))
-            }
+        if kind == "item" {
+            let i = store
+                .board_items(&name)?
+                .into_iter()
+                .find(|i| i.id == id)
+                .context("that line is no longer on the board")?;
+            return Ok(i.text);
         }
+        let link = b
+            .web
+            .as_deref()
+            .map(|w| format!(" {}/?task={id}", w.trim_end_matches('/')))
+            .unwrap_or_default();
+        let text = format!("Task #{id}.{link}");
+        let mut p = json!({"chat_id": chat, "text": text});
+        if let Some(t) = thread {
+            p["message_thread_id"] = json!(t);
+        }
+        let sent = b.paced(store, chat, || b.api.call("sendMessage", &p))?;
+        record_out(
+            store,
+            &name,
+            &sent,
+            "text",
+            &text,
+            None,
+            json!([]),
+            json!({"system": true}),
+        )?;
+        Ok(format!("Task #{id}"))
     }
 
     /// `/board` in a chat: this chat's view, or a change to it (`pin on|off`,
@@ -2822,10 +2824,10 @@ fn board_loop(b: &TgBot, store: &dyn Axe) {
     }
 }
 
-/// One board pass: retires the old pins once ([`legacy_pins`]), asks for
-/// or posts the cards of escalated tasks in the bot's home chat, closes
-/// cards of tasks no longer escalated and the keyboards of parked cards, then
-/// keeps one board pin per view ([`board_pins`]). Each step is recorded in
+/// One board pass: retires the old pins once ([`legacy_pins`]), asks the
+/// bot for the cards of escalated tasks when it has a home chat, closes the
+/// keyboards of parked cards, then keeps one board pin per view
+/// ([`board_pins`]). Each step is recorded in
 /// message flags, so a retry or a restart repeats only what is left.
 fn board_pass(b: &TgBot, store: &dyn Axe) -> Result<()> {
     if store.bot_id(&b.name()).is_err() {
@@ -2834,9 +2836,8 @@ fn board_pass(b: &TgBot, store: &dyn Axe) -> Result<()> {
     voice_acks(b, store)?;
     runtime_cards(b, store)?;
     legacy_pins(b, store)?;
-    if let Some(h) = store.board_home(&b.name())? {
-        let thread = (h.thread_id != 0).then_some(h.thread_id);
-        task_cards(b, store, h.chat_id, thread)?;
+    if store.board_home(&b.name())?.is_some() {
+        task_cards(b, store)?;
     }
     parked_cards(b, store)?;
     board_pins(b, store)?;
@@ -2936,42 +2937,18 @@ fn retro_closed(
 
 /// Escalated tasks without a card since their escalation: the bot gets one
 /// wake (keyed by task and escalation, so a restart never repeats it) to post
-/// the card itself; [`board::CARD_WAIT`] after that wake the server posts
-/// [`board::fallback_card`] in the bot's home chat. Open cards of tasks no
-/// longer escalated lose their keyboard (closed).
-fn task_cards(b: &TgBot, store: &dyn Axe, chat: i64, thread: Option<i64>) -> Result<()> {
-    let needs = store.card_needs(&b.name())?;
+/// the card and add its Decide line ([`board::card_wake_note`]).
+fn task_cards(b: &TgBot, store: &dyn Axe) -> Result<()> {
     let t = now();
-    for n in needs {
-        // The wake is due at once; its due time is when the bot was asked.
+    for n in store.card_needs(&b.name())? {
         let key = format!("card-task-{}-{}", n.task, n.since);
-        let (_, asked) = store.add_wake(
+        store.add_wake(
             &Actor::new("telegram"),
             &b.name(),
             t,
-            &board::card_wake_note(&n, t + board::CARD_WAIT),
+            &board::card_wake_note(&n),
             Some(&key),
         )?;
-        if t < bot::epoch_of(&asked).unwrap_or(t) + board::CARD_WAIT {
-            continue;
-        }
-        post_fallback(b, store, chat, thread, &n)?;
-    }
-    let stale = store.stale_task_cards(&b.name())?;
-    for (msg, task, state) in stale {
-        let m = store.message(&b.name(), msg)?;
-        if b.allowed(m.chat_id).is_ok() {
-            let p = json!({"chat_id": m.chat_id, "message_id": m.message_id,
-                "reply_markup": {"inline_keyboard": []}});
-            match b.paced(store, m.chat_id, || {
-                b.api.call("editMessageReplyMarkup", &p)
-            }) {
-                Ok(_) => {}
-                Err(e) if e.description.contains("message is not modified") => {}
-                Err(e) => skip_refused(b, store, "close card", msg, e)?,
-            }
-        }
-        store.close_card(msg, &format!("task #{task} is {state}"))?;
     }
     Ok(())
 }
@@ -3330,43 +3307,6 @@ fn retire_pin(b: &TgBot, store: &dyn Axe, m: &StoredMessage, text: &str) -> Resu
         "board_pin",
         &json!({"message": m.id, "view": m.flags["board_view"], "action": "retired"}),
     )
-}
-
-/// Posts the minimal card of escalated task `n` in `chat` (the server's
-/// fallback, [`board::fallback_card`]); returns its local id.
-fn post_fallback(
-    b: &TgBot,
-    store: &dyn Axe,
-    chat: i64,
-    thread: Option<i64>,
-    n: &board::CardNeed,
-) -> Result<i64> {
-    b.allowed(chat)?;
-    let (text, buttons) = board::fallback_card(n);
-    let rows = vec![1; buttons.len()];
-    let mut p = json!({"chat_id": chat, "text": text, "parse_mode": "HTML",
-        "disable_notification": true, "reply_markup": keyboard(&buttons, &rows)});
-    if let Some(th) = thread {
-        p["message_thread_id"] = json!(th);
-    }
-    let sent = b.paced(store, chat, || b.api.call("sendMessage", &p))?;
-    let id = record_out(
-        store,
-        &b.name(),
-        &sent,
-        "text",
-        &text,
-        None,
-        json!([]),
-        json!({"buttons": buttons, "html": true, "task": n.task, "fallback": true}),
-    )?;
-    store.bot_event(
-        &b.name(),
-        &Actor::new("telegram"),
-        "card_fallback",
-        &json!({"message": id, "task": n.task}),
-    )?;
-    Ok(id)
 }
 
 /// The longest form purpose a form keyboard button shows.

@@ -6,8 +6,8 @@ description: "A persistent agent identity with one session, woken by messages, s
 A bot is an agent that stays. It has a name, a project, an identity and a
 code of conduct, and one agent session that is resumed on every wake. Wakes
 come from the bot itself, named cron schedules, task-event subscriptions and,
-optionally, Telegram messages. A bot keeps notes, and its board shows you
-what needs your attention. Heavy work it hands off to [tasks](task.md).
+optionally, Telegram messages. A bot keeps notes and its own board: the
+lines it writes for you, with what needs your decision first. Heavy work it hands off to [tasks](task.md).
 
 ## When to use it
 
