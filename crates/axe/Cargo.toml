@@ -29,6 +29,7 @@ ts = ["dep:ts-rs", "axe-core/ts"]
 
 [dependencies]
 axe-core.workspace = true
+axe-node.workspace = true
 axe-telegram = { workspace = true, optional = true }
 anyhow.workspace = true
 clap.workspace = true

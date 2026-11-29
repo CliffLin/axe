@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 /// across them, so a guard names a file without its crate.
 fn src_dirs() -> Vec<PathBuf> {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-    ["axe", "axe-core", "axe-telegram"]
+    ["axe", "axe-core", "axe-telegram", "axe-node"]
         .iter()
         .map(|c| crates.join(c).join("src"))
         .collect()

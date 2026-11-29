@@ -1,7 +1,7 @@
 # Bundles
 
 A bundle is a folder of docs in the axe doc store, attached like any doc
-(`axe doc attach <path> <scope>`; design: `crates/axe/src/context.rs`). A
+(`axe doc attach <path> <scope>`; design: `crates/axe-node/src/context.rs`). A
 bundle's `prompt.md` is text a bot carries in its system prompt: a bot inlines
 the `prompt.md` of every bundle attached to its scopes (`owner:bot:<name>`, its
 project's label, `global`) after the bot protocol and before its identity and

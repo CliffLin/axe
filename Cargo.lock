@@ -145,11 +145,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "axe-node"
+version = "0.5.9"
+dependencies = [
+ "anyhow",
+ "axe-core",
+ "dirs",
+ "fs2",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tungstenite",
+ "uuid",
+]
+
+[[package]]
 name = "axe-os"
 version = "0.5.9"
 dependencies = [
  "anyhow",
  "axe-core",
+ "axe-node",
  "axe-telegram",
  "base64",
  "chrono",
