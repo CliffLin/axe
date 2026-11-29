@@ -333,6 +333,7 @@ mod tests {
             state: "open".into(),
             overdue: false,
             detail: None,
+            goal: None,
         }
     }
 
