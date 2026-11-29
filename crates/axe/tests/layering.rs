@@ -34,7 +34,7 @@ fn src(file: &str) -> String {
     let [p] = found.as_slice() else {
         panic!("{file}: in {} crates' src/, want one", found.len());
     };
-    std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
+    std::fs::read_to_string(p).unwrap_or_else(|e| panic!("{}: {e}", p.display()))
 }
 
 /// The lines of `file` outside its `#[cfg(test)]` module and comments.
