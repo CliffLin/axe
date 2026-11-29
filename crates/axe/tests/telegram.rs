@@ -2605,9 +2605,21 @@ fn the_board_is_one_silent_pin_per_chat_edited_in_place() {
     wait_board(&rig, "item on the pin", |t| {
         t.contains("\n\n<b>Items</b>\n☐ Log retention cap")
     });
-    // A card is on Decide and is not pinned.
+    // A card is not pinned, and adds no line: the bot writes its Decide line.
     let card = rig.tg_ok(&["send", "--buttons", "A=a;B=b", "Which one?"]);
     let card: i64 = card.trim().trim_start_matches("sent #").parse().unwrap();
+    let card_ref = format!("card:{card}");
+    board_ok(
+        &rig,
+        &[
+            "add",
+            "Which one?",
+            "--ref",
+            &card_ref,
+            "--section",
+            "Decide",
+        ],
+    );
     let (id, _, _, _) = wait_board(&rig, "card on the pin", |t| {
         t.contains("<b>Decide</b>\n1. ☐ Which one?")
     });
@@ -2626,10 +2638,7 @@ fn the_board_is_one_silent_pin_per_chat_edited_in_place() {
         ])
     );
     let show = board_ok(&rig, &["show"]);
-    assert!(
-        show.contains(&format!("Decide\n  1. card #{card}  Which one?\n")),
-        "{show}"
-    );
+    assert!(show.contains("Decide\n  1. item 2  Which one?\n"), "{show}");
 
     // 1: a reply to the card, so a tap jumps to it.
     rig.stub
@@ -2653,7 +2662,7 @@ fn the_board_is_one_silent_pin_per_chat_edited_in_place() {
             e["reply_markup"]["inline_keyboard"]
                 == json!([
                     [{"text": "☑ Log retention cap", "callback_data": "brd:d:1"}],
-                    [{"text": "☑ Contract", "callback_data": "brd:d:2"}],
+                    [{"text": "☑ Contract", "callback_data": "brd:d:3"}],
                     [{"text": "‹ Back", "callback_data": "brd:m:"}],
                 ])
         })
@@ -2665,17 +2674,17 @@ fn the_board_is_one_silent_pin_per_chat_edited_in_place() {
     });
     wait_for("picker still open", 20, || {
         last_edit(&rig, pin_tg).is_some_and(|e| {
-            e["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "brd:d:2"
+            e["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "brd:d:3"
         })
     });
-    rig.stub.push(press(403, pin_tg, "brd:d:2"));
+    rig.stub.push(press(403, pin_tg, "brd:d:3"));
     rig.stub.wait_confirmed(403);
     wait_for("main buttons again", 20, || {
         last_edit(&rig, pin_tg)
             .is_some_and(|e| e["reply_markup"]["inline_keyboard"][0][0]["text"] == "1")
     });
-    // Park…: the decision moves to Review, its card closes, and the bot is
-    // asked for a doc.
+    // Park…: the Decide line moves to Review, its card closes, and the bot
+    // is asked for a doc.
     rig.stub.push(press(404, pin_tg, "brd:m:park"));
     rig.stub.wait_confirmed(404);
     rig.stub
@@ -2693,7 +2702,7 @@ fn the_board_is_one_silent_pin_per_chat_edited_in_place() {
     let park_wake: i64 = rig
         .db()
         .query_row(
-            "SELECT COUNT(*) FROM bot_wakes WHERE key='wake:board-park-3'",
+            "SELECT COUNT(*) FROM bot_wakes WHERE key='wake:board-park-2'",
             [],
             |r| r.get(0),
         )
@@ -2995,7 +3004,7 @@ fn press(update: i64, tg: i64, data: &str) -> Value {
 }
 
 #[test]
-fn escalated_tasks_get_a_card_from_the_bot_or_a_fallback() {
+fn escalated_tasks_wake_the_bot_for_a_card_and_no_server_card_follows() {
     let mut rig = Rig::new();
     rig.srv().ok(&["bot", "subscribe", "cos", "--why", "test"]);
     make_board(&rig);
@@ -3033,8 +3042,8 @@ fn escalated_tasks_get_a_card_from_the_bot_or_a_fallback() {
         "nothing sent after a restart"
     );
 
-    // The bot posts the card: it stands for the task (listed once on the
-    // board's Decide) and is not pinned.
+    // The bot posts the card (not pinned); it adds no line, so the bot
+    // writes the Decide line itself.
     assert!(!rig
         .tg(&["send", "--task", "1", "No buttons"])
         .status
@@ -3053,40 +3062,46 @@ fn escalated_tasks_get_a_card_from_the_bot_or_a_fallback() {
     ]);
     let card: i64 = card.trim().trim_start_matches("sent #").parse().unwrap();
     assert_eq!(flags_of(&rig, card)["task"], 1);
-    wait_board(&rig, "task card on the board", |t| {
-        t.contains("1. ☐ Task #1: pick a colour")
-    });
     assert!(flags_of(&rig, card)["pinned"].is_null());
     let v: Value = serde_json::from_str(&board_ok(&rig, &["show", "--json"])).unwrap();
-    let decide = &v["sections"][0]["lines"];
-    assert_eq!(decide.as_array().unwrap().len(), 1, "{v}");
-    assert_eq!(decide[0]["task"], 1, "{v}");
+    assert_eq!(v["decide"], 0, "{v}");
+    board_ok(
+        &rig,
+        &[
+            "add",
+            "Pick a colour",
+            "--ref",
+            "task:1",
+            "--section",
+            "Decide",
+        ],
+    );
+    wait_board(&rig, "the bot's Decide line", |t| {
+        t.contains("1. ☐ Pick a colour")
+    });
 
-    // Resuming the task closes its card: keyboard removed.
-    let edits = rig.stub.calls("editMessageReplyMarkup").len();
+    // Resuming the task leaves its card and line to the bot: the server
+    // neither closes the card nor drops the line.
     rig.srv().ok(&[
         "task", "set", "1", "--state", "pending", "--note", "resolved",
     ]);
-    wait_for("task card closed", 20, || {
-        flags_of(&rig, card)["closed"].is_string()
-    });
-    let close = &rig.stub.calls("editMessageReplyMarkup")[edits];
-    assert_eq!(close.params["message_id"], tg_id(&rig, card));
-    assert_eq!(close.params["reply_markup"], json!({"inline_keyboard": []}));
-    assert_eq!(flags_of(&rig, card)["closed"], "task #1 is pending");
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(flags_of(&rig, card)["closed"].is_null());
+    assert!(flags_of(&rig, card)["buttons"].is_array());
+    assert!(board_ok(&rig, &["show"]).contains("1. item 1  Pick a colour"));
 
-    // Without a card in time the server posts a minimal one, once.
+    // Another escalation gets its wake, and no server card follows however
+    // long the bot takes.
     rig.srv()
         .ok(&["task", "add", "--project", "p", "--title", "Rotate the key"]);
     escalate(&rig, "2");
     wait_for("second card wake", 20, || card_wakes(&rig).len() == 2);
-    let sends = rig.stub.calls("sendMessage").len();
-    std::thread::sleep(Duration::from_secs(2));
+    let (_, note) = card_wakes(&rig).remove(1);
     assert!(
-        rig.events("card_fallback").is_empty(),
-        "no fallback before the bot had its time"
+        note.contains("--ref task:2 --section Decide") && !note.contains("server posts"),
+        "{note}"
     );
-    // Ten minutes pass after the wake (its due time is when it was asked).
+    let sends = rig.stub.calls("sendMessage").len();
     rig.db()
         .execute(
             "UPDATE bot_wakes SET due_at='2026-01-01T00:00:00Z' WHERE key LIKE 'wake:card-task-2-%'",
@@ -3096,71 +3111,25 @@ fn escalated_tasks_get_a_card_from_the_bot_or_a_fallback() {
     // A change through the API runs a pass now (else the 60 s resync does).
     rig.srv()
         .ok(&["task", "add", "--project", "other", "--title", "Nudge"]);
-    wait_for("fallback card", 20, || {
-        !rig.events("card_fallback").is_empty()
-    });
-    let fb: Value = serde_json::from_str(&rig.events("card_fallback")[0]).unwrap();
-    let fallback = fb["message"].as_i64().unwrap();
-    assert_eq!(fb["task"], 2);
-    let sent = rig
-        .stub
-        .calls("sendMessage")
-        .into_iter()
-        .skip(sends)
-        .find(|c| {
-            c.params["text"]
-                .as_str()
-                .unwrap()
-                .starts_with("<b>Task #2</b>")
-        })
-        .unwrap();
-    assert_eq!(
-        sent.params["text"],
-        "<b>Task #2</b> · p\nRotate the key\nBlocked: needs a call\nResolver: owner: decide"
-    );
-    assert_eq!(sent.params["disable_notification"], true);
-    assert_eq!(
-        keyboard_of(&sent.params),
-        vec![
-            vec![("Resolved".to_string(), "task #2 resolved".to_string())],
-            vec![("Park".to_string(), "brd:p:task:2".to_string())],
-        ]
-    );
-    let home = rig.sent_to(OWNER).into_iter().any(|p| {
-        p["text"]
-            .as_str()
-            .is_some_and(|t| t.starts_with("<b>Task #2</b>"))
-    });
-    assert!(home, "posted in the home chat");
+    std::thread::sleep(Duration::from_secs(2));
     rig.restart();
     std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(rig.events("card_fallback").len(), 1, "no second fallback");
-
-    // A press on the fallback is an ordinary button wake and closes it.
-    let fb_tg = tg_id(&rig, fallback);
-    rig.stub.push(press(500, fb_tg, "task #2 resolved"));
-    rig.stub.wait_confirmed(500);
-    wait_for("fallback answered", 20, || {
-        flags_of(&rig, fallback)["answered"].is_object()
-    });
-    let wakes = bot::wakes(&rig.db(), "cos", true, 50).unwrap();
-    let pressed: Vec<String> = wakes
-        .iter()
-        .filter(|w| w.kind == "button")
-        .map(bot::wake_line)
-        .collect();
-    assert_eq!(pressed.len(), 1, "{pressed:?}");
-    assert!(pressed[0].ends_with("task #2 resolved"), "{pressed:?}");
-    // Task 2 is still escalated but had its card: no new wake or fallback.
-    std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(card_wakes(&rig).len(), 2);
-    assert_eq!(rig.events("card_fallback").len(), 1);
+    assert!(rig.events("card_fallback").is_empty());
+    assert!(
+        rig.stub
+            .calls("sendMessage")
+            .iter()
+            .skip(sends)
+            .all(|c| !c.params["text"].as_str().unwrap_or("").contains("Task #2")),
+        "no server-posted card"
+    );
+    assert_eq!(card_wakes(&rig).len(), 2, "one wake per escalation");
 }
 
 #[test]
 fn an_escalated_task_gets_its_card_only_from_its_owner_bot() {
-    // Task 1916: a task owned by one bot got a card wake and a fallback card
-    // in every subscribed bot's chat as well.
+    // Task 1916: a task owned by one bot got a card wake in every subscribed
+    // bot's chat as well. Task 2121: no server-posted card in any chat.
     let tokens = tempfile::tempdir().unwrap();
     let rig = Rig::with(&extra_bots(tokens.path()));
     rig.add_bot("aux");
@@ -3202,7 +3171,7 @@ fn an_escalated_task_gets_its_card_only_from_its_owner_bot() {
             .count()
     };
 
-    // Owned by aux: only aux is asked, and only aux posts the fallback.
+    // Owned by aux: only aux is asked, and no server card follows.
     rig.srv().ok(&[
         "task",
         "add",
@@ -3224,10 +3193,10 @@ fn an_escalated_task_gets_its_card_only_from_its_owner_bot() {
         .unwrap();
     rig.srv()
         .ok(&["task", "add", "--project", "other", "--title", "Nudge"]);
-    wait_for("owner fallback card", 20, || fallbacks(AUX_TOKEN, 1) == 1);
-    std::thread::sleep(Duration::from_secs(2));
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(fallbacks(AUX_TOKEN, 1), 0, "no card in aux's chat");
     assert_eq!(fallbacks(TG_TOKEN, 1), 0, "no card in cos's chat");
-    assert_eq!(rig.events("card_fallback").len(), 1);
+    assert!(rig.events("card_fallback").is_empty());
     assert!(card_wakes("cos").is_empty());
 
     // No bot owner: the project's bot (cos, active; aux is paused) alone.
@@ -3519,14 +3488,10 @@ fn the_retro_card_is_never_pinned_and_dismiss_closes_it_unrated() {
     let rig = Rig::new();
     rig.srv().ok(&["bot", "subscribe", "cos", "--why", "test"]);
     make_board(&rig);
-    // One ask: a card on the board while open, gone once answered.
+    // One ask: an open card, answered by an edit.
     let card = rig.tg_ok(&["send", "--buttons", "Yes=y,No=n", "Rotate the key?"]);
     let card: i64 = card.trim().trim_start_matches("sent #").parse().unwrap();
-    wait_board(&rig, "card on the board", |t| t.contains("Rotate the key?"));
     rig.tg_ok(&["set", &card.to_string(), "Rotated it: yes"]);
-    wait_board(&rig, "card off the board", |t| {
-        !t.contains("Rotate the key?")
-    });
 
     // The retro card has buttons but is not an open card: never pinned, not
     // on the inbox, and its last row is Dismiss.
@@ -4282,18 +4247,9 @@ fn runtime_cards_close_when_the_runtime_is_removed() {
     );
     assert_eq!(v["sent"], true, "{v}");
     let card = rig.messages().last().unwrap().3;
-    let local: i64 = rig
-        .db()
-        .query_row(
-            "SELECT id FROM bot_messages WHERE direction='out' AND message_id=?1",
-            [card],
-            |r| r.get(0),
-        )
-        .unwrap();
-    // The login card waits on the owner: it is on the board's Decide.
-    wait_board(&rig, "login card on the board", |t| t.contains("codex-2"));
+    // The login card adds no board line (a bot adds one if it wants).
     let v: Value = serde_json::from_str(&board_ok(&rig, &["show", "--json"])).unwrap();
-    assert_eq!(v["sections"][0]["lines"][0]["id"], local, "{v}");
+    assert_eq!(v["decide"], 0, "{v}");
 
     // While the node still lists it (needing a login), the card stays open.
     rig.stub.push(text_msg(100, 200, OWNER, OWNER, "hi"));
@@ -4302,7 +4258,7 @@ fn runtime_cards_close_when_the_runtime_is_removed() {
     assert!(stored_card(&rig, card).1["closed"].is_null());
 
     // The runtime is removed: the node no longer lists it, and its card
-    // closes (keyboard gone, a closed line) and leaves the board.
+    // closes (keyboard gone, a closed line).
     report_runtimes(&rig, &g, &[("claude-1", "claude-code", "ok")]);
     rig.stub.push(text_msg(101, 201, OWNER, OWNER, "hi"));
     rig.stub.wait_confirmed(101);

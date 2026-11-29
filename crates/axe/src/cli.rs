@@ -3563,15 +3563,14 @@ enum BoardCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Add an item (up to 200 characters; 50 open at most). A ref links its
-    /// source: task:N, goal:N, card:N, doc:PATH, blob:SHA256 or a URL. An
-    /// item on a task, goal or card already on the board becomes that line's
-    /// note; with a task:, goal: or card: ref the text may be empty
+    /// Add a line in your own words (one sentence, up to 200 characters; 50
+    /// open at most). A ref is its link: task:N, goal:N, card:N, doc:PATH,
+    /// blob:SHA256 or a URL; the server never reads the linked thing
     Add {
         text: Option<String>,
         #[arg(long = "ref")]
         reference: Option<String>,
-        /// Items (default), Review, or a named section (3 at most)
+        /// Items (default), Decide, Review, or a named section (3 at most)
         #[arg(long)]
         section: Option<String>,
         /// Shown as overdue after this: a time, a date or a duration (3d)
@@ -3613,8 +3612,9 @@ enum BoardCmd {
         #[arg(long, default_value = "")]
         why: String,
     },
-    /// Park a decision for review: a card (it closes), a task (it leaves
-    /// Decide), or text alone; --ref doc:PATH is its decision doc
+    /// Park a decision for review: the Decide line of a card (which closes)
+    /// or a task moves to Review, else a Review item is made; or text
+    /// alone; --ref doc:PATH is its decision doc
     Park {
         text: Option<String>,
         #[arg(long)]
@@ -3701,12 +3701,6 @@ fn board_line(l: &Value, n: Option<usize>) -> String {
     }
     if l["overdue"] == true {
         out.push_str(" · overdue");
-    }
-    if let (Some(i), true) = (l["item"].as_i64(), l["kind"] != "item") {
-        out.push_str(&format!(" (item {i})"));
-    }
-    if let Some(note) = l["note"].as_str() {
-        out.push_str(&format!(" — {note}"));
     }
     out
 }

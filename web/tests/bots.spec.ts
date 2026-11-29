@@ -50,12 +50,11 @@ test("bot detail tabs, stats and the bot run log overlay", async ({ page }, info
   const detail = page.getByRole("region", { name: "Bot detail" });
   await expect(detail.getByRole("heading", { name: "ops-bot" })).toBeVisible();
   await expect(detail).toContainText("claude · 4 resumes");
-  // Board, the first tab: every section in order, links, notes, done.
+  // Board, the first tab: every section in order, links, done.
   await expect(detail.getByRole("tab", { name: "board" })).toHaveAttribute("aria-selected", "true");
   const decide = detail.getByRole("region", { name: "Decide" });
   await expect(decide).toContainText("2 to decide");
-  await expect(decide.locator("#board-task-12")).toContainText("1. Deploy the site");
-  await expect(decide.locator("#board-task-12")).toContainText("waits on your CI host");
+  await expect(decide.locator("#board-item-12")).toContainText("1. Deploy waits on your CI host");
   await expect(decide.getByRole("link", { name: "task #12" })).toHaveAttribute("href", "http://axe.test/?task=12");
   await expect(detail.getByRole("region", { name: "Review" }).getByRole("link", { name: "doc" })).toBeVisible();
   await expect(detail.getByRole("region", { name: "Goals" })).toContainText("on track · $41/$60 wk · attention 1/3 wk");
@@ -237,7 +236,7 @@ for (const width of [1440, 390])
     const detail = page.getByRole("region", { name: "Bot detail" });
     const decide = detail.getByRole("region", { name: "Decide" });
     await expect(decide.getByRole("link", { name: "task #12" })).toBeVisible();
-    await expect(decide.locator("#board-card-40")).toContainText("Telegram");
+    await expect(decide.locator("#board-item-40")).toContainText("Telegram");
     await expect(detail.getByRole("region", { name: "Items" }).locator("#board-item-5 td").last()).toHaveText("overdue");
     await expect(detail.getByRole("region", { name: "Goals" })).toContainText("attention 1/3 wk");
     // No write action and no command hint anywhere in the pane.

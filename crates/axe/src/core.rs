@@ -202,9 +202,6 @@ pub trait Axe: Send + Sync + 'static {
     fn card_needs(&self, bot: &str) -> Result<Vec<board::CardNeed>> {
         board::card_needs(&self.db(), bot)
     }
-    fn stale_task_cards(&self, bot: &str) -> Result<Vec<(i64, i64, String)>> {
-        board::stale_task_cards(&self.db(), bot)
-    }
     /// Bot `bot`'s board pins in a channel (`channel::board_pins`).
     fn board_pins(&self, bot: &str) -> Result<Vec<StoredMessage>> {
         channel::board_pins(&self.db(), bot)
@@ -440,12 +437,6 @@ pub trait Axe: Send + Sync + 'static {
         self.changed();
         Ok(())
     }
-    /// Closes card `msg` (`flags.closed` says why).
-    fn close_card(&self, msg: i64, reason: &str) -> Result<()> {
-        channel::close_card(&self.db(), msg, reason)?;
-        self.changed();
-        Ok(())
-    }
     /// Closes card `msg` with `text` if it still has a keyboard; false when
     /// another pass closed it first.
     fn claim_close(&self, msg: i64, text: &str, reason: &str) -> Result<bool> {
@@ -487,7 +478,8 @@ pub trait Axe: Send + Sync + 'static {
         Ok(r)
     }
     /// Parks a decision for review (`board::park`). With `wake` (the
-    /// owner parked it) and no doc yet, the bot gets one wake to write it.
+    /// owner parked it) and no doc yet (`board::has_doc`), the bot gets one
+    /// wake to write it.
     fn board_park(
         &self,
         actor: &Actor,
@@ -498,7 +490,7 @@ pub trait Axe: Send + Sync + 'static {
         let r = {
             let mut conn = self.db();
             let item = board::park(&mut conn, actor, bot, p, now())?;
-            if wake && item.reference.is_none() {
+            if wake && !board::has_doc(&item) {
                 let key = format!("board-park-{}", item.id);
                 bot::add_wake(
                     &mut conn,
