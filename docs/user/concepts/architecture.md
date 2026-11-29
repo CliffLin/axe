@@ -10,7 +10,7 @@ description: "The server, CLI, node and dashboard, and how the node selects, run
 | Node | Holds a lease on the server, claims ready work, supervises agent processes, relays their logs | `dispatch.rs`, `remote.rs`, `agent_proc.rs` |
 | Dashboard | Read-only Next.js UI over the GET API | `web/` |
 
-Paths in `crates/axe-core/src/` or `crates/axe/src/` (a file is in one) unless noted.
+Paths in `crates/axe-core/src/`, `crates/axe-telegram/src/` or `crates/axe/src/` (a file is in one) unless noted.
 
 **Node.** `axe node` (formerly the dispatcher; `axe dispatch` still works,
 and the config section may be `[dispatcher]` or `[node]`) is the server's

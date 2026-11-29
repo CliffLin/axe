@@ -21,7 +21,7 @@ path = "src/main.rs"
 [features]
 default = ["telegram"]
 # The Telegram gateway for bots (`[telegram]` in the server config).
-telegram = []
+telegram = ["dep:axe-telegram"]
 # Serves the built dashboard (`web/out`, build it first) at `/` from `axe server`.
 embed-ui = ["dep:rust-embed"]
 # TypeScript bindings of the API types for `web/lib/api` (`tests/ts_bindings.rs`).
@@ -29,6 +29,7 @@ ts = ["dep:ts-rs", "axe-core/ts"]
 
 [dependencies]
 axe-core.workspace = true
+axe-telegram = { workspace = true, optional = true }
 anyhow.workspace = true
 clap.workspace = true
 dirs.workspace = true

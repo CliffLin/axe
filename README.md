@@ -13,8 +13,10 @@ server.
 cargo install --locked --git https://github.com/popodidi/axe axe-os   # binary `axe`
 ```
 
-The crate is `axe-os`; the binary and the library are `axe`. Cargo features
-(`crates/axe/Cargo.toml`): `telegram` (default on) adds the Telegram gateway
+The crate is `axe-os`; the binary and the library are `axe`. It sits on the
+workspace's lower layers: `axe-core` (primitives, storage, actions) and
+`axe-telegram` (the gateway). Cargo features (`crates/axe/Cargo.toml`):
+`telegram` (default on) adds the Telegram gateway
 for bots; `embed-ui` serves the dashboard from `web/` at `/` (build `web/`
 first, see [web/README.md](web/README.md)); `ts` generates the dashboard's
 TypeScript API types.

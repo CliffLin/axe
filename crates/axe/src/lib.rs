@@ -6,8 +6,8 @@ pub use axe_core::{
     activity, admission, ask, blob, blob_refs, board, bot, channel, client, config, core, db, doc,
     failure, flow, form, goal, goal_board, harness, housekeeping, metrics, node_metrics,
     owner_views, project, remote, repo, retention, routine, rule, run_meta, runtime,
-    runtime_config, schedule, sealed, service, subscription, task_policy, trace, transcribe, url,
-    usage, version,
+    runtime_config, runtime_views, schedule, sealed, service, subscription, task_policy, trace,
+    transcribe, url, usage, version,
 };
 
 pub mod agent_proc;
@@ -21,8 +21,7 @@ pub mod server;
 pub mod skill;
 pub mod task_inbox;
 #[cfg(feature = "telegram")]
-pub mod telegram;
-pub mod tg_board;
+pub use axe_telegram::{telegram, tg_board};
 pub mod upgrade;
 #[cfg(feature = "embed-ui")]
 pub mod web;
@@ -30,5 +29,3 @@ pub mod workspace;
 pub mod worktree;
 
 pub mod node_link;
-
-pub mod runtime_views;

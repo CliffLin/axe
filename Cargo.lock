@@ -150,6 +150,7 @@ version = "0.5.9"
 dependencies = [
  "anyhow",
  "axe-core",
+ "axe-telegram",
  "base64",
  "chrono",
  "chrono-tz",
@@ -169,6 +170,19 @@ dependencies = [
  "toml",
  "ts-rs",
  "tungstenite",
+ "ureq",
+ "uuid",
+]
+
+[[package]]
+name = "axe-telegram"
+version = "0.5.9"
+dependencies = [
+ "anyhow",
+ "axe-core",
+ "chrono",
+ "chrono-tz",
+ "serde_json",
  "ureq",
  "uuid",
 ]
