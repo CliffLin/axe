@@ -2945,7 +2945,11 @@ fn active_goals_are_lines_on_the_board() {
     rig.srv().ok(&["goal", "activate", "grow", "--why", "go"]);
     let (_, _, t, _) = wait_board(&rig, "goal line", |t| t.contains("<b>Goals</b>"));
     assert!(
-        t.contains(&format!("<b>Goals</b>\n☐ <a href=\"{WEB}/?goal=grow\">grow</a> · active · ░░░░░░░░░░ 0% $0/$10 wk")),
+        t.contains(&format!(
+            "<b>Goals</b>\n<a href=\"{WEB}/?goal=grow\">grow</a> · active\n\
+             <code>Cost ░░░░░░░░░░   0%  $0.00/$10 wk</code>\n\
+             <code>Attn ░░░░░░░░░░    -  0 wk, no limit</code>"
+        )),
         "{t}"
     );
     rig.srv().ok(&["goal", "pause", "grow", "--why", "wait"]);
