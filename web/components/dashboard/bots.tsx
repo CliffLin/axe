@@ -502,7 +502,7 @@ export function BoardTab({ board, now }: { board: Board | null; now: number }) {
                       {s.key === "decide" ? `${i + 1}. ` : ""}
                       {l.text}
                     </span>
-                    {l.detail && <div className={styles.sub}>{l.detail}</div>}
+                    {l.detail && <div className={`${styles.sub} ${styles.boardDetail}`}>{l.detail}</div>}
                   </Td>
                   <Td className={styles.boardLink}>
                     {l.link_label &&
