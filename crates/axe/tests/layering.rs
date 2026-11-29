@@ -511,3 +511,19 @@ fn telegram_owner_actor_comes_from_the_verified_sender() {
         "telegram.rs builds the owner actor only in verified_owner"
     );
 }
+
+/// P6: the runtime registry is the node's. The config (read by the server
+/// and the CLI too) never loads it; the server checks bot runtimes against
+/// the node's report (`server.rs` `bot_runtime_ok`), and `axe node` checks
+/// the registry files at startup.
+#[test]
+fn config_does_not_load_the_node_registry() {
+    let (n, hits) = count("config.rs", &["runtime::Registry", "Registry::load"]);
+    assert_eq!(
+        n,
+        0,
+        "config.rs names the node's runtime registry; check runtimes in the node \
+         or against its report instead:\n  {}",
+        hits.join("\n  ")
+    );
+}

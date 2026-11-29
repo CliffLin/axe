@@ -1283,21 +1283,14 @@ impl Config {
         Ok(cfg)
     }
 
-    /// A bot's agent must be an `[agents.*]` entry, or a runtime of this
-    /// node's registry (`codex-1`), whose template has bot arguments
-    /// ([`Agent::bot_args`]).
+    /// A bot's agent must be an `[agents.*]` entry whose template has bot
+    /// arguments ([`Agent::bot_args`]). Node runtimes (`codex-1`) are the
+    /// server's to check against the node's report (`bot_runtime_ok`).
     pub fn validate_bot_agent(&self, agent: &str) -> Result<()> {
-        let runtime = match (self.agents.contains_key(agent), &self.runtimes) {
-            (false, Some(_)) => crate::runtime::Registry::load(self)
-                .ok()
-                .and_then(|r| r.get(agent).map(|rt| rt.agent.clone())),
-            _ => None,
-        };
-        let template = runtime.as_deref().unwrap_or(agent);
-        match self.agents.get(template) {
+        match self.agents.get(agent) {
             None => bail!("unknown agent {agent:?}"),
             Some(a) if a.bot_args().is_none() => {
-                bail!("agent {template:?} has no bot_args; it cannot run bots")
+                bail!("agent {agent:?} has no bot_args; it cannot run bots")
             }
             Some(_) => Ok(()),
         }
@@ -1357,9 +1350,6 @@ impl Config {
             Ok(())
         };
         check_agents(&self.defaults.agents, "defaults")?;
-        if self.runtimes.is_some() {
-            crate::runtime::Registry::load(self).context("runtimes")?;
-        }
         for (i, r) in self.rules.iter().enumerate() {
             if let Some(a) = &r.agents {
                 check_agents(a, &format!("rule[{i}] ({})", r.matcher.key()))?;

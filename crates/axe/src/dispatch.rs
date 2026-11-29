@@ -369,7 +369,7 @@ impl Dispatcher {
             Some(g) => g.handle(),
             None => admission::handle(None),
         };
-        // The config was validated with its registry; a registry that broke
+        // `axe node` checked the registry at startup; a registry that broke
         // since then leaves runs on the default logins, loudly.
         let runtimes = Registry::load(&cfg).unwrap_or_else(|e| {
             eprintln!(

@@ -213,8 +213,8 @@ fn switching_a_bots_runtime_ends_its_session_and_is_recorded() {
         .unwrap();
     }
 
-    // Unknown agents and agents that cannot run bots are refused.
-    for (agent, err) in [("ghost", "unknown agent"), ("plain", "has no bot_args")] {
+    // Unknown runtimes and agents that cannot run bots are refused.
+    for (agent, err) in [("ghost", "unknown runtime"), ("plain", "has no bot_args")] {
         let o = srv.run(&["bot", "set", "b", "--agent", agent, "--why", "w"]);
         assert!(!o.status.success(), "{agent}: {o:?}");
         assert!(String::from_utf8_lossy(&o.stderr).contains(err), "{o:?}");

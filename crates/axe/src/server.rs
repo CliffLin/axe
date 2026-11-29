@@ -371,16 +371,33 @@ fn runtimes_view(st: &State) -> serde_json::Value {
     v
 }
 
-/// A bot may run on `name`: a runtime the node reports, or an agent (or
-/// runtime) the server config can check ([`Config::validate_bot_agent`]).
+/// A bot may run on `name`: a runtime the node reports, or an `[agents.*]`
+/// entry the server config can check ([`Config::validate_bot_agent`]). The
+/// server never reads the node's registry files: without a node report it
+/// can only check agents, and says so.
 fn bot_runtime_ok(st: &State, name: &str) -> Result<()> {
-    let reported = crate::runtime::view(&st.admission())["runtimes"]
-        .as_array()
-        .is_some_and(|l| l.iter().any(|r| r["name"] == name));
-    if reported {
+    let view = crate::runtime::view(&st.admission());
+    let list = view["runtimes"].as_array().cloned().unwrap_or_default();
+    if list.iter().any(|r| r["name"] == name) {
         return Ok(());
     }
-    st.check_agent(|c| c.validate_bot_agent(name))
+    st.check_agent(|c| match c.agents.contains_key(name) {
+        true => c.validate_bot_agent(name),
+        false if view["report_age_seconds"].is_null() => bail!(
+            "unknown runtime {name:?}: no node has reported its runtimes since the server \
+             started, so only [agents.*] entries can be checked; start the node and retry"
+        ),
+        false => {
+            let names: Vec<&str> = list.iter().filter_map(|r| r["name"].as_str()).collect();
+            bail!(
+                "unknown runtime {name:?}: not an [agents.*] entry, and the node reports {}",
+                match names.is_empty() {
+                    true => "no runtimes".to_string(),
+                    false => format!("only {}", names.join(", ")),
+                }
+            )
+        }
+    })
 }
 
 impl State {
@@ -3694,14 +3711,13 @@ fn bot_route(st: &State, req: &Request, path: &[&str]) -> Result<Option<Response
         }
         ("POST", ["api", "bots"]) => {
             let b: Create = req.json()?;
-            st.check_agent(|c| {
-                c.validate_bot_agent(
-                    b.bot
-                        .agent
-                        .as_deref()
-                        .unwrap_or(crate::harness::DEFAULT_AGENT),
-                )
-            })?;
+            bot_runtime_ok(
+                st,
+                b.bot
+                    .agent
+                    .as_deref()
+                    .unwrap_or(crate::harness::DEFAULT_AGENT),
+            )?;
             let created = bot::create(&mut st.conn(), &b.who.actor(), &b.bot, now)?;
             ok(201, &created)
         }

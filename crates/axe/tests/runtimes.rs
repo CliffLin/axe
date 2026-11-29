@@ -646,7 +646,7 @@ fn the_heartbeat_carries_state_and_quota_but_no_login_or_secret() {
 }
 
 #[test]
-fn a_registry_that_shares_one_login_is_rejected() {
+fn a_registry_that_shares_one_login_stops_the_node() {
     let d = tempfile::tempdir().unwrap();
     let reg = d.path().join("runtimes");
     for n in ["claude-1", "claude-2"] {
@@ -657,10 +657,18 @@ fn a_registry_that_shares_one_login_is_rejected() {
         "[runtimes]\ndir = {}\n",
         serde_json::to_string(&reg.display().to_string()).unwrap()
     );
-    let err = axe::config::Config::parse(&cfg).unwrap_err();
+    // The registry is the node's: the config still parses (the server and
+    // the CLI never read the registry files), and the node refuses to start.
+    axe::config::Config::parse(&cfg).unwrap();
+    let path = d.path().join("config.toml");
+    std::fs::write(&path, &cfg).unwrap();
+    let srv = Server::start_with(d.path(), &path, Some(TOKEN), &[], &[]);
+    let o = srv.dispatcher(&["--once"], &[]).wait();
+    assert!(!o.status.success(), "{o:?}");
+    let err = String::from_utf8_lossy(&o.stderr);
     assert!(
-        format!("{err:#}").contains("share one claude-code login"),
-        "{err:#}"
+        err.contains("runtimes") && err.contains("share one claude-code login"),
+        "{err}"
     );
 }
 
