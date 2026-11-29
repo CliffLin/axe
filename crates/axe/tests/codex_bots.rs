@@ -93,7 +93,7 @@ fn a_codex_agent_runs_bots_with_default_args() {
     .unwrap();
     cfg.validate_bot_agent("codex").unwrap();
     assert_eq!(
-        cfg.agents["codex"].bot_args().unwrap(),
+        axe::runtime_config::bot_args(cfg.agents["codex"].harness(), &cfg.agents["codex"]).unwrap(),
         axe::harness::get("codex")
             .unwrap()
             .bot_args
@@ -102,7 +102,10 @@ fn a_codex_agent_runs_bots_with_default_args() {
             .collect::<Vec<_>>()
     );
     // Configured bot_args win; other CLIs still need their own.
-    assert_eq!(cfg.agents["mine"].bot_args().unwrap(), ["--x"]);
+    assert_eq!(
+        axe::runtime_config::bot_args(Some("codex"), &cfg.agents["mine"]).unwrap(),
+        ["--x"]
+    );
     assert!(cfg.validate_bot_agent("other").is_err());
     // The hooks override is the Claude settings' hooks object, as TOML.
     let toml_hooks: toml::Table =

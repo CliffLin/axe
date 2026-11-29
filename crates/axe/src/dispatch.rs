@@ -465,19 +465,20 @@ impl Dispatcher {
             + self.bots.iter().filter(|b| b.agent == name).count()
     }
 
-    /// Whether runtime `name` can run a bot (its agent has `bot_args`) or, with
-    /// `resume`, resume a session.
+    /// Whether runtime `name` can run a bot (it has bot arguments,
+    /// `runtime_config::bot_args`) or, with `resume`, resume a session.
     fn can_run(&self, name: &str, bot: bool, resume: bool) -> bool {
-        self.runtimes
-            .get(name)
-            .and_then(|r| self.cfg.agents.get(&r.agent))
-            .is_some_and(|a| {
-                (!bot || a.bot_args().is_some()) && (!resume || a.resume_cmd.is_some())
-            })
+        let Some(rt) = self.runtimes.get(name) else {
+            return false;
+        };
+        self.cfg.agents.get(&rt.agent).is_some_and(|a| {
+            (!bot || runtime_config::bot_args(Some(&rt.harness), a).is_some())
+                && (!resume || a.resume_cmd.is_some())
+        })
     }
 
     /// The least-used healthy runtime of `harness` (then by name); bots also
-    /// need `bot_args`. `Err(true)`: the harness has runtimes, none healthy.
+    /// need bot arguments. `Err(true)`: the harness has runtimes, none healthy.
     fn least_used(&self, harness: &str, bot: bool, now: i64) -> std::result::Result<String, bool> {
         let fit: Vec<&runtime::Runtime> = self
             .runtimes
@@ -562,7 +563,7 @@ impl Dispatcher {
     ///   name); an entry whose runtimes are all unhealthy is skipped.
     ///
     /// The model and effort are the rule's entry for the picked harness.
-    /// Bots also need `bot_args`.
+    /// Bots also need bot arguments.
     fn pick(&self, c: &RuntimeConfig, bot: bool) -> std::result::Result<Pick, NoPick> {
         let now = now_unix();
         let pick = |rt: &runtime::Runtime, why: String| Pick {

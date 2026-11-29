@@ -53,9 +53,9 @@ pub struct Agent {
     #[serde(default = "default_session")]
     pub session: String,
     /// Bot runs only: arguments spliced in before the `{prompt}` argument of
-    /// `cmd`/`resume_cmd`. May also use [`BOT_VARS`]. Omitted: the harness
-    /// default when `cmd` runs `claude` or `codex` ([`Agent::bot_args`]);
-    /// other agents without it cannot run bots.
+    /// `cmd`/`resume_cmd`. May also use [`BOT_VARS`]. Overrides the
+    /// harness default whole (`runtime_config::bot_args`); an agent of no
+    /// known harness without it cannot run bots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_args: Option<Vec<String>>,
     /// The harness this agent drives (`harness::HARNESSES`), so selection rules
@@ -80,18 +80,6 @@ impl Agent {
         }
         let bin = self.cmd.first()?;
         crate::harness::by_bin(Path::new(bin).file_name()?.to_str()?).map(|h| h.name)
-    }
-
-    /// The arguments a bot run splices in: `bot_args`, else the harness
-    /// default when `cmd` runs the `claude` or `codex` CLI, else `None` (the
-    /// agent cannot run bots).
-    pub fn bot_args(&self) -> Option<Vec<String>> {
-        if let Some(a) = &self.bot_args {
-            return Some(a.clone());
-        }
-        let bin = Path::new(self.cmd.first()?).file_name()?.to_str()?;
-        let h = crate::harness::by_bin(bin)?;
-        Some(h.bot_args.iter().map(|a| a.to_string()).collect())
     }
 
     pub fn session_mode(&self) -> Result<SessionMode> {
@@ -1213,8 +1201,7 @@ fn builtin_claude() -> Agent {
         .map(String::from)
         .to_vec(),
         session: "preset".into(),
-        bot_args: crate::harness::get(crate::harness::DEFAULT_HARNESS)
-            .map(|h| h.bot_args.iter().map(|a| a.to_string()).collect()),
+        bot_args: None,
         harness: None,
     }
 }
@@ -1284,12 +1271,12 @@ impl Config {
     }
 
     /// A bot's agent must be an `[agents.*]` entry whose template has bot
-    /// arguments ([`Agent::bot_args`]). Node runtimes (`codex-1`) are the
+    /// arguments (`runtime_config::bot_args`). Node runtimes (`codex-1`) are the
     /// server's to check against the node's report (`bot_runtime_ok`).
     pub fn validate_bot_agent(&self, agent: &str) -> Result<()> {
         match self.agents.get(agent) {
             None => bail!("unknown agent {agent:?}"),
-            Some(a) if a.bot_args().is_none() => {
+            Some(a) if crate::runtime_config::bot_args(a.harness(), a).is_none() => {
                 bail!("agent {agent:?} has no bot_args; it cannot run bots")
             }
             Some(_) => Ok(()),

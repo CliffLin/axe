@@ -89,9 +89,11 @@ folder would lose the session the rename is meant to keep.
 | Notes: working state (commitments, follow-ups, lessons) | CLI (`axe bot show --notes`) | They change often; in the system prompt every edit would break the cache, and resending them would bloat context. A fresh session reads them first |
 | History | CLI (`axe bot log`, `axe bot tg log`) and the run logs | Retrieval on demand; nothing is distilled |
 
-The agent needs a way to take the system prompt and the inbox hooks: an
-agent's `bot_args` (`config.rs`), defaulting per CLI when `cmd` runs
-`claude` or `codex` (`CLAUDE_BOT_ARGS`, `CODEX_BOT_ARGS`). Claude Code gets
+The agent needs a way to take the system prompt and the inbox hooks: bot
+arguments, resolved with the rest of a run's config
+(`runtime_config::bot_args`) as the runtime's harness default
+(`harness.rs`, `bot_args`), overridden whole by the agent's `bot_args`
+(`config.rs`). Claude Code gets
 them as files (`--append-system-prompt-file`, `--settings`). Codex
 (verified on codex-cli 0.172, fresh and `exec resume`) gets them as
 config overrides: the system prompt as `developer_instructions` (added to
@@ -101,7 +103,7 @@ hooks and these are axe's own. Codex reads the same hook output, so wakes
 reach a running Codex session after a tool call and at Stop. One
 degradation: a Codex run log has no Claude `result` usage, so
 context-size rotation (below) does not retire Codex sessions; Codex
-compacts natively. Other agents without `bot_args` cannot run bots.
+compacts natively. Agents of no known harness without `bot_args` cannot run bots.
 
 A bot is long running, so selection rules (made for disposable tasks) do
 not pick its runtime (owner, 2026-11-27): it has one sticky primary, its
