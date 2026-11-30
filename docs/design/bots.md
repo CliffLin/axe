@@ -191,7 +191,9 @@ Owner commands (`/status`, `/runtimes`, ...) are handled by the server and
 never wake the bot. Each bot's `/` menu lists them (`setMyCommands` at server
 start, from the same table the router uses: `OWNER_COMMANDS` in
 `telegram.rs`), scoped to the owner's private chat and to the owner in
-allowlisted groups. `/tasks`, `/task N`, `/cost`, `/goals`, `/services` and
+allowlisted groups. Each owner command is recorded as a `command` bot event
+(`axe bot log`) with its name only, never its argument, so usage can be
+counted (owner msg #5899, task 2276). `/tasks`, `/task N`, `/cost`, `/goals`, `/services` and
 `/routines` are a read-only slice of the dashboard for when the owner has no
 web access (`owner_views.rs`): the bot's open tasks, one task's Outcome and
 latest notes, the whole install's spend over the Cost view's last 7 days
