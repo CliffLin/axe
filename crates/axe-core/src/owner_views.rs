@@ -264,25 +264,6 @@ pub fn cost_buttons(arg: &str) -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
-/// The web Cost view `/cost` with `arg` matches: its range, its bot and
-/// the breakdown shown (the owner split by default for the whole install).
-pub fn cost_web_query(arg: &str) -> String {
-    let (bot, split) = cost_arg(arg).unwrap_or_default();
-    match bot {
-        Some(name) => {
-            let mut q = format!("view=cost&days={COST_DAYS}&cost_bot={}", encode(name));
-            if let Some(s) = split {
-                q.push_str(&format!("&breakdown={s}"));
-            }
-            q
-        }
-        None => format!(
-            "view=cost&days={COST_DAYS}&breakdown={}",
-            split.unwrap_or("owner")
-        ),
-    }
-}
-
 /// `/cost`: the whole install's spend over the web Cost view's "Last 7 days"
 /// (UTC days, today included) at `now`, from the same aggregate. One line
 /// of headline (total, runs, how many have unknown usage, so the total is
@@ -292,7 +273,7 @@ pub fn cost_web_query(arg: &str) -> String {
 /// [`cost_buttons`]) the bars give way to that one breakdown: bot (its own
 /// runs plus the tasks it owns, [`usage::owner_bot`]), project, model or
 /// runtime. A run with unknown usage is counted, never shown as $0. No
-/// web link: Telegram adds a Web button where the install has one.
+/// web link (owner msg #5756).
 ///
 /// [`usage::owner_bot`]: crate::usage::owner_bot
 pub fn cost(conn: &Connection, arg: &str, now: i64) -> Result<String> {

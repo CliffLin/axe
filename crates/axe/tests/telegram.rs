@@ -5321,10 +5321,10 @@ fn read_only_views_reply_without_waking_the_bot() {
 
 /// `/cost` replies with the total and daily bars and a button per
 /// breakdown; a press edits that reply in place to the breakdown (with
-/// ‹ Total back), answered by the server with no bot wake. The Web cost
-/// button follows the board's switch: only with `[telegram] web_url`.
+/// ‹ Total back), answered by the server with no bot wake. No web button
+/// or link, with or without `[telegram] web_url` (owner msg #5756).
 #[test]
-fn cost_buttons_edit_the_reply_in_place_and_web_follows_web_url() {
+fn cost_buttons_edit_the_reply_in_place_with_no_web_button() {
     let cb = |label: &str, data: &str| json!({"text": label, "callback_data": data});
     let (bot, project, model, runtime, total) = (
         cb("Bot", "cost:owner"),
@@ -5343,7 +5343,7 @@ fn cost_buttons_edit_the_reply_in_place_and_web_follows_web_url() {
             .unwrap()
     };
 
-    // No web_url (a pilot install): breakdown buttons only.
+    // No web_url: breakdown buttons only.
     let rig = Rig::new();
     rig.stub.push(text_msg(500, 600, OWNER, OWNER, "/cost"));
     wait_for("/cost reply", 20, || rig.sent_to(OWNER).len() == 1);
@@ -5408,30 +5408,22 @@ fn cost_buttons_edit_the_reply_in_place_and_web_follows_web_url() {
          <b>By runtime</b>\n<code>claude  ?  1 run, 1 unknown</code>"
     );
 
-    // With web_url: a Web cost button under each state, to the matching
-    // breakdown; `/cost BOT` has no Bot breakdown.
+    // Even with web_url (the board's web links): no web button, and
+    // `/cost BOT` has no Bot breakdown.
     let rig = Rig::with(&format!("web_url = \"{WEB}/\"\n"));
     rig.stub.push(text_msg(500, 600, OWNER, OWNER, "/cost cos"));
     wait_for("/cost cos reply", 20, || rig.sent_to(OWNER).len() == 1);
     let sent = rig.sent_to(OWNER).remove(0);
-    let web = |q: &str| json!([{"text": "Web cost", "url": format!("{WEB}/?view=cost&days=7&cost_bot=cos{q}")}]);
     assert_eq!(
         sent["reply_markup"]["inline_keyboard"],
-        json!([[project, model, runtime], web("")])
+        json!([[project, model, runtime]])
     );
     let tg = last_out(&rig);
     rig.stub.push(press(501, tg, "cost:model"));
     wait_for("model breakdown", 20, || edits(&rig) == 1);
     assert_eq!(
         last_edit(&rig, tg).unwrap()["reply_markup"]["inline_keyboard"],
-        json!([[total, project, runtime], web("&breakdown=model")])
-    );
-    // The install view's Web cost opens the by-bot breakdown.
-    rig.stub.push(text_msg(502, 601, OWNER, OWNER, "/cost"));
-    wait_for("/cost reply", 20, || rig.sent_to(OWNER).len() == 2);
-    assert_eq!(
-        rig.sent_to(OWNER)[1]["reply_markup"]["inline_keyboard"][1],
-        json!([{"text": "Web cost", "url": format!("{WEB}/?view=cost&days=7&breakdown=owner")}])
+        json!([[total, project, runtime]])
     );
 }
 

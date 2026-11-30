@@ -200,8 +200,8 @@ breakdown: by bot, its own runs plus runs of the tasks it owns with the rest
 under `no bot`, or by project, model or runtime, top 5 plus "others";
 `/cost <bot>`: that bot's own runs only; owner msg #5744, task 2230), its
 goals as their pins show them, its services, and the routines it owns, each
-one message linking to the web page (`/cost`: a Web cost button, only with
-`[telegram] web_url`, like the board's). `/status` is a phone-sized summary: a
+one message linking to the web page (`/cost` has no web link or button,
+owner msg #5756). `/status` is a phone-sized summary: a
 bold headline with the bot's state and live run, wakes and the last run as a
 Taipei clock plus how far off, then its services and schedules, cron in words
 where it can (`cron_words`). An empty `/goals`, `/services` or `/routines`
