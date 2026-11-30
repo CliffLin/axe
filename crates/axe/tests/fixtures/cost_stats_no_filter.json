@@ -296,6 +296,32 @@
         "unknown_runs": 1
       }
     ],
+    "owner": [
+      {
+        "cache_read": 90,
+        "cache_write": 27,
+        "cost": 16.0,
+        "input": 9,
+        "key": "axe",
+        "known_runs": 1,
+        "output": 18,
+        "runs": 2,
+        "thinking": 4,
+        "unknown_runs": 1
+      },
+      {
+        "cache_read": 450,
+        "cache_write": 135,
+        "cost": 15.5,
+        "input": 45,
+        "key": "no bot",
+        "known_runs": 4,
+        "output": 90,
+        "runs": 6,
+        "thinking": 21,
+        "unknown_runs": 2
+      }
+    ],
     "project": [
       {
         "cache_read": 380,

@@ -213,25 +213,40 @@ fn usd(n: f64) -> String {
     }
 }
 
-/// `/cost`: bot `name`'s spend over the web Cost view's "Last 7 days" (UTC
-/// days, today included) at `now`, from the same aggregate, laid out like the
-/// goal pin: a bold headline (total and runs), then one monospace bar per
-/// day, newest first, scaled to the costliest day (a day with no spend shows
-/// an empty bar), with its amount and runs.
-pub fn cost(conn: &Connection, name: &str, web: Option<&str>, now: i64) -> Result<String> {
-    bot::get(conn, name)?;
+/// Rows each `/cost` breakdown shows, costliest first; the rest are `+N more`.
+const COST_ROWS: usize = 6;
+
+/// `/cost`: the whole install's spend over the web Cost view's "Last 7 days"
+/// (UTC days, today included) at `now`, from the same aggregate, laid out
+/// like the goal pin: a bold headline (total and runs), one monospace bar
+/// per day, newest first, scaled to the costliest day, then the same runs
+/// split by bot (its own runs plus the tasks it owns, [`usage::owner_bot`]),
+/// project, model and runtime. `/cost <bot>` (`arg`) is that bot's own runs
+/// only, without the splits. A run with unknown usage is counted, never
+/// shown as $0.
+///
+/// [`usage::owner_bot`]: crate::usage::owner_bot
+pub fn cost(conn: &Connection, arg: &str, web: Option<&str>, now: i64) -> Result<String> {
+    let name = arg.trim();
+    let bot = (!name.is_empty()).then_some(name);
+    if let Some(name) = bot {
+        bot::get(conn, name)?;
+    }
     let until = now.div_euclid(DAY) * DAY + DAY;
     let since = until - COST_DAYS * DAY;
     let query = CostQuery {
-        bot: Some(name),
+        bot,
         ..Default::default()
     };
     let stats = cost_stats(conn, since, until, None, &query)?;
     let total = &stats["total"];
     let runs = total["runs"].as_i64().unwrap_or(0);
+    let who = match bot {
+        Some(name) => format!("bot {}", escape(name)),
+        None => "axe".to_string(),
+    };
     let mut head = format!(
-        "bot {} cost, last {COST_DAYS} days: {}",
-        escape(name),
+        "{who} cost, last {COST_DAYS} days: {}",
         escape(&usd(total["cost"].as_f64().unwrap_or(0.0)))
     );
     if runs > 0 {
@@ -281,13 +296,74 @@ pub fn cost(conn: &Connection, name: &str, web: Option<&str>, now: i64) -> Resul
             );
             s.push_str(&format!("\n<code>{}</code>", escape(&line)));
         }
+        if bot.is_none() {
+            for (group, title) in [
+                ("owner", "By bot (its runs and the tasks it owns)"),
+                ("project", "By project"),
+                ("model", "By model"),
+                ("agent", "By runtime"),
+            ] {
+                s.push_str(&split(&stats["breakdowns"][group], title));
+            }
+        }
     }
-    s.push_str(&view_link(
-        web,
-        &format!("view=cost&days={COST_DAYS}&cost_bot={}", encode(name)),
-        "Open cost",
-    ));
+    let query = match bot {
+        Some(name) => format!("view=cost&days={COST_DAYS}&cost_bot={}", encode(name)),
+        None => format!("view=cost&days={COST_DAYS}&breakdown=owner"),
+    };
+    s.push_str(&view_link(web, &query, "Open cost"));
     Ok(s)
+}
+
+/// One `/cost` breakdown: a bold title, then a monospace line per key,
+/// costliest first (keys with only unknown usage last), its amount and runs.
+/// A key whose runs all have unknown usage shows `?` for its amount; one
+/// with some shows how many.
+fn split(rows: &Value, title: &str) -> String {
+    let mut rows: Vec<&Value> = rows
+        .as_array()
+        .map(|a| a.iter().collect())
+        .unwrap_or_default();
+    let num = |r: &Value, k: &str| r[k].as_i64().unwrap_or(0);
+    let cost = |r: &Value| r["cost"].as_f64().unwrap_or(0.0);
+    rows.sort_by(|a, b| {
+        (num(b, "known_runs") > 0)
+            .cmp(&(num(a, "known_runs") > 0))
+            .then(cost(b).total_cmp(&cost(a)))
+            .then(num(b, "runs").cmp(&num(a, "runs")))
+    });
+    let more = rows.len().saturating_sub(COST_ROWS);
+    rows.truncate(COST_ROWS);
+    let keys: Vec<String> = rows
+        .iter()
+        .map(|r| cap(r["key"].as_str().unwrap_or("?"), 18))
+        .collect();
+    let amounts: Vec<String> = rows
+        .iter()
+        .map(|r| {
+            if num(r, "known_runs") == 0 {
+                "?".to_string()
+            } else {
+                usd(cost(r))
+            }
+        })
+        .collect();
+    let kw = keys.iter().map(|k| k.chars().count()).max().unwrap_or(0);
+    let aw = amounts.iter().map(|a| a.chars().count()).max().unwrap_or(0);
+    let mut s = format!("\n<b>{}</b>", escape(title));
+    for ((r, key), amount) in rows.iter().zip(&keys).zip(&amounts) {
+        let runs = num(r, "runs");
+        let unknown = num(r, "unknown_runs");
+        let mut line = format!("{key:<kw$}  {amount:>aw$}  {runs} {}", plural(runs, "run"));
+        if unknown > 0 {
+            line.push_str(&format!(", {unknown} unknown"));
+        }
+        s.push_str(&format!("\n<code>{}</code>", escape(&line)));
+    }
+    if more > 0 {
+        s.push_str(&format!("\n+{more} more"));
+    }
+    s
 }
 
 /// `s` percent-encoded for a URL query value.

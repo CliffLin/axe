@@ -1060,3 +1060,47 @@ fn the_cost_endpoint_applies_filters_and_rejects_bad_breakdowns() {
     assert_eq!(s["filter_options"]["project"][2], "ops");
     assert_eq!(get("&breakdown=nope").err(), Some(true));
 }
+
+#[test]
+fn owner_counts_each_run_once_under_one_bot() {
+    assert_eq!(usage::owner_bot(Some("axe"), Some("bot:other")), "axe");
+    assert_eq!(usage::owner_bot(None, Some("bot:axe")), "axe");
+    assert_eq!(usage::owner_bot(None, Some("haojr")), usage::NO_BOT);
+    assert_eq!(usage::owner_bot(None, Some("bot:")), usage::NO_BOT);
+    assert_eq!(usage::owner_bot(None, None), usage::NO_BOT);
+
+    let (_d, c) = open();
+    cost_fixture(&c);
+    // Task 1 is bot axe's, task 2 a person's, task 3 nobody's.
+    c.execute("UPDATE tasks SET owner='bot:axe' WHERE id=1", [])
+        .unwrap();
+    c.execute("UPDATE tasks SET owner='haojr' WHERE id=2", [])
+        .unwrap();
+    let s = filtered(&c, CostQuery::default());
+    assert_consistent(&s);
+    let rows: Vec<(String, i64, i64, f64)> = s["breakdowns"]["owner"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            (
+                r["key"].as_str().unwrap().to_owned(),
+                r["runs"].as_i64().unwrap(),
+                r["unknown_runs"].as_i64().unwrap(),
+                r["cost"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    // axe: its two bot runs (16.0 and unknown) and task 1's runs (1.0, 2.5).
+    // no bot: tasks 2 and 3 (unknown, 4.0, 8.0 and a never-recorded run).
+    assert_eq!(
+        rows,
+        vec![
+            ("axe".to_owned(), 4, 1, 19.5),
+            (usage::NO_BOT.to_owned(), 4, 2, 12.0),
+        ]
+    );
+    // The install total is the sum of the bot splits.
+    assert_eq!(s["total"]["runs"], 8);
+    assert_eq!(cost_of(&s), 31.5);
+}

@@ -67,3 +67,11 @@ code gains no branches for them.
 Delivery statistics (`axe stats`, `flow.rs`) and run cost (`usage.rs`) are
 computed from the event log and run usage; the only recorded classifications
 are an escalation's class (`axe task escalate --class`) and a task's workload.
+
+Cost covers the whole install by default: the dashboard's Cost view and a
+bot's Telegram `/cost` (last 7 days) total every bot run and task run. Their
+split by bot counts each run once, under one bot: a bot's own runs plus the
+runs of tasks it owns (`--owner bot:<name>`), everything else under `no bot`
+(`usage::owner_bot`). `/cost` also splits by project, model and runtime; runs
+with unknown usage are counted, never shown as $0. `/cost <bot>` is that
+bot's own runs only.

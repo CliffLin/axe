@@ -502,12 +502,29 @@ struct RunFacts {
     ended: i64,
     task: Option<i64>,
     bot: Option<String>,
+    /// The bot the run's spend is attributed to ([`owner_bot`]).
+    owner: String,
+}
+
+/// The `owner` key of a run with no bot to attribute it to.
+pub const NO_BOT: &str = "no bot";
+
+/// The bot a run's spend belongs to, so each run counts once: a bot run is its
+/// bot's, a task run is the bot that owns the task (`bot:<name>`), anything
+/// else is [`NO_BOT`].
+pub fn owner_bot(bot: Option<&str>, task_owner: Option<&str>) -> String {
+    match (bot, task_owner.and_then(|o| o.strip_prefix("bot:"))) {
+        (Some(b), _) => b.to_owned(),
+        (None, Some(b)) if !b.is_empty() => b.to_owned(),
+        _ => NO_BOT.to_owned(),
+    }
 }
 
 fn load_runs(conn: &Connection, since: i64, until: i64) -> Result<Vec<RunFacts>> {
     let mut out = Vec::new();
     let mut tasks = conn.prepare(
-        "SELECT id, project, agent, mode, ended_at, task_id FROM runs WHERE ended_at IS NOT NULL",
+        "SELECT r.id, r.project, r.agent, r.mode, r.ended_at, r.task_id, t.owner
+         FROM runs r LEFT JOIN tasks t ON t.id=r.task_id WHERE r.ended_at IS NOT NULL",
     )?;
     let mut rows = tasks.query([])?;
     while let Some(r) = rows.next()? {
@@ -522,6 +539,7 @@ fn load_runs(conn: &Connection, since: i64, until: i64) -> Result<Vec<RunFacts>>
                 ended,
                 task: Some(r.get(5)?),
                 bot: None,
+                owner: owner_bot(None, r.get::<_, Option<String>>(6)?.as_deref()),
             });
         }
     }
@@ -533,6 +551,7 @@ fn load_runs(conn: &Connection, since: i64, until: i64) -> Result<Vec<RunFacts>>
     while let Some(r) = rows.next()? {
         let ended = epoch(&r.get::<_, String>(4)?)?;
         if ended >= since && ended < until {
+            let bot: String = r.get(5)?;
             out.push(RunFacts {
                 kind: "bot",
                 id: r.get(0)?,
@@ -541,7 +560,8 @@ fn load_runs(conn: &Connection, since: i64, until: i64) -> Result<Vec<RunFacts>>
                 mode: r.get(3)?,
                 ended,
                 task: None,
-                bot: Some(r.get(5)?),
+                owner: owner_bot(Some(&bot), None),
+                bot: Some(bot),
             });
         }
     }
@@ -814,9 +834,10 @@ pub fn goal_costs(conn: &Connection, since: i64, until: i64) -> Result<HashMap<S
 }
 
 /// Every dimension the Cost view breaks down by; each is a valid `breakdown`.
-pub const BREAKDOWNS: [&str; 16] = [
-    "project", "source", "bot", "routine", "workload", "wake", "agent", "model", "mode", "cache",
-    "context", "outcome", "day", "week", "kind", "goal",
+/// `owner` is [`owner_bot`]: each run counted once, under one bot or [`NO_BOT`].
+pub const BREAKDOWNS: [&str; 17] = [
+    "owner", "project", "source", "bot", "routine", "workload", "wake", "agent", "model", "mode",
+    "cache", "context", "outcome", "day", "week", "kind", "goal",
 ];
 
 /// Splits every series bucket always carries; `breakdown` adds one more.
@@ -937,7 +958,8 @@ pub fn cost_stats(
             RunGoal::One(g) => g,
             RunGoal::Mixed(_) => MIXED_GOALS.to_owned(),
         };
-        let dims: [(&'static str, String); 15] = [
+        let dims: [(&'static str, String); 16] = [
+            ("owner", run.owner.clone()),
             ("project", run.project.clone()),
             ("source", source.to_owned()),
             (
