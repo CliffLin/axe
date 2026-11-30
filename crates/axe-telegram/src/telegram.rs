@@ -99,6 +99,9 @@ pub const OWNER_COMMANDS: [(&str, &str); 13] = [
         "A sign-in link to the web portal (works once, 10 min)",
     ),
 ];
+/// The bot event kind recorded for each owner command, body
+/// `{"command": NAME}`: the name only, no argument.
+pub const COMMAND_EVENT: &str = "command";
 /// The owner command that replies with a web login link; it is in the menu
 /// and answers with a link only when `[telegram] web_login` is on.
 pub const WEB_COMMAND: &str = "web";
@@ -2270,6 +2273,11 @@ impl Gateway {
         cmd: &str,
         arg: &str,
     ) -> Result<()> {
+        // A `command` bot event per owner command, for usage counts: the
+        // name only, never its argument (an argument can be message content).
+        if let Err(e) = store.bot_event(&b.name(), actor, COMMAND_EVENT, &json!({"command": cmd})) {
+            eprintln!("telegram: bot {}: record /{cmd}: {e:#}", b.name());
+        }
         if cmd == "runtimes" {
             self.runtimes_reply(b, store, chat, Some(tg_id), m["message_thread_id"].as_i64());
             return Ok(());

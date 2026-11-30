@@ -30,6 +30,11 @@ lines it writes for you, with what needs your decision first. Heavy work it hand
 | `axe bot set NAME …` | Change identity, conduct, repos or runtime (with `--why`) |
 | `axe bot pause` / `resume` / `stop` / `reset` | Control its runs and session |
 
+Telegram owner commands (`/status`, `/node`, `/cost`, `/runtimes`,
+`/board`, ...) are answered by the server without waking the bot. Each one is
+recorded in `axe bot log NAME` as a `command` event with the command name
+only, never its argument.
+
 The bot protocol (runs, wakes, memory, authority, Telegram) is built in;
 bundles in the [store](store.md) only add opinions.
 

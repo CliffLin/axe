@@ -1874,13 +1874,32 @@ fn owner_commands_are_handled_without_waking_the_bot() {
         .unwrap();
     assert_eq!(state, "active");
     let kinds: Vec<String> = conn
-        .prepare("SELECT kind FROM bot_events WHERE actor='owner' ORDER BY id")
+        .prepare("SELECT kind FROM bot_events WHERE actor='owner' AND kind!='command' ORDER BY id")
         .unwrap()
         .query_map([], |r| r.get(0))
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(kinds, ["stop", "pause", "resume"]);
+    // Every command is counted, a failed one too, by name only: never
+    // its argument.
+    let counted: Vec<String> = conn
+        .prepare("SELECT body FROM bot_events WHERE actor='owner' AND kind='command' ORDER BY id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(
+        counted,
+        [
+            r#"{"command":"status"}"#,
+            r#"{"command":"stop"}"#,
+            r#"{"command":"pause"}"#,
+            r#"{"command":"resume"}"#,
+            r#"{"command":"reset"}"#,
+        ]
+    );
     assert!(
         rig.stub.calls("setMessageReaction").is_empty(),
         "commands are answered, not acked"
@@ -5822,12 +5841,14 @@ fn runtimes_log_in_first_then_set_the_bots_primary_and_backup() {
 
 /// The owner's actions on bot `cos` since event `after`, as the core
 /// records them: event kind and body, then queued wakes' kind and note,
-/// with actor, time and Telegram-only keys left out.
+/// with actor, time and Telegram-only keys left out (the `command` usage
+/// event is Telegram's own).
 fn owner_trace(rig: &Rig, after: i64) -> Vec<(String, Value)> {
     let conn = rig.db();
     let mut out: Vec<(String, Value)> = conn
         .prepare(
-            "SELECT kind, body FROM bot_events WHERE id > ?1 AND actor != 'system' ORDER BY id",
+            "SELECT kind, body FROM bot_events WHERE id > ?1 AND actor != 'system'
+             AND kind != 'command' ORDER BY id",
         )
         .unwrap()
         .query_map([after], |r| {
