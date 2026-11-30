@@ -2025,6 +2025,15 @@ fn telegram_config_is_validated() {
         assert_eq!(w.len(), 1, "{old}");
         assert!(w[0].contains("[telegram.retro] is ignored"), "{}", w[0]);
     }
+    // The retired web_url (the board pin's Web board button) still loads,
+    // with a warning.
+    let t = Config::parse(&base("web_url = \"http://portal.example/\"\n"))
+        .unwrap()
+        .telegram
+        .unwrap();
+    let w = t.warnings();
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].contains("web_url is ignored"), "{}", w[0]);
     assert!(
         Config::parse("").unwrap().telegram.is_none(),
         "disabled when absent"
@@ -2542,35 +2551,48 @@ fn escalate(rig: &Rig, id: &str) {
     ]);
 }
 
-/// Without `[telegram] web_url` the pin has no Web board button, though
-/// `[blobs] public_url` is set (pilot installs whose owner has no web
-/// access, task 2088); with it, the button opens the bot's Board tab there.
+/// The board pin has no buttons (task 2234), with or without the retired
+/// `[telegram] web_url`, which still loads. A pin sent with buttons loses
+/// them on its next edit.
 #[test]
-fn the_board_links_the_web_only_with_a_web_url() {
-    let keyboard = |rig: &Rig| {
-        let (_, pin_tg) = make_board(rig);
-        board_ok(rig, &["add", "Log retention cap"]);
-        wait_board(rig, "item on the pin", |t| {
-            t.contains("☐ Log retention cap")
+fn the_board_pin_has_no_buttons() {
+    for rig in [
+        Rig::new(),
+        Rig::with("web_url = \"http://portal.example/\"\n"),
+    ] {
+        let (pin, pin_tg) = make_board(&rig);
+        // As a pin sent before the buttons went: its key held a keyboard.
+        rig.db()
+            .execute(
+                "UPDATE bot_messages SET flags=json_set(flags,'$.board_key',?1) WHERE id=?2",
+                rusqlite::params![
+                    r#"x\n{"inline_keyboard":[[{"text":"Web board","url":"http://portal.example/"}]]}"#,
+                    pin
+                ],
+            )
+            .unwrap();
+        board_ok(&rig, &["add", "Log retention cap"]);
+        board_ok(&rig, &["add", "Pick one", "--section", "Decide"]);
+        let (_, _, t, _) = wait_board(&rig, "items on the pin", |t| {
+            t.contains("☐ Log retention cap") && t.contains("1. ☐ Pick one")
         });
-        last_edit(rig, pin_tg).unwrap()["reply_markup"]["inline_keyboard"].clone()
-    };
-    let tick = json!([{"text": "☑ Mark done…", "callback_data": "brd:m:tick"}]);
-    let rig = Rig::new();
-    assert_eq!(keyboard(&rig), json!([tick]));
-    let rig = Rig::with("web_url = \"http://portal.example/\"\n");
-    assert_eq!(
-        keyboard(&rig),
-        json!([
-            tick,
-            [{"text": "Web board", "url": "http://portal.example/?bot=cos&tab=board"}],
-        ])
-    );
+        assert!(!t.contains("web board"), "{t}");
+        let edit = last_edit(&rig, pin_tg).unwrap();
+        assert_eq!(
+            edit["reply_markup"],
+            json!({"inline_keyboard": []}),
+            "{edit}"
+        );
+        assert!(board_sends(&rig)
+            .iter()
+            .all(|p| p.get("reply_markup").is_none()
+                || p["reply_markup"] == json!({"inline_keyboard": []})));
+    }
 }
 
 #[test]
 fn the_board_is_one_silent_pin_per_chat_edited_in_place() {
-    let rig = Rig::with(&format!("web_url = \"{WEB}/\"\n"));
+    let rig = Rig::new();
     rig.srv().ok(&["bot", "subscribe", "cos", "--why", "test"]);
     let (pin, pin_tg) = make_board(&rig);
     let sent = board_sends(&rig);
@@ -2628,141 +2650,70 @@ fn the_board_is_one_silent_pin_per_chat_edited_in_place() {
     assert_eq!(id, pin, "edited, not posted again");
     assert!(flags_of(&rig, card)["pinned"].is_null());
     let edit = last_edit(&rig, pin_tg).unwrap();
-    assert_eq!(
-        edit["reply_markup"]["inline_keyboard"],
-        json!([
-            [{"text": "1", "callback_data": format!("brd:j:card:{card}")}],
-            [
-                {"text": "☑ Mark done…", "callback_data": "brd:m:tick"},
-                {"text": "⏸ Park…", "callback_data": "brd:m:park"},
-            ],
-            [{"text": "Web board", "url": format!("{WEB}/?bot=cos&tab=board")}],
-        ])
-    );
+    assert_eq!(edit["reply_markup"], json!({"inline_keyboard": []}));
     let show = board_ok(&rig, &["show"]);
     assert!(show.contains("Decide\n  1. item 2  Which one?\n"), "{show}");
 
-    // 1: a reply to the card, so a tap jumps to it.
-    rig.stub
-        .push(press(400, pin_tg, &format!("brd:j:card:{card}")));
-    rig.stub.wait_confirmed(400);
-    let card_tg = tg_id(&rig, card);
-    wait_for("jump reply", 20, || {
-        rig.sent_to(OWNER)
-            .iter()
-            .any(|p| p["reply_parameters"]["message_id"] == card_tg)
-    });
-    // Mark done…: a picker of open items, each labelled with its text, in
-    // place of the buttons. It stays open while items are left, so each
-    // further tick is one tap, and closes by itself after the last one.
-    board_ok(&rig, &["add", "Contract"]);
-    wait_board(&rig, "second item", |t| t.contains("☐ Contract"));
+    // A press on a button of a pin sent before they were removed: a toast,
+    // no change and no wake.
     rig.stub.push(press(401, pin_tg, "brd:m:tick"));
     rig.stub.wait_confirmed(401);
-    wait_for("tick picker", 20, || {
-        last_edit(&rig, pin_tg).is_some_and(|e| {
-            e["reply_markup"]["inline_keyboard"]
-                == json!([
-                    [{"text": "☑ Log retention cap", "callback_data": "brd:d:1"}],
-                    [{"text": "☑ Contract", "callback_data": "brd:d:3"}],
-                    [{"text": "‹ Back", "callback_data": "brd:m:"}],
-                ])
-        })
+    wait_for("no-buttons toast", 20, || {
+        rig.stub
+            .calls("answerCallbackQuery")
+            .iter()
+            .any(|c| c.params["text"] == axe::tg_board::NO_BUTTONS)
     });
-    rig.stub.push(press(402, pin_tg, "brd:d:1"));
-    rig.stub.wait_confirmed(402);
-    wait_board(&rig, "ticked item", |t| {
-        t.contains("\n\n<b>Done today</b>\n☑ <s>Log retention cap</s>")
-    });
-    wait_for("picker still open", 20, || {
-        last_edit(&rig, pin_tg).is_some_and(|e| {
-            e["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "brd:d:3"
-        })
-    });
-    rig.stub.push(press(403, pin_tg, "brd:d:3"));
-    rig.stub.wait_confirmed(403);
-    wait_for("main buttons again", 20, || {
-        last_edit(&rig, pin_tg)
-            .is_some_and(|e| e["reply_markup"]["inline_keyboard"][0][0]["text"] == "1")
-    });
-    // Park…: the Decide line moves to Review, its card closes, and the bot
-    // is asked for a doc.
-    rig.stub.push(press(404, pin_tg, "brd:m:park"));
-    rig.stub.wait_confirmed(404);
-    rig.stub
-        .push(press(405, pin_tg, &format!("brd:p:card:{card}")));
-    rig.stub.wait_confirmed(405);
-    let (_, _, t, _) = wait_board(&rig, "parked", |t| {
-        t.contains("<b>Review</b>\n☐ Which one?")
-    });
-    assert!(!t.contains("<b>Decide</b>"), "{t}");
-    wait_for("parked card closed", 20, || {
-        flags_of(&rig, card)["parked_cleared"] == true
-    });
-    assert_eq!(flags_of(&rig, card)["closed"], "parked for review");
     let wakes = bot::wakes(&rig.db(), "cos", true, 50).unwrap();
-    let park_wake: i64 = rig
-        .db()
-        .query_row(
-            "SELECT COUNT(*) FROM bot_wakes WHERE key='wake:board-park-2'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(park_wake, 1, "{wakes:?}");
     assert!(
         wakes.iter().all(|w| w.kind != "button"),
-        "board presses never wake: {wakes:?}"
-    );
-    let toasts: Vec<String> = rig
-        .stub
-        .calls("answerCallbackQuery")
-        .iter()
-        .map(|c| c.params["text"].as_str().unwrap().to_string())
-        .collect();
-    assert!(
-        toasts.contains(&"Done: Log retention cap".to_string()),
-        "{toasts:?}"
-    );
-    assert!(
-        toasts.contains(&"Parked for review: Which one?".to_string()),
-        "{toasts:?}"
+        "an old board press never wakes: {wakes:?}"
     );
     assert_eq!(board_sends(&rig).len(), 1, "one board message throughout");
 }
 
 #[test]
-fn pin_and_buttons_are_set_per_chat() {
+fn the_pin_is_set_per_chat() {
     let rig = Rig::new();
     let (pin, pin_tg) = make_board(&rig);
     board_ok(&rig, &["add", "Contract"]);
     wait_board(&rig, "item", |t| t.contains("Contract"));
+    // The retired button switch says it is gone.
     rig.stub
         .push(text_msg(500, 600, OWNER, OWNER, "/board buttons off"));
     rig.stub.wait_confirmed(500);
-    wait_for("keyboard gone", 20, || {
-        last_edit(&rig, pin_tg).is_some_and(|e| e["reply_markup"] == json!({"inline_keyboard": []}))
-    });
     wait_for("reply", 20, || {
         rig.sent_to(OWNER).iter().any(|p| {
             p["parse_mode"] == "HTML"
                 && p["text"].as_str().is_some_and(|t| {
-                    t == "<b>Board in this chat</b>\n\
-                          Pin: on\n\
-                          <b>Buttons: off</b> (changed)\n\
-                          Repost: weekdays 10:00 UTC\n\
-                          \n\
-                          <b>Change</b>\n\
-                          <code>/board pin on|off</code>\n\
-                          <code>/board buttons on|off</code>\n\
-                          <code>/board repost off|CRON</code>"
+                    t.starts_with("<b>/board buttons is removed</b>\n")
+                        && t.ends_with(
+                            "<b>Change</b>\n\
+                             <code>/board pin on|off</code>\n\
+                             <code>/board repost off|CRON</code>",
+                        )
                 })
+        })
+    });
+    rig.stub.push(text_msg(504, 604, OWNER, OWNER, "/board"));
+    rig.stub.wait_confirmed(504);
+    wait_for("settings", 20, || {
+        rig.sent_to(OWNER).iter().any(|p| {
+            p["text"].as_str().is_some_and(|t| {
+                t == "<b>Board in this chat</b>\n\
+                      Pin: on\n\
+                      Repost: weekdays 10:00 UTC\n\
+                      \n\
+                      <b>Change</b>\n\
+                      <code>/board pin on|off</code>\n\
+                      <code>/board repost off|CRON</code>"
+            })
         })
     });
     // Pin off: unpinned, edited to a pointer, and nothing more there.
     rig.stub
-        .push(text_msg(501, 601, OWNER, OWNER, "/board pin off"));
-    rig.stub.wait_confirmed(501);
+        .push(text_msg(505, 605, OWNER, OWNER, "/board pin off"));
+    rig.stub.wait_confirmed(505);
     wait_for("pin retired", 20, || {
         flags_of(&rig, pin)["board_view"].is_null()
     });
@@ -2781,20 +2732,18 @@ fn pin_and_buttons_are_set_per_chat() {
     assert_eq!(board_sends(&rig).len(), 1);
     // Pin on again: a new pin. The views are listed by the CLI.
     rig.stub
-        .push(text_msg(502, 602, OWNER, OWNER, "/board pin on"));
-    rig.stub.wait_confirmed(502);
+        .push(text_msg(506, 606, OWNER, OWNER, "/board pin on"));
+    rig.stub.wait_confirmed(506);
     let (again, _, _, _) = wait_board(&rig, "pin again", |t| t.contains("More"));
     assert_ne!(again, pin);
     let views: Value = serde_json::from_str(&board_ok(&rig, &["view"])).unwrap();
     assert_eq!(views.as_array().unwrap().len(), 1, "{views}");
-    assert_eq!(
-        (&views[0]["pin"], &views[0]["keyboard"]),
-        (&json!(true), &json!(false))
-    );
+    assert_eq!(views[0]["pin"], json!(true));
+    assert!(views[0].get("keyboard").is_none(), "{views}");
     // An unknown /board word gets the usage.
     rig.stub
-        .push(text_msg(503, 603, OWNER, OWNER, "/board sideways"));
-    rig.stub.wait_confirmed(503);
+        .push(text_msg(507, 607, OWNER, OWNER, "/board sideways"));
+    rig.stub.wait_confirmed(507);
     wait_for("usage", 20, || {
         rig.sent_to(OWNER).iter().any(|p| {
             p["text"].as_str().is_some_and(|t| {
@@ -5408,8 +5357,8 @@ fn cost_buttons_edit_the_reply_in_place_with_no_web_button() {
          <b>By runtime</b>\n<code>claude  ?  1 run, 1 unknown</code>"
     );
 
-    // Even with web_url (the board's web links): no web button, and
-    // `/cost BOT` has no Bot breakdown.
+    // Even with the retired web_url: no web button, and `/cost BOT` has no
+    // Bot breakdown.
     let rig = Rig::with(&format!("web_url = \"{WEB}/\"\n"));
     rig.stub.push(text_msg(500, 600, OWNER, OWNER, "/cost cos"));
     wait_for("/cost cos reply", 20, || rig.sent_to(OWNER).len() == 1);
@@ -6257,48 +6206,42 @@ fn runtime_login_from_the_api_sends_the_sealed_form() {
     );
 }
 
-/// A press acts as the sender verified as the owner (task 2076, P5): a
-/// stranger's press on the board is refused and changes nothing; the
-/// owner's is logged as `owner` with session `tg:<user id>`.
+/// A press is checked against the owner first (task 2076, P5): a
+/// stranger's press on the board pin is refused; the owner's press on a
+/// retired board button only gets a toast and changes nothing.
 #[test]
-fn a_press_acts_as_the_verified_owner_with_its_session() {
+fn a_board_press_is_checked_against_the_owner() {
     let rig = Rig::new();
     let (_, pin_tg) = make_board(&rig);
     board_ok(&rig, &["add", "Log retention cap"]);
     wait_board(&rig, "item on the pin", |t| {
         t.contains("☐ Log retention cap")
     });
-    let board_events = || -> Vec<(String, Option<String>, String)> {
+    let board_events = || -> i64 {
         rig.db()
-            .prepare("SELECT actor, session, body FROM bot_events WHERE kind='board' ORDER BY id")
-            .unwrap()
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
-            .unwrap()
-            .collect::<Result<_, _>>()
+            .query_row(
+                "SELECT COUNT(*) FROM bot_events WHERE kind='board'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap()
     };
-    let before = board_events().len();
+    let before = board_events();
 
     let mut stranger = press(500, pin_tg, "brd:d:1");
     stranger["callback_query"]["from"] = user(STRANGER);
     rig.stub.push(stranger);
     rig.stub.wait_confirmed(500);
     assert_eq!(rig.events("security_drop").len(), 1);
-    assert_eq!(
-        board_events().len(),
-        before,
-        "a refused press changes nothing"
-    );
-    assert!(board_ok(&rig, &["show"]).contains("Log retention cap"));
 
     rig.stub.push(press(501, pin_tg, "brd:d:1"));
     rig.stub.wait_confirmed(501);
-    wait_board(&rig, "ticked item", |t| {
-        t.contains("<s>Log retention cap</s>")
+    wait_for("toast", 20, || {
+        rig.stub
+            .calls("answerCallbackQuery")
+            .iter()
+            .any(|c| c.params["text"] == axe::tg_board::NO_BUTTONS)
     });
-    let events = board_events();
-    let (actor, session, body) = events.last().unwrap();
-    assert!(body.contains("\"done\""), "{body}");
-    assert_eq!(actor, "owner");
-    assert_eq!(session.as_deref(), Some(format!("tg:{OWNER}").as_str()));
+    assert_eq!(board_events(), before, "a press changes nothing");
+    assert!(board_ok(&rig, &["show"]).contains("Log retention cap"));
 }

@@ -25,7 +25,7 @@ use crate::bot::{self, NewMessage};
 use crate::config;
 pub use crate::core::Axe;
 use crate::db::{Actor, Forbidden};
-use crate::tg_board::{self, Press};
+use crate::tg_board;
 use crate::transcribe;
 
 pub use crate::channel::{
@@ -98,7 +98,7 @@ pub const OWNER_COMMANDS: [(&str, &str); 16] = [
     ("runtimes", "Agent runtimes and their logins"),
     (
         "board",
-        "This chat's board pin: /board pin|buttons on|off, /board repost off|CRON",
+        "This chat's board pin: /board pin on|off, /board repost off|CRON",
     ),
     (
         "web",
@@ -589,9 +589,6 @@ pub struct TgBot {
     id: Mutex<Option<i64>>,
     /// The server's public URL, for the goal pins' links to the web goal page.
     web: Option<String>,
-    /// `[telegram] web_url`: the web portal the board pin links to (its Web
-    /// board button and "+N more"); `None`: no such links.
-    board_web: Option<String>,
     /// `[telegram] web_login`: `/web` replies with a login link.
     web_login: bool,
 }
@@ -780,7 +777,6 @@ impl Gateway {
                     username: Mutex::new(None),
                     id: Mutex::new(None),
                     web: web.clone(),
-                    board_web: cfg.web_url.clone(),
                     web_login: cfg.web_login,
                 }),
             );
@@ -1279,7 +1275,9 @@ impl Gateway {
         let tg_msg = cq["message"]["message_id"].as_i64();
         if let Some(t) = tg_msg {
             let q = cq["id"].as_str();
-            if self.board_press(b, store, &actor, chat, thread, t, &data, q)? {
+            if data.starts_with(tg_board::PREFIX) {
+                // A button of a board pin sent before they were removed.
+                self.toast(b, q, tg_board::NO_BUTTONS);
                 return Ok(());
             }
             if self.retro_press(b, store, &actor, chat, t, &data, q)? {
@@ -1338,136 +1336,8 @@ impl Gateway {
         Ok(())
     }
 
-    /// A press on a board button ([`tg_board::Press`]), on the pin or on a
-    /// card's Park button: handled here, with no bot wake (a Park asks the
-    /// bot for its doc). False when the data is not a board button.
-    #[allow(clippy::too_many_arguments)]
-    fn board_press(
-        &self,
-        b: &TgBot,
-        store: &dyn Axe,
-        actor: &Actor,
-        chat: i64,
-        thread: Option<i64>,
-        tg_msg: i64,
-        data: &str,
-        query: Option<&str>,
-    ) -> Result<bool> {
-        let Some(press) = Press::parse(data) else {
-            return Ok(false);
-        };
-        let name = b.name();
-        let pressed = store.message_at(&name, chat, tg_msg)?;
-        let pin = pressed.as_ref().filter(|m| m.flags["board_view"].is_i64());
-        let r: Result<String> = (|| match press {
-            Press::Menu(menu) => {
-                let Some(m) = pin else {
-                    return Ok("This board was replaced; use the pinned one".to_string());
-                };
-                store.set_flag(m.id, "$.board_menu", json!(menu))?;
-                Ok(match menu.as_deref() {
-                    Some("tick") => "Tap an item to mark it done; ‹ Back when finished".into(),
-                    Some(_) => "Tap a decision to park it for review; ‹ Back to cancel".into(),
-                    None => "Board".into(),
-                })
-            }
-            // The picker stays open, so ticking several items is one tap
-            // each; it closes by itself when no open item is left.
-            Press::Done(id) => {
-                let i = store.board_state(actor, &name, id, "done", "ticked on the board")?;
-                Ok(format!("Done: {}", i.text))
-            }
-            Press::Park(kind, id) => {
-                let mut p = board::Park::default();
-                match (kind.as_str(), &pressed) {
-                    ("item", _) => p.item = Some(id),
-                    ("card", _) => p.card = Some(id),
-                    // A Park button on a card closes that card too.
-                    (_, Some(m)) if pin.is_none() && m.flags["task"].as_i64() == Some(id) => {
-                        p.card = Some(m.id)
-                    }
-                    _ => p.task = Some(id),
-                }
-                let i = store.board_park(actor, &name, &p, true)?;
-                if let Some(m) = pin {
-                    store.set_flag(m.id, "$.board_menu", Value::Null)?;
-                }
-                Ok(format!("Parked for review: {}", i.text))
-            }
-            Press::Jump(kind, id) => self.board_jump(b, store, chat, thread, &kind, id),
-        })();
-        let text = r.unwrap_or_else(|e| format!("{e:#}"));
-        self.toast(b, query, &truncate(&text, TOAST_LIMIT));
-        Ok(true)
-    }
-
-    /// Jumps to Decide line `kind:id` from the board: a reply to its card,
-    /// so a tap scrolls to it; a task gets its link; a line with neither is
-    /// shown in the toast.
-    fn board_jump(
-        &self,
-        b: &TgBot,
-        store: &dyn Axe,
-        chat: i64,
-        thread: Option<i64>,
-        kind: &str,
-        id: i64,
-    ) -> Result<String> {
-        let name = b.name();
-        if kind == "card" {
-            let m = store.message(&name, id)?;
-            let mut p = json!({"chat_id": m.chat_id, "text": "↑ This one",
-                "reply_parameters": {"message_id": m.message_id, "allow_sending_without_reply": true}});
-            if let Some(t) = m.thread_id {
-                p["message_thread_id"] = json!(t);
-            }
-            let sent = b.paced(store, m.chat_id, || b.api.call("sendMessage", &p))?;
-            record_out(
-                store,
-                &name,
-                &sent,
-                "text",
-                "↑ This one",
-                Some(m.id),
-                json!([]),
-                json!({"system": true}),
-            )?;
-            return Ok("Replied to that card".into());
-        }
-        if kind == "item" {
-            let i = store
-                .board_items(&name)?
-                .into_iter()
-                .find(|i| i.id == id)
-                .context("that line is no longer on the board")?;
-            return Ok(i.text);
-        }
-        let link = b
-            .web
-            .as_deref()
-            .map(|w| format!(" {}/?task={id}", w.trim_end_matches('/')))
-            .unwrap_or_default();
-        let text = format!("Task #{id}.{link}");
-        let mut p = json!({"chat_id": chat, "text": text});
-        if let Some(t) = thread {
-            p["message_thread_id"] = json!(t);
-        }
-        let sent = b.paced(store, chat, || b.api.call("sendMessage", &p))?;
-        record_out(
-            store,
-            &name,
-            &sent,
-            "text",
-            &text,
-            None,
-            json!([]),
-            json!({"system": true}),
-        )?;
-        Ok(format!("Task #{id}"))
-    }
-
     /// `/board` in a chat: this chat's view, or a change to it (`pin on|off`,
-    /// `buttons on|off`, `repost off|CRON`).
+    /// `repost off|CRON`). The retired `buttons` setting says it is gone.
     fn board_command(
         &self,
         b: &TgBot,
@@ -1492,10 +1362,7 @@ impl Gateway {
                 e.pin = onoff(w);
                 Some("pin")
             }
-            (Some("buttons"), w) if onoff(w).is_some() => {
-                e.keyboard = onoff(w);
-                Some("buttons")
-            }
+            (Some("buttons"), _) => return Ok(board_no_buttons()),
             (Some("repost"), Some(_)) => {
                 e.repost = Some(words[1..].join(" "));
                 Some("repost")
@@ -3359,14 +3226,10 @@ fn view_pin(
         _ => day,
     };
     let model = store.board(&name, Some(since), web)?;
-    let menu = cur.and_then(|m| m.flags["board_menu"].as_str());
-    let board_web = b.board_web.as_deref();
-    let text = tg_board::render(&model, t, tz, board_web);
-    let kb = if v.keyboard {
-        tg_board::keyboard(&model, menu, board_web)
-    } else {
-        json!({"inline_keyboard": []})
-    };
+    let text = tg_board::render(&model, t, tz);
+    // No buttons: an edit with an empty keyboard clears those of a pin
+    // sent before they were removed (its key changes).
+    let kb = json!({"inline_keyboard": []});
     let key = format!("{text}\n{kb}");
     let due = match (cur, posted) {
         (Some(m), Some(p)) => {
@@ -3585,16 +3448,24 @@ fn truncate(s: &str, limit: usize) -> String {
 }
 
 /// The `/board` commands, one per line, for its replies.
-const BOARD_CHANGE: &str = "<b>Change</b>\n<code>/board pin on|off</code>\n<code>/board buttons on|off</code>\n<code>/board repost off|CRON</code>";
+const BOARD_CHANGE: &str =
+    "<b>Change</b>\n<code>/board pin on|off</code>\n<code>/board repost off|CRON</code>";
 
 /// `/board` with words it does not read (HTML).
 fn board_usage() -> String {
     format!("<b>/board: unknown setting</b>\n\n{BOARD_CHANGE}")
 }
 
+/// `/board buttons ...`: the setting is removed, the pin has no buttons.
+fn board_no_buttons() -> String {
+    format!(
+        "<b>/board buttons is removed</b>\nThe board pin has no buttons: to tick or park a line, tell the bot.\n\n{BOARD_CHANGE}"
+    )
+}
+
 /// A chat's board settings (HTML): a headline, one setting per line (the
 /// repost cron in words when it can be, in the bot's time zone), then the
-/// commands. `changed` (`pin`, `buttons` or `repost`) marks its line.
+/// commands. `changed` (`pin` or `repost`) marks its line.
 fn board_reply(v: &board::View, tz: &str, changed: Option<&str>) -> String {
     let onoff = |b: bool| if b { "on" } else { "off" }.to_string();
     let repost = v.repost.as_deref().map_or("off".to_string(), |r| {
@@ -3603,11 +3474,7 @@ fn board_reply(v: &board::View, tz: &str, changed: Option<&str>) -> String {
         format!("{when} {}", tz_words(tz))
     });
     let mut out = String::from("<b>Board in this chat</b>\n");
-    for (key, label, value) in [
-        ("pin", "Pin", onoff(v.pin)),
-        ("buttons", "Buttons", onoff(v.keyboard)),
-        ("repost", "Repost", repost),
-    ] {
+    for (key, label, value) in [("pin", "Pin", onoff(v.pin)), ("repost", "Repost", repost)] {
         if changed == Some(key) {
             out.push_str(&format!("<b>{label}: {value}</b> (changed)\n"));
         } else {
@@ -3795,14 +3662,13 @@ impl TgBot {
 mod tests {
     use super::*;
 
-    fn view(pin: bool, keyboard: bool, repost: Option<&str>) -> board::View {
+    fn view(pin: bool, repost: Option<&str>) -> board::View {
         board::View {
             id: 1,
             channel: "telegram".into(),
             chat_id: 1,
             thread_id: 0,
             pin,
-            keyboard,
             repost: repost.map(String::from),
             created_at: String::new(),
             updated_at: String::new(),
@@ -3812,22 +3678,20 @@ mod tests {
     #[test]
     fn board_reply_puts_one_setting_per_line_in_words() {
         assert_eq!(
-            board_reply(&view(true, true, Some("0 10 * * 1-5")), "Asia/Taipei", None),
+            board_reply(&view(true, Some("0 10 * * 1-5")), "Asia/Taipei", None),
             "<b>Board in this chat</b>\n\
              Pin: on\n\
-             Buttons: on\n\
              Repost: weekdays 10:00 Taipei time\n\
              \n\
              <b>Change</b>\n\
              <code>/board pin on|off</code>\n\
-             <code>/board buttons on|off</code>\n\
              <code>/board repost off|CRON</code>"
         );
-        let off = board_reply(&view(false, true, None), "Asia/Taipei", Some("pin"));
-        assert!(off.contains("<b>Pin: off</b> (changed)\nButtons: on\nRepost: off\n"));
+        let off = board_reply(&view(false, None), "Asia/Taipei", Some("pin"));
+        assert!(off.contains("<b>Pin: off</b> (changed)\nRepost: off\n"));
         // A cron with no words stays raw, escaped.
         let raw = board_reply(
-            &view(true, true, Some("5 4 1-7 * 1")),
+            &view(true, Some("5 4 1-7 * 1")),
             "America/New_York",
             Some("repost"),
         );

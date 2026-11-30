@@ -821,11 +821,9 @@ pub struct Telegram {
     /// or hit its limit); default the first `[[telegram.bot]]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ops_bot: Option<String>,
-    /// The web portal as the owner's phone reaches it, e.g.
-    /// `http://axe.example`: the board pin's "Web board" button and its
-    /// "+N more" links open the bot's Board tab there. Unset (the default):
-    /// the pin has no web links, for an install whose owner cannot reach the
-    /// web portal, even when `[blobs] public_url` is set.
+    /// Ignored: it set the board pin's "Web board" button, removed with
+    /// the pin's other buttons. Accepted so older configs still load, with
+    /// a warning ([`Telegram::warnings`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_url: Option<String>,
     /// The owner command `/web`: a one-time web portal login link (the one
@@ -857,6 +855,12 @@ impl Telegram {
         if self.retro.is_some() {
             out.push(
                 "[telegram.retro] is ignored: each bot's retro is set on the bot (axe bot set <bot> --retro on|off --retro-every 7d --retro-at \"mon 01:00\" --retro-size 10)"
+                    .to_string(),
+            );
+        }
+        if self.web_url.is_some() {
+            out.push(
+                "[telegram] web_url is ignored: the board pin has no buttons or web links"
                     .to_string(),
             );
         }

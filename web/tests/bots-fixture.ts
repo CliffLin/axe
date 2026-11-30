@@ -101,7 +101,7 @@ export const board: Board = {
     { key: "items", title: "Items", lines: [line({ kind: "item", id: 5, item: 5, text: "Log retention cap", overdue: true })] },
     { key: "done", title: "Done today", lines: [line({ kind: "item", id: 4, item: 4, text: "Old thing", state: "done" })] },
   ],
-  views: [{ id: 1, channel: "telegram", chat_id: 111, thread_id: 0, pin: true, keyboard: true, repost: "0 10 * * 1-5", created_at: "", updated_at: "" }],
+  views: [{ id: 1, channel: "telegram", chat_id: 111, thread_id: 0, pin: true, repost: "0 10 * * 1-5", created_at: "", updated_at: "" }],
 };
 export const bot: Bot = {
   ...bots[0],
