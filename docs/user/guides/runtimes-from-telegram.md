@@ -21,7 +21,11 @@ Codex* (`Registry::create`, `Registry::remove`):
   never its credentials) and opens its login menu. It is not listed and
   takes no runs until its login check passes (`Runtime::pending`; a second
   Add of that harness reuses it); then it shares the harness's work with the
-  others. A chat bot with no runtime gets it as its primary. An Add that does not end in a login
+  others. A chat bot with no runtime gets it as its primary; if axe had
+  paused it because its runs failed for want of a runtime, it resumes and
+  its queued messages run once the login passes (*Primary* or `bot set
+  --agent` / `--backup` do the same, `bot::edit`). A pause by the owner or by
+  other failures stays. An Add that does not end in a login
   leaves nothing behind: the runtime is removed when its first login fails
   its check, or when none passed within `runtime::ADD_LOGIN_WAIT` (the
   longest sealed form plus 10 minutes; `added_at` in its `state.json`), and
