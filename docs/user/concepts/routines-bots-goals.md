@@ -72,6 +72,13 @@ Cost covers the whole install by default: the dashboard's Cost view and a
 bot's Telegram `/cost` (last 7 days) total every bot run and task run. Their
 split by bot counts each run once, under one bot: a bot's own runs plus the
 runs of tasks it owns (`--owner bot:<name>`), everything else under `no bot`
-(`usage::owner_bot`). `/cost` also splits by project, model and runtime; runs
-with unknown usage are counted, never shown as $0. `/cost <bot>` is that
-bot's own runs only.
+(`usage::owner_bot`). Telegram `/cost` is short: one headline line (total,
+runs, how many have unknown usage) and a bar per day. Its Bot, Project, Model
+and Runtime buttons edit the reply in place to that one breakdown (the top 5
+and the rest as one "others" line), and ‹ Total goes back; the server answers
+the presses, with no bot wake. A Web cost button opens the matching Cost view
+only when `[telegram] web_url` is set, the same switch as the board's Web
+board button. Runs with unknown usage are counted, never shown as $0.
+`/cost <bot>` is that bot's own runs only, with the same buttons but Bot.
+`GET /api/views/cost?arg=...` renders the same text; `by=owner|project|model|agent`
+in `arg` picks a breakdown.

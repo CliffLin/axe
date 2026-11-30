@@ -148,7 +148,7 @@ pub trait Axe: Send + Sync + 'static {
             "node" => owner_views::node(&conn, web, now()),
             "tasks" => owner_views::tasks(&conn, bot, web),
             "task" => owner_views::task(&conn, arg, web),
-            "cost" => owner_views::cost(&conn, arg, web, now()),
+            "cost" => owner_views::cost(&conn, arg, now()),
             "goals" => owner_views::goals(&conn, bot, web),
             "services" => owner_views::services(&conn, bot, web, now()),
             "routines" => owner_views::routines(&conn, bot, web, now()),
