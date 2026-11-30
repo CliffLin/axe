@@ -1548,7 +1548,7 @@ impl Gateway {
                 let mut p = json!({"chat_id": m.chat_id, "message_id": m.message_id,
                     "text": text, "parse_mode": "HTML",
                     "link_preview_options": {"is_disabled": true},
-                    "reply_markup": cost_keyboard(&arg, b.board_web.as_deref())});
+                    "reply_markup": cost_keyboard(&arg)});
                 if let Some(t) = m.thread_id {
                     p["message_thread_id"] = json!(t);
                 }
@@ -2479,12 +2479,12 @@ impl Gateway {
         } else {
             json!({"system": true})
         };
-        // A `/cost` reply gets its breakdown buttons and Web button; its
+        // A `/cost` reply gets its breakdown buttons; its
         // flags keep the bot it is for, so a press re-renders the same view.
         if cmd == "cost" {
             if let Ok((bot, _)) = crate::owner_views::cost_arg(arg) {
                 if !reply.starts_with("/cost:") {
-                    params["reply_markup"] = cost_keyboard(arg, b.board_web.as_deref());
+                    params["reply_markup"] = cost_keyboard(arg);
                     flags["cost"] = json!(bot.unwrap_or(""));
                 }
             }
@@ -3541,10 +3541,9 @@ fn keyboard(buttons: &[(String, String)], rows: &[usize]) -> Value {
 
 /// The keyboard under a `/cost` reply for `arg` (`owner_views::cost_arg`):
 /// one row with ‹ Total (when a breakdown is shown) and a button per other
-/// breakdown ([`owner_views::cost_buttons`]), then a Web cost button to the
-/// matching web Cost view when `[telegram] web_url` is set (the board's Web
-/// button switch: pilot installs leave it unset).
-fn cost_keyboard(arg: &str, web: Option<&str>) -> Value {
+/// breakdown ([`owner_views::cost_buttons`]). No web button (owner msg
+/// #5756).
+fn cost_keyboard(arg: &str) -> Value {
     let split = crate::owner_views::cost_arg(arg).ok().and_then(|(_, s)| s);
     let mut row = Vec::new();
     if split.is_some() {
@@ -3553,16 +3552,7 @@ fn cost_keyboard(arg: &str, web: Option<&str>) -> Value {
     for (key, label) in crate::owner_views::cost_buttons(arg) {
         row.push(json!({"text": label, "callback_data": format!("{COST_BUTTON}{key}")}));
     }
-    let mut rows = vec![row];
-    if let Some(w) = web {
-        let url = format!(
-            "{}/?{}",
-            w.trim_end_matches('/'),
-            crate::owner_views::cost_web_query(arg)
-        );
-        rows.push(vec![json!({"text": "Web cost", "url": url})]);
-    }
-    json!({ "inline_keyboard": rows })
+    json!({ "inline_keyboard": [row] })
 }
 
 fn button_label(flags: &Value, data: &str) -> String {

@@ -929,7 +929,7 @@ fn cost_breakdown_folds_past_the_top_five_into_others() {
     assert_eq!(eight.len(), 6);
 }
 
-/// The `/cost` buttons and Web query for an argument.
+/// The `/cost` buttons for an argument.
 #[test]
 fn cost_buttons_offer_each_other_breakdown() {
     let keys = |arg: &str| -> Vec<&str> {
@@ -949,28 +949,4 @@ fn cost_buttons_offer_each_other_breakdown() {
     assert_eq!(keys("by=model"), ["owner", "project", "agent"]);
     assert_eq!(keys("a"), ["project", "model", "agent"]);
     assert_eq!(keys("a by=agent"), ["project", "model"]);
-    assert_eq!(
-        owner_views::cost_web_query(""),
-        "view=cost&days=7&breakdown=owner"
-    );
-    assert_eq!(
-        owner_views::cost_web_query("by=model"),
-        "view=cost&days=7&breakdown=model"
-    );
-    assert_eq!(
-        owner_views::cost_web_query("a b"),
-        "view=cost&days=7&breakdown=owner"
-    );
-    assert_eq!(
-        owner_views::cost_web_query("x y by=agent"),
-        "view=cost&days=7&breakdown=owner"
-    );
-    assert_eq!(
-        owner_views::cost_web_query("my bot"),
-        "view=cost&days=7&breakdown=owner"
-    );
-    assert_eq!(
-        owner_views::cost_web_query("a&b by=project"),
-        "view=cost&days=7&cost_bot=a%26b&breakdown=project"
-    );
 }
