@@ -1,3 +1,4 @@
+import { costFilters } from "./cost";
 // The dashboard's URL: each view has its own path, and the item it shows is a
 // path segment (`/tasks`, `/tasks/12`, `/bots/cos`, `/routines/9`, `/cost`);
 // every other piece of state (filters, tabs, the task stacked over an item,
@@ -6,6 +7,11 @@
 // `/?view=bots&bot=cos` or `/?task=12` reads the same and is rewritten to its
 // path (`canonical`). The server serves the page for every view path
 // (crates/axe-server/src/web.rs).
+//
+// Each view owns its query parameters (`viewParams`); a URL keeps only its
+// view's own and the `shared` ones, so another view's state or an unknown
+// parameter is dropped (`routeUrl`), and switching views starts the target
+// view clean (`navigate`).
 export const views = ["tasks", "routines", "services", "bots", "goals", "store", "stats", "cost", "node"];
 // The parameter a view's path segment names: its list item, or a task.
 export const pathParams: Record<string, string> = {
@@ -14,6 +20,26 @@ export const pathParams: Record<string, string> = {
   services: "service",
   bots: "bot",
   goals: "goal",
+};
+/** Kept on every view and across view switches: `?server=` points a
+ * standalone build at another axe server. */
+export const shared = ["server"];
+// Pane scroll offsets (lib/use-pane-scroll.ts), and a task stacked over the
+// view with its tab and run log.
+const scroll = ["listY", "detailY"];
+const stacked = [...scroll, "task", "tab", "run"];
+/** The query parameters each view reads; any other is dropped from its URL. */
+export const viewParams: Record<string, string[]> = {
+  tasks: [...stacked, "q", "project", "state", "sort", "page", "focus"],
+  routines: [...stacked, "routine", "q", "project", "status"],
+  services: [...stacked, "service", "q", "sstate"],
+  // `tab` is also the bot pane's tab; `days` its activity range.
+  bots: [...stacked, "bot", "botrun", "days", "q", "project"],
+  goals: [...stacked, "goal", "q", "project", "goalstate"],
+  store: [...stacked, "kind", "q", "blob", "doc"],
+  stats: [...stacked, "cluster", "clabel", "project", "type", "days", "start", "end"],
+  cost: [...scroll, "days", "start", "end", "breakdown", ...costFilters.map((f) => f.param)],
+  node: [...scroll, "range"],
 };
 type Loc = { pathname: string; search: string };
 const here = (): Loc =>
@@ -46,11 +72,12 @@ export function routeParams(loc: Loc = here()): URLSearchParams {
   } else p.set("view", viewOf(p));
   return p;
 }
-/** The URL (path and query) for state `p`, as `routeParams` reads it. */
+/** The URL (path and query) for state `p`, as `routeParams` reads it, with
+ * only the parameters its view owns. */
 export function routeUrl(p: URLSearchParams): string {
-  const q = new URLSearchParams(p);
-  const view = viewOf(q);
-  q.delete("view");
+  const view = viewOf(p);
+  const owned = new Set([...shared, ...viewParams[view]]);
+  const q = new URLSearchParams([...p].filter(([k]) => owned.has(k)));
   let path = "/" + view;
   const param = pathParams[view];
   const item = param && q.get(param);
@@ -61,8 +88,26 @@ export function routeUrl(p: URLSearchParams): string {
   const s = q.toString();
   return s ? `${path}?${s}` : path;
 }
-/** The canonical URL for `loc`, or null when it already is. A link without a
- * view path (`/`, `/?view=...`, `/?task=12`) also opens on the active tasks. */
+/** State `p` after `patch` (a null value removes the parameter). Switching
+ * to another view keeps only the `shared` parameters, so no filter, item or
+ * pane follows the user to a view that does not use it. */
+export function navigate(
+  p: URLSearchParams,
+  patch: Record<string, string | null>,
+): URLSearchParams {
+  const q =
+    patch.view && patch.view !== viewOf(p)
+      ? new URLSearchParams([...p].filter(([k]) => shared.includes(k)))
+      : new URLSearchParams(p);
+  for (const [k, v] of Object.entries(patch)) {
+    if (v) q.set(k, v);
+    else q.delete(k);
+  }
+  return q;
+}
+/** The canonical URL for `loc`, or null when it already is: its view path,
+ * without parameters the view does not own. A link without a view path
+ * (`/`, `/?view=...`, `/?task=12`) also opens on the active tasks. */
 export function canonical(loc: Loc = here()): string | null {
   const p = routeParams(loc);
   const first = loc.pathname.split("/").filter(Boolean)[0];

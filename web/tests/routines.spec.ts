@@ -21,9 +21,12 @@ for (const theme of ["dark", "light"]) for (const width of [1440, 761, 760, 390,
       await mockDesk(page);
       await page.route("http://axe.test/api/routines**", route => route.fulfill({ json: route.request().url().includes("history") ? Array.from({ length: 30 }, (_, i) => ({ id: i + 1, task_id: i === 0 ? 3 : 4, identity: `scheduled:${1793696400 - i}`, title: "Record acceptance", state: "in_progress", created_at: "2026-11-03T09:00:00Z" })) : [routine] }));
       await page.route("http://axe.test/api/tasks/3/routine", route => route.fulfill({ json: { routine_id: 9, identity: "scheduled:1793696400" } }));
+      // Switching views starts clean (lib/route.ts), so the filters are the routine list's own.
       await page.goto("/?server=http://axe.test&project=atlas&q=Acceptance");
       await page.getByRole("button", { name: "Routines", exact: true }).click();
       await expect(page).toHaveURL(/\/routines(\/|\?|$)/);
+      await expect(page).not.toHaveURL(/project=|q=/);
+      await page.goto("/routines?server=http://axe.test&project=atlas&q=Acceptance");
       // A row opens the routine in a side pane.
       await page.getByRole("button", { name: "Acceptance routine", exact: true }).click();
       const pane = page.getByRole("region", { name: "Routine detail", includeHidden: true });

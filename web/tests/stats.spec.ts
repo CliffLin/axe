@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { statsFixture } from "./stats-fixture";
 import { choose } from "./fixtures";
 const base = "/?server=http://axe.test&view=stats";
-test("completion ranges, custom dates and filters survive navigation", async ({
+test("completion ranges, custom dates and filters survive Back and reload", async ({
   page,
 }) => {
   await statsFixture(page);
@@ -34,8 +34,15 @@ test("completion ranges, custom dates and filters survive navigation", async ({
   await expect(scope).toContainText("3 completed cohort tasks");
   await choose(page.getByLabel("project", { exact: true }), "atlas");
   await expect(scope).toContainText("1 completed cohort tasks");
+  // Another view starts without the range (lib/route.ts); Back restores it.
   await page.getByRole("button", { name: "Tasks", exact: true }).click();
+  await expect(page).not.toHaveURL(/start=|project=/);
   await page.getByRole("button", { name: "Stats", exact: true }).click();
+  await expect(page).not.toHaveURL(/start=|project=/);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/tasks\?/);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/stats\?.*start=2026-10-28/);
   await page.reload();
   await expect(
     page.getByLabel("Start date", { exact: true }),

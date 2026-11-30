@@ -52,8 +52,10 @@ test("explicit filters survive legacy redirect; keyboard, pagination and search 
   await expect(
     page.getByRole("button", { name: "Stats", exact: true }),
   ).toHaveAttribute("aria-current", "page");
-  await page.keyboard.press("g");
-  await page.keyboard.press("t");
+  // Stats does not take the task filters (lib/route.ts); Back restores them.
+  expect(new URL(page.url()).search).not.toMatch(/q=|state=|sort=/);
+  await page.goBack();
+  await expect(page.locator("tbody tr")).toHaveCount(1);
   await expect(page.locator("#task-2")).toBeVisible();
 });
 test("theme toggle switches and persists across reload both ways", async ({

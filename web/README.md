@@ -64,7 +64,9 @@ regenerate it from the repository root with
 The URL is the state, so a link reproduces what you see: each view has its
 own path and its selected item is a path segment (`/tasks`, `/tasks/12`,
 `/bots/cos`, `/routines/9`, `/cost`); filters, tabs, a task stacked over an
-item and pane scroll are query parameters (`lib/route.ts`). An older
+item and pane scroll are query parameters (`lib/route.ts`). Each view keeps
+only the parameters it owns (`viewParams`): switching views keeps only
+`?server=`, and another view's or an unknown parameter is dropped. An older
 `/?view=...`, `/?task=12` or `/?bot=cos` link is rewritten to its path. The
 static export has one page, so `axe server` (`crates/axe-server/src/web.rs`)
 and `server.mjs` serve it for every view path. Live data comes

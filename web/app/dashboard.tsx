@@ -7,7 +7,7 @@ import {
   useState,
 } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
-import { canonical, routeParams, routeUrl, views } from "../lib/route";
+import { canonical, navigate, routeParams, routeUrl, views } from "../lib/route";
 import Markdown from "./markdown";
 import styles from "./dashboard.module.css";
 import {
@@ -189,8 +189,11 @@ export default function Dashboard() {
         )
       )
         q.delete("listY");
-      Object.entries(patch).forEach(([k, v]) => (v ? q.set(k, v) : q.delete(k)));
-      window.history[replace ? "replaceState" : "pushState"](null, "", routeUrl(q));
+      window.history[replace ? "replaceState" : "pushState"](
+        null,
+        "",
+        routeUrl(navigate(q, patch)),
+      );
     },
     [],
   );
