@@ -966,6 +966,22 @@ pub fn edit(
             changed = true;
         }
     }
+    // A bot axe paused only because it had no runtime resumes once it is
+    // given one; a pause by the owner or by other failures stays.
+    let runtime_given = e.agent.is_some() || (backup.is_some() && backup != b.backup);
+    if changed && runtime_given && b.state == "paused" && paused_for_missing_runtime(&tx, b.id)? {
+        tx.execute(
+            "UPDATE bots SET state='active', failures=0 WHERE id=?1",
+            [b.id],
+        )?;
+        event(
+            &tx,
+            b.id,
+            actor,
+            "resume",
+            "it was paused only for having no runtime, and now has one",
+        )?;
+    }
     if changed {
         tx.execute(
             "UPDATE bots SET updated_at=?1 WHERE id=?2",
@@ -974,6 +990,34 @@ pub fn edit(
     }
     tx.commit()?;
     get(conn, name)
+}
+
+/// True when bot `bot`'s pause is axe's ([`FAILURES_PAUSE`]: the latest of
+/// its pause, resume and attention events is an attention) and the run that
+/// paused it failed for want of a runtime (the node's "unknown agent").
+fn paused_for_missing_runtime(conn: &Connection, bot: i64) -> Result<bool> {
+    let last_control: Option<String> = conn
+        .query_row(
+            "SELECT kind FROM bot_events WHERE bot_id=?1 AND kind IN ('pause','resume','attention')
+             ORDER BY id DESC LIMIT 1",
+            [bot],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if last_control.as_deref() != Some("attention") {
+        return Ok(false);
+    }
+    let last_end: Option<String> = conn
+        .query_row(
+            "SELECT body FROM bot_events WHERE bot_id=?1 AND kind='run_end' ORDER BY id DESC LIMIT 1",
+            [bot],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(last_end
+        .and_then(|b| serde_json::from_str::<Value>(&b).ok())
+        .and_then(|v| v["note"].as_str().map(|n| n.starts_with("unknown agent ")))
+        .unwrap_or(false))
 }
 
 /// Replaces the notebook; the diff and reason are recorded.
