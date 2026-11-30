@@ -213,22 +213,90 @@ fn usd(n: f64) -> String {
     }
 }
 
-/// Rows each `/cost` breakdown shows, costliest first; the rest are `+N more`.
-const COST_ROWS: usize = 6;
+/// Rows a `/cost` breakdown shows, costliest first; more keys than one
+/// past this fold the rest into one `others` line.
+const COST_ROWS: usize = 5;
+
+/// The `/cost` breakdowns a button opens: (aggregate group, button label,
+/// title). A bot's own view (`/cost <bot>`) has no `owner` split.
+pub const COST_SPLITS: [(&str, &str, &str); 4] = [
+    ("owner", "Bot", "By bot (its runs and the tasks it owns)"),
+    ("project", "Project", "By project"),
+    ("model", "Model", "By model"),
+    ("agent", "Runtime", "By runtime"),
+];
+
+/// The `/cost` argument: an optional bot name and an optional `by=SPLIT`
+/// (a [`COST_SPLITS`] group), in either order.
+pub fn cost_arg(arg: &str) -> Result<(Option<&str>, Option<&'static str>)> {
+    let (mut bot, mut split) = (None, None);
+    for w in arg.split_whitespace() {
+        if let Some(k) = w.strip_prefix("by=") {
+            let Some(s) = COST_SPLITS.iter().find(|s| s.0 == k) else {
+                let keys: Vec<&str> = COST_SPLITS.iter().map(|s| s.0).collect();
+                anyhow::bail!(
+                    "unknown breakdown {k:?} (expected one of {})",
+                    keys.join(", ")
+                );
+            };
+            split = Some(s.0);
+        } else if bot.replace(w).is_some() {
+            anyhow::bail!("usage: /cost [BOT] [by=SPLIT]");
+        }
+    }
+    if bot.is_some() && split == Some("owner") {
+        anyhow::bail!("by=owner splits the whole install: drop the bot name");
+    }
+    Ok((bot, split))
+}
+
+/// The breakdowns `/cost` with `arg` offers as buttons: every
+/// [`COST_SPLITS`] group but the one shown, and `owner` only for the whole
+/// install. Each is (group, label).
+pub fn cost_buttons(arg: &str) -> Vec<(&'static str, &'static str)> {
+    let Ok((bot, split)) = cost_arg(arg) else {
+        return Vec::new();
+    };
+    COST_SPLITS
+        .iter()
+        .filter(|s| Some(s.0) != split && !(bot.is_some() && s.0 == "owner"))
+        .map(|s| (s.0, s.1))
+        .collect()
+}
+
+/// The web Cost view `/cost` with `arg` matches: its range, its bot and
+/// the breakdown shown (the owner split by default for the whole install).
+pub fn cost_web_query(arg: &str) -> String {
+    let (bot, split) = cost_arg(arg).unwrap_or_default();
+    match bot {
+        Some(name) => {
+            let mut q = format!("view=cost&days={COST_DAYS}&cost_bot={}", encode(name));
+            if let Some(s) = split {
+                q.push_str(&format!("&breakdown={s}"));
+            }
+            q
+        }
+        None => format!(
+            "view=cost&days={COST_DAYS}&breakdown={}",
+            split.unwrap_or("owner")
+        ),
+    }
+}
 
 /// `/cost`: the whole install's spend over the web Cost view's "Last 7 days"
-/// (UTC days, today included) at `now`, from the same aggregate, laid out
-/// like the goal pin: a bold headline (total and runs), one monospace bar
-/// per day, newest first, scaled to the costliest day, then the same runs
-/// split by bot (its own runs plus the tasks it owns, [`usage::owner_bot`]),
-/// project, model and runtime. `/cost <bot>` (`arg`) is that bot's own runs
-/// only, without the splits. A run with unknown usage is counted, never
-/// shown as $0.
+/// (UTC days, today included) at `now`, from the same aggregate. One line
+/// of headline (total, runs, how many have unknown usage, so the total is
+/// a lower bound), then one monospace bar per day, newest first, scaled to
+/// the costliest day, like the goal pin. `/cost <bot>` (`arg`) is that
+/// bot's own runs only. With `by=SPLIT` in `arg` (a Telegram button,
+/// [`cost_buttons`]) the bars give way to that one breakdown: bot (its own
+/// runs plus the tasks it owns, [`usage::owner_bot`]), project, model or
+/// runtime. A run with unknown usage is counted, never shown as $0. No
+/// web link: Telegram adds a Web button where the install has one.
 ///
 /// [`usage::owner_bot`]: crate::usage::owner_bot
-pub fn cost(conn: &Connection, arg: &str, web: Option<&str>, now: i64) -> Result<String> {
-    let name = arg.trim();
-    let bot = (!name.is_empty()).then_some(name);
+pub fn cost(conn: &Connection, arg: &str, now: i64) -> Result<String> {
+    let (bot, split) = cost_arg(arg)?;
     if let Some(name) = bot {
         bot::get(conn, name)?;
     }
@@ -245,81 +313,67 @@ pub fn cost(conn: &Connection, arg: &str, web: Option<&str>, now: i64) -> Result
         Some(name) => format!("bot {}", escape(name)),
         None => "axe".to_string(),
     };
-    let mut head = format!(
-        "{who} cost, last {COST_DAYS} days: {}",
+    let mut s = format!(
+        "<b>{who} cost, last {COST_DAYS} days: {}</b>",
         escape(&usd(total["cost"].as_f64().unwrap_or(0.0)))
     );
-    if runs > 0 {
-        head.push_str(&format!(" over {runs} {}", plural(runs, "run")));
-    }
-    let mut s = format!("<b>{head}</b>");
     if runs == 0 {
-        s.push_str("\nno runs");
-    } else {
-        let unknown = total["unknown_runs"].as_i64().unwrap_or(0);
-        if unknown > 0 {
-            s.push_str(&format!(
-                "\n{unknown} with unknown usage: the figure is a lower bound"
-            ));
-        }
-        let by_day: HashMap<&str, &Value> = stats["breakdowns"]["day"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|d| Some((d["key"].as_str()?, d)))
-                    .collect()
-            })
-            .unwrap_or_default();
-        // Every day of the range, newest first, zero where nothing ran.
-        let days: Vec<(String, f64, i64)> = (0..COST_DAYS)
-            .rev()
-            .map(|i| {
-                let key = OffsetDateTime::from_unix_timestamp(since + i * DAY)?
-                    .date()
-                    .to_string();
-                let d = by_day.get(key.as_str());
-                let cost = d.and_then(|d| d["cost"].as_f64()).unwrap_or(0.0);
-                let runs = d.and_then(|d| d["runs"].as_i64()).unwrap_or(0);
-                Ok((key, cost, runs))
-            })
-            .collect::<Result<_>>()?;
-        let max = days.iter().map(|d| d.1).fold(0.0, f64::max);
-        let amounts: Vec<String> = days.iter().map(|d| usd(d.1)).collect();
-        let width = amounts.iter().map(|a| a.chars().count()).max().unwrap_or(0);
-        for ((key, cost, runs), amount) in days.iter().zip(&amounts) {
-            let ratio = if max > 0.0 { cost / max } else { 0.0 };
-            let line = format!(
-                "{:<6} {}  {amount:>width$}  {runs} {}",
-                day(key),
-                cells(ratio),
-                plural(*runs, "run")
-            );
-            s.push_str(&format!("\n<code>{}</code>", escape(&line)));
-        }
-        if bot.is_none() {
-            for (group, title) in [
-                ("owner", "By bot (its runs and the tasks it owns)"),
-                ("project", "By project"),
-                ("model", "By model"),
-                ("agent", "By runtime"),
-            ] {
-                s.push_str(&split(&stats["breakdowns"][group], title));
-            }
-        }
+        s.push_str(" · no runs");
+        return Ok(s);
     }
-    let query = match bot {
-        Some(name) => format!("view=cost&days={COST_DAYS}&cost_bot={}", encode(name)),
-        None => format!("view=cost&days={COST_DAYS}&breakdown=owner"),
-    };
-    s.push_str(&view_link(web, &query, "Open cost"));
+    s.push_str(&format!(" · {runs} {}", plural(runs, "run")));
+    let unknown = total["unknown_runs"].as_i64().unwrap_or(0);
+    if unknown > 0 {
+        s.push_str(&format!(", {unknown} unknown cost"));
+    }
+    if let Some(key) = split {
+        let title = COST_SPLITS.iter().find(|g| g.0 == key).map_or(key, |g| g.2);
+        s.push_str(&breakdown(&stats["breakdowns"][key], title));
+        return Ok(s);
+    }
+    let by_day: HashMap<&str, &Value> = stats["breakdowns"]["day"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|d| Some((d["key"].as_str()?, d)))
+                .collect()
+        })
+        .unwrap_or_default();
+    // Every day of the range, newest first, zero where nothing ran.
+    let days: Vec<(String, f64, i64)> = (0..COST_DAYS)
+        .rev()
+        .map(|i| {
+            let key = OffsetDateTime::from_unix_timestamp(since + i * DAY)?
+                .date()
+                .to_string();
+            let d = by_day.get(key.as_str());
+            let cost = d.and_then(|d| d["cost"].as_f64()).unwrap_or(0.0);
+            let runs = d.and_then(|d| d["runs"].as_i64()).unwrap_or(0);
+            Ok((key, cost, runs))
+        })
+        .collect::<Result<_>>()?;
+    let max = days.iter().map(|d| d.1).fold(0.0, f64::max);
+    let amounts: Vec<String> = days.iter().map(|d| usd(d.1)).collect();
+    let width = amounts.iter().map(|a| a.chars().count()).max().unwrap_or(0);
+    for ((key, cost, runs), amount) in days.iter().zip(&amounts) {
+        let ratio = if max > 0.0 { cost / max } else { 0.0 };
+        let line = format!(
+            "{:<6} {}  {amount:>width$}  {runs} {}",
+            day(key),
+            cells(ratio),
+            plural(*runs, "run")
+        );
+        s.push_str(&format!("\n<code>{}</code>", escape(&line)));
+    }
     Ok(s)
 }
 
 /// One `/cost` breakdown: a bold title, then a monospace line per key,
-/// costliest first (keys with only unknown usage last), its amount and runs.
-/// A key whose runs all have unknown usage shows `?` for its amount; one
-/// with some shows how many.
-fn split(rows: &Value, title: &str) -> String {
+/// costliest first (keys with only unknown usage last), its amount and runs,
+/// the top [`COST_ROWS`] and an `others` line summing the rest. A key whose
+/// runs all have unknown usage shows `?` for its amount; one with some
+/// shows how many.
+fn breakdown(rows: &Value, title: &str) -> String {
     let mut rows: Vec<&Value> = rows
         .as_array()
         .map(|a| a.iter().collect())
@@ -332,36 +386,43 @@ fn split(rows: &Value, title: &str) -> String {
             .then(cost(b).total_cmp(&cost(a)))
             .then(num(b, "runs").cmp(&num(a, "runs")))
     });
-    let more = rows.len().saturating_sub(COST_ROWS);
-    rows.truncate(COST_ROWS);
-    let keys: Vec<String> = rows
-        .iter()
-        .map(|r| cap(r["key"].as_str().unwrap_or("?"), 18))
-        .collect();
-    let amounts: Vec<String> = rows
+    // (key, cost, runs, known runs, unknown runs)
+    let mut lines: Vec<(String, f64, i64, i64, i64)> = rows
         .iter()
         .map(|r| {
-            if num(r, "known_runs") == 0 {
-                "?".to_string()
-            } else {
-                usd(cost(r))
-            }
+            (
+                cap(r["key"].as_str().unwrap_or("?"), 18),
+                cost(r),
+                num(r, "runs"),
+                num(r, "known_runs"),
+                num(r, "unknown_runs"),
+            )
         })
         .collect();
-    let kw = keys.iter().map(|k| k.chars().count()).max().unwrap_or(0);
+    if lines.len() > COST_ROWS + 1 {
+        let rest = lines.split_off(COST_ROWS);
+        let n = rest.len();
+        lines.push(
+            rest.into_iter()
+                .fold((format!("{n} others"), 0.0, 0, 0, 0), |a, l| {
+                    (a.0, a.1 + l.1, a.2 + l.2, a.3 + l.3, a.4 + l.4)
+                }),
+        );
+    }
+    let amounts: Vec<String> = lines
+        .iter()
+        .map(|l| if l.3 == 0 { "?".to_string() } else { usd(l.1) })
+        .collect();
+    let kw = lines.iter().map(|l| l.0.chars().count()).max().unwrap_or(0);
     let aw = amounts.iter().map(|a| a.chars().count()).max().unwrap_or(0);
     let mut s = format!("\n<b>{}</b>", escape(title));
-    for ((r, key), amount) in rows.iter().zip(&keys).zip(&amounts) {
-        let runs = num(r, "runs");
-        let unknown = num(r, "unknown_runs");
+    for (l, amount) in lines.iter().zip(&amounts) {
+        let (key, runs, unknown) = (&l.0, l.2, l.4);
         let mut line = format!("{key:<kw$}  {amount:>aw$}  {runs} {}", plural(runs, "run"));
         if unknown > 0 {
             line.push_str(&format!(", {unknown} unknown"));
         }
         s.push_str(&format!("\n<code>{}</code>", escape(&line)));
-    }
-    if more > 0 {
-        s.push_str(&format!("\n+{more} more"));
     }
     s
 }

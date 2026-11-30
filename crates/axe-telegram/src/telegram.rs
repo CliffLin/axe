@@ -85,7 +85,7 @@ pub const OWNER_COMMANDS: [(&str, &str); 16] = [
     ),
     (
         "cost",
-        "All of axe's spend over 7 days, by bot and project (/cost BOT: one bot)",
+        "All of axe's spend over 7 days; buttons pick a breakdown (/cost BOT: one bot)",
     ),
     ("goals", "This bot's goals and budgets"),
     ("services", "This bot's services and their state"),
@@ -130,6 +130,10 @@ const ADD_BUTTON: &str = "rtadd:";
 const PRIMARY_BUTTON: &str = "rtpri:";
 const BACKUP_BUTTON: &str = "rtbak:";
 const NO_BACKUP: &str = "rtbak-";
+/// Callback data prefix of the `/cost` reply's buttons: `cost:<group>`
+/// shows that breakdown ([`crate::owner_views::COST_SPLITS`]), `cost:` the daily
+/// bars again.
+const COST_BUTTON: &str = "cost:";
 /// What `/runtimes` says when no runtime is logged in yet.
 const NO_RUNTIME: &str = "Log in Claude or Codex to start me.";
 
@@ -1284,6 +1288,9 @@ impl Gateway {
             if self.runtimes_press(b, store, &actor, chat, t, &data, q)? {
                 return Ok(());
             }
+            if self.cost_press(b, store, chat, t, &data, q)? {
+                return Ok(());
+            }
         }
         let label_of = |flags: &Value| button_label(flags, &data);
         let (target, answered) = store.record_press(
@@ -1508,6 +1515,68 @@ impl Gateway {
             None => "<b>No board pin in this chat</b>\n<code>/board pin on</code> adds one.".into(),
             Some(v) => board_reply(&v, &tz, changed),
         })
+    }
+
+    /// A press on a `/cost` reply's button ([`COST_BUTTON`]): the reply is
+    /// edited in place to that breakdown, or back to the daily bars, with
+    /// no bot wake. False when the message is not a `/cost` reply.
+    fn cost_press(
+        &self,
+        b: &TgBot,
+        store: &dyn Axe,
+        chat: i64,
+        tg_msg: i64,
+        data: &str,
+        query: Option<&str>,
+    ) -> Result<bool> {
+        let Some(split) = data.strip_prefix(COST_BUTTON) else {
+            return Ok(false);
+        };
+        let Some(m) = store.message_at(&b.name(), chat, tg_msg)? else {
+            return Ok(false);
+        };
+        let Some(bot) = m.flags["cost"].as_str() else {
+            return Ok(false);
+        };
+        let arg = match split {
+            "" => bot.to_string(),
+            s => format!("{bot} by={s}").trim().to_string(),
+        };
+        let r = store
+            .view("cost", &b.name(), &arg, b.web.as_deref())
+            .and_then(|text| {
+                let mut p = json!({"chat_id": m.chat_id, "message_id": m.message_id,
+                    "text": text, "parse_mode": "HTML",
+                    "link_preview_options": {"is_disabled": true},
+                    "reply_markup": cost_keyboard(&arg, b.board_web.as_deref())});
+                if let Some(t) = m.thread_id {
+                    p["message_thread_id"] = json!(t);
+                }
+                match b.paced(store, m.chat_id, || b.api.call("editMessageText", &p)) {
+                    Ok(_) => {}
+                    // A second press on the same button.
+                    Err(e) if e.description.contains("message is not modified") => {}
+                    Err(e) => return Err(e.into()),
+                }
+                store.set_text_edited(m.id, &text)
+            });
+        match r {
+            Ok(()) => self.toast_quiet(b, query),
+            Err(e) => self.toast(b, query, &format!("/cost: {e:#}")),
+        }
+        Ok(true)
+    }
+
+    /// Answers callback query `query` (if any) with no toast.
+    fn toast_quiet(&self, b: &TgBot, query: Option<&str>) {
+        if let Some(qid) = query {
+            if let Err(e) = b
+                .api
+                .call("answerCallbackQuery", &json!({"callback_query_id": qid}))
+            {
+                eprintln!("telegram: bot {}: {e}", b.name());
+            }
+        }
     }
 
     /// A press on a runtime card's or `/runtimes` list's button: replies
@@ -2405,6 +2474,21 @@ impl Gateway {
             params["parse_mode"] = json!("HTML");
             params["link_preview_options"] = json!({"is_disabled": true});
         }
+        let mut flags = if html {
+            json!({"system": true, "html": true})
+        } else {
+            json!({"system": true})
+        };
+        // A `/cost` reply gets its breakdown buttons and Web button; its
+        // flags keep the bot it is for, so a press re-renders the same view.
+        if cmd == "cost" {
+            if let Ok((bot, _)) = crate::owner_views::cost_arg(arg) {
+                if !reply.starts_with("/cost:") {
+                    params["reply_markup"] = cost_keyboard(arg, b.board_web.as_deref());
+                    flags["cost"] = json!(bot.unwrap_or(""));
+                }
+            }
+        }
         // The command already committed: a failed reply must not make the
         // update redeliver and repeat it.
         match b.paced(store, chat, || b.api.call("sendMessage", &params)) {
@@ -2417,11 +2501,7 @@ impl Gateway {
                     &reply,
                     None,
                     json!([]),
-                    if html {
-                        json!({"system": true, "html": true})
-                    } else {
-                        json!({"system": true})
-                    },
+                    flags,
                 ) {
                     eprintln!("telegram: bot {}: record /{cmd} reply: {e:#}", b.name());
                 }
@@ -3457,6 +3537,32 @@ fn keyboard(buttons: &[(String, String)], rows: &[usize]) -> Value {
         }
     }
     json!({ "inline_keyboard": keyboard })
+}
+
+/// The keyboard under a `/cost` reply for `arg` (`owner_views::cost_arg`):
+/// one row with ‹ Total (when a breakdown is shown) and a button per other
+/// breakdown ([`owner_views::cost_buttons`]), then a Web cost button to the
+/// matching web Cost view when `[telegram] web_url` is set (the board's Web
+/// button switch: pilot installs leave it unset).
+fn cost_keyboard(arg: &str, web: Option<&str>) -> Value {
+    let split = crate::owner_views::cost_arg(arg).ok().and_then(|(_, s)| s);
+    let mut row = Vec::new();
+    if split.is_some() {
+        row.push(json!({"text": "‹ Total", "callback_data": COST_BUTTON}));
+    }
+    for (key, label) in crate::owner_views::cost_buttons(arg) {
+        row.push(json!({"text": label, "callback_data": format!("{COST_BUTTON}{key}")}));
+    }
+    let mut rows = vec![row];
+    if let Some(w) = web {
+        let url = format!(
+            "{}/?{}",
+            w.trim_end_matches('/'),
+            crate::owner_views::cost_web_query(arg)
+        );
+        rows.push(vec![json!({"text": "Web cost", "url": url})]);
+    }
+    json!({ "inline_keyboard": rows })
 }
 
 fn button_label(flags: &Value, data: &str) -> String {

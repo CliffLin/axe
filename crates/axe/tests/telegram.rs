@@ -5283,7 +5283,7 @@ fn read_only_views_reply_without_waking_the_bot() {
     );
     assert_eq!(text(2), "usage: /task N (a task id)");
     assert!(
-        text(3).starts_with("<b>axe cost, last 7 days: $0.00</b>\nno runs\n<a href="),
+        text(3) == "<b>axe cost, last 7 days: $0.00</b> · no runs",
         "{}",
         text(3)
     );
@@ -5317,6 +5317,122 @@ fn read_only_views_reply_without_waking_the_bot() {
         .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
         .unwrap();
     assert_eq!(before, after, "read-only commands write no task events");
+}
+
+/// `/cost` replies with the total and daily bars and a button per
+/// breakdown; a press edits that reply in place to the breakdown (with
+/// ‹ Total back), answered by the server with no bot wake. The Web cost
+/// button follows the board's switch: only with `[telegram] web_url`.
+#[test]
+fn cost_buttons_edit_the_reply_in_place_and_web_follows_web_url() {
+    let cb = |label: &str, data: &str| json!({"text": label, "callback_data": data});
+    let (bot, project, model, runtime, total) = (
+        cb("Bot", "cost:owner"),
+        cb("Project", "cost:project"),
+        cb("Model", "cost:model"),
+        cb("Runtime", "cost:agent"),
+        cb("‹ Total", "cost:"),
+    );
+    let last_out = |rig: &Rig| -> i64 {
+        rig.db()
+            .query_row(
+                "SELECT message_id FROM bot_messages WHERE direction='out' ORDER BY id DESC LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+
+    // No web_url (a pilot install): breakdown buttons only.
+    let rig = Rig::new();
+    rig.stub.push(text_msg(500, 600, OWNER, OWNER, "/cost"));
+    wait_for("/cost reply", 20, || rig.sent_to(OWNER).len() == 1);
+    let sent = rig.sent_to(OWNER).remove(0);
+    assert_eq!(
+        sent["text"],
+        "<b>axe cost, last 7 days: $0.00</b> · no runs"
+    );
+    assert!(
+        !sent["text"].as_str().unwrap().contains("<a href"),
+        "{sent}"
+    );
+    assert_eq!(
+        sent["reply_markup"]["inline_keyboard"],
+        json!([[bot, project, model, runtime]])
+    );
+    let tg = last_out(&rig);
+    let edits = |rig: &Rig| rig.stub.calls("editMessageText").len();
+    let presses = [
+        ("cost:project", json!([[total, bot, model, runtime]])),
+        ("cost:owner", json!([[total, project, model, runtime]])),
+        ("cost:model", json!([[total, bot, project, runtime]])),
+        ("cost:agent", json!([[total, bot, project, model]])),
+        ("cost:", json!([[bot, project, model, runtime]])),
+    ];
+    for (i, (data, kb)) in presses.iter().enumerate() {
+        rig.stub.push(press(501 + i as i64, tg, data));
+        wait_for(data, 20, || edits(&rig) == i + 1);
+        let e = last_edit(&rig, tg).unwrap();
+        assert_eq!(e["reply_markup"]["inline_keyboard"], *kb, "{data}: {e}");
+        assert_eq!(e["parse_mode"], "HTML");
+        assert_eq!(e["text"], "<b>axe cost, last 7 days: $0.00</b> · no runs");
+    }
+    wait_for("answers", 20, || {
+        rig.stub.calls("answerCallbackQuery").len() == presses.len()
+    });
+    // Answered quietly; no toast, no wake, no inbound press.
+    for a in rig.stub.calls("answerCallbackQuery") {
+        assert!(a.params["text"].is_null(), "{:?}", a.params);
+    }
+    assert!(rig.inbound().is_empty(), "{:?}", rig.inbound());
+    assert!(rig.message_wakes().is_empty());
+    assert_eq!(rig.sent_to(OWNER).len(), 1, "edits, no new messages");
+
+    // A spend shows in the breakdown the press opens.
+    rig.db()
+        .execute(
+            "INSERT INTO bot_runs (id, bot_id, agent, mode, session_id, claim, dispatcher,
+               generation, started_at, ended_at, log_path)
+             SELECT 900, id, 'claude', 'resume', 's', 'c', 'd', 'g',
+               strftime('%Y-%m-%dT%H:%M:%SZ','now'), strftime('%Y-%m-%dT%H:%M:%SZ','now'), 'x'
+             FROM bots WHERE name='cos'",
+            [],
+        )
+        .unwrap();
+    rig.stub.push(press(520, tg, "cost:agent"));
+    wait_for("runtime breakdown", 20, || edits(&rig) == presses.len() + 1);
+    let e = last_edit(&rig, tg).unwrap();
+    assert_eq!(
+        e["text"],
+        "<b>axe cost, last 7 days: $0.00</b> · 1 run, 1 unknown cost\n\
+         <b>By runtime</b>\n<code>claude  ?  1 run, 1 unknown</code>"
+    );
+
+    // With web_url: a Web cost button under each state, to the matching
+    // breakdown; `/cost BOT` has no Bot breakdown.
+    let rig = Rig::with(&format!("web_url = \"{WEB}/\"\n"));
+    rig.stub.push(text_msg(500, 600, OWNER, OWNER, "/cost cos"));
+    wait_for("/cost cos reply", 20, || rig.sent_to(OWNER).len() == 1);
+    let sent = rig.sent_to(OWNER).remove(0);
+    let web = |q: &str| json!([{"text": "Web cost", "url": format!("{WEB}/?view=cost&days=7&cost_bot=cos{q}")}]);
+    assert_eq!(
+        sent["reply_markup"]["inline_keyboard"],
+        json!([[project, model, runtime], web("")])
+    );
+    let tg = last_out(&rig);
+    rig.stub.push(press(501, tg, "cost:model"));
+    wait_for("model breakdown", 20, || edits(&rig) == 1);
+    assert_eq!(
+        last_edit(&rig, tg).unwrap()["reply_markup"]["inline_keyboard"],
+        json!([[total, project, runtime], web("&breakdown=model")])
+    );
+    // The install view's Web cost opens the by-bot breakdown.
+    rig.stub.push(text_msg(502, 601, OWNER, OWNER, "/cost"));
+    wait_for("/cost reply", 20, || rig.sent_to(OWNER).len() == 2);
+    assert_eq!(
+        rig.sent_to(OWNER)[1]["reply_markup"]["inline_keyboard"][1],
+        json!([{"text": "Web cost", "url": format!("{WEB}/?view=cost&days=7&breakdown=owner")}])
+    );
 }
 
 #[test]
