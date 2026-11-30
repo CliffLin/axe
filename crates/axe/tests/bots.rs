@@ -2888,14 +2888,14 @@ fn local_bot_workspace_matches_its_run_folder_and_writes_its_system_prompt() {
 fn bot_retro_is_set_shown_validated_and_logged_and_a_bot_needs_an_owner_ref() {
     let rig = Rig::new(1);
     rig.create(json!({}));
-    // Defaults until set: on, every 7 days from Monday 01:00Z, 10 asks.
+    // Defaults until set: on, every 7 days from Monday 01:00Z, 5 asks.
     assert_eq!(
         rig.bot()["retro"],
-        json!({"on": true, "every": "7d", "at": "mon 01:00", "size": 10})
+        json!({"on": true, "every": "7d", "at": "mon 01:00", "size": 5})
     );
     let show = rig.srv.ok(&["bot", "show", "b"]);
     assert!(
-        show.contains("\nretro: on, every 7d from mon 01:00Z, 10 asks, next "),
+        show.contains("\nretro: on, every 7d from mon 01:00Z, 5 asks, next "),
         "{show}"
     );
     // The owner (human) sets it without an owner reference.
@@ -2980,7 +2980,7 @@ fn bot_retro_is_set_shown_validated_and_logged_and_a_bot_needs_an_owner_ref() {
         "{log}"
     );
     assert!(
-        log.contains("on, every 7d from mon 01:00Z, 10 asks, next "),
+        log.contains("on, every 7d from mon 01:00Z, 5 asks, next "),
         "{log}"
     );
     assert!(

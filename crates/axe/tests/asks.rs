@@ -476,10 +476,10 @@ fn a_retro_holds_the_ten_most_useful_asks_one_per_task() {
     };
     let before = ask::stats(&c, None, now() - 7 * DAY, now() + 1).unwrap();
 
-    // Default: exactly 10, all asks the owner acted on, newest first.
+    // Default: exactly 5, all asks the owner acted on, newest first.
     let r = ask::retro(&c, now() + 1, &scope(None)).unwrap();
     assert_eq!(r.items.len(), ask::RETRO_LIMIT);
-    assert_eq!(r.more, total - 10);
+    assert_eq!(r.more, total - 5);
     assert!(
         r.items
             .iter()
@@ -496,13 +496,13 @@ fn a_retro_holds_the_ten_most_useful_asks_one_per_task() {
     );
     assert!(
         r.text.ends_with(&format!(
-            "\n10 of {total} asks shown, most useful first; the rest stay unrated (axe ask list --unrated)."
+            "\n5 of {total} asks shown, most useful first; the rest stay unrated (axe ask list --unrated)."
         )),
         "{}",
         r.text
     );
     assert!(r.text.encode_utf16().count() < 4096, "{}", r.text);
-    assert_eq!(r.rows, [vec![3; 10], vec![1]].concat(), "one page");
+    assert_eq!(r.rows, [vec![3; 5], vec![1]].concat(), "one page");
 
     // A larger limit: one ask per task or card, the acted-on ones first.
     let r = ask::retro(&c, now() + 1, &scope(Some(50))).unwrap();
@@ -675,7 +675,15 @@ fn asks_carry_a_stable_kind() {
     // Each ask is rated on its own, even within one kind; a rated ask is
     // off the next card.
     ask::rate(&mut c, &owner(), &format!("t{merge}.2"), "needed").unwrap();
-    let r = ask::retro(&c, now() + 1, &RetroScope::default()).unwrap();
+    let r = ask::retro(
+        &c,
+        now() + 1,
+        &RetroScope {
+            limit: Some(10),
+            ..Default::default()
+        },
+    )
+    .unwrap();
     assert!(
         r.items.iter().all(|i| i.ask != format!("t{merge}.2")),
         "rated is off the card"

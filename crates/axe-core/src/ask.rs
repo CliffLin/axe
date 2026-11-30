@@ -965,7 +965,7 @@ pub fn stats(conn: &Connection, project: Option<&str>, since: i64, until: i64) -
 pub const RETRO_ITEMS: usize = 1000;
 /// Items a retro card holds by default: the most useful asks of the week
 /// ([`select`]); the rest are counted in `more` and stay unrated.
-pub const RETRO_LIMIT: usize = 10;
+pub const RETRO_LIMIT: usize = 5;
 /// Asks per page of a retro card: each has its own row of rating buttons.
 pub const RETRO_PAGE: usize = 10;
 /// Length (UTF-16 units, as Telegram counts) of an ask's first retro line:
@@ -1179,7 +1179,7 @@ impl RetroConfig {
         last_slot(now, self.offset(), self.period()) + self.period()
     }
 
-    /// One line for `axe bot show`: `on, every 7d from mon 01:00Z, 10 asks,
+    /// One line for `axe bot show`: `on, every 7d from mon 01:00Z, 5 asks,
     /// next 2026-11-30T01:00Z`.
     pub fn line(&self, now: i64) -> String {
         if !self.on {
@@ -2539,7 +2539,7 @@ mod tests {
         let now = epoch_of("2026-11-23T12:00:00Z").unwrap();
         assert_eq!(
             d.line(now),
-            "on, every 7d from mon 01:00Z, 10 asks, next 2026-11-30T01:00Z"
+            "on, every 7d from mon 01:00Z, 5 asks, next 2026-11-30T01:00Z"
         );
         assert!(RetroConfig { on: false, ..d }.line(now).starts_with("off"));
     }
