@@ -212,11 +212,12 @@ describe("cost filters and breakdown", () => {
   });
   it("offers every breakdown table as a chart stack", () => {
     expect(costBreakdowns.map((g) => g.key)).toEqual(
-      expect.arrayContaining(["project", "source", "bot", "routine", "workload",
+      expect.arrayContaining(["owner", "project", "source", "bot", "routine", "workload",
         "wake", "agent", "model", "mode", "cache", "context", "outcome", "day", "week"]),
     );
     expect(breakdownTitle("project")).toBe("Cost by project");
     expect(breakdownTitle("wake")).toBe("Cost by bot wake reason");
+    expect(breakdownTitle("owner")).toBe("Cost by bot, with the tasks it owns");
   });
   it("caps series at five plus other and keeps the sum", () => {
     const outcome = { a: 6, b: 5, c: 4, d: 3, e: 2, f: 1, other: 9 };

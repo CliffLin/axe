@@ -792,3 +792,110 @@ fn node_view_idle_with_one_version() {
         ]
     );
 }
+
+fn task_run(c: &Connection, id: i64, task: i64, project: &str, ended: i64, cost: Option<f64>) {
+    c.execute(
+        "INSERT INTO runs (id, task_id, project, agent, mode, session_id, claim, started_at,
+           ended_at, log_path)
+         VALUES (?1, ?2, ?3, 'codex', 'fresh', 's', 'c', ?4, ?4, 'x')",
+        params![id, task, project, ts(ended)],
+    )
+    .unwrap();
+    if let Some(cost) = cost {
+        usage::record(c, "task", id, &known(format!("t{id}"), cost), "test").unwrap();
+    }
+}
+
+#[test]
+fn cost_without_a_bot_is_the_whole_install_split_by_owner_bot() {
+    let (_d, mut c) = setup();
+    let now = now().div_euclid(DAY) * DAY + DAY / 2;
+    let empty = owner_views::cost(&c, "", Some(WEB), now).unwrap();
+    assert_eq!(
+        empty,
+        "<b>axe cost, last 7 days: $0.00</b>\nno runs\n\
+         <a href=\"http://axe.example/?view=cost&amp;days=7&amp;breakdown=owner\">Open cost</a>"
+    );
+
+    // Bot a's own run, a run of a task bot a owns, a run of a task nobody
+    // owns (unknown usage), and bot b's run.
+    bot_run(&c, 1, 1, now - 60, Some(2.0));
+    let owned = add(&mut c, "p", "owned", "");
+    set(
+        &mut c,
+        owned,
+        Changes {
+            owner: Some("bot:a".into()),
+            ..Default::default()
+        },
+    );
+    let unowned = add(&mut c, "q", "unowned", "");
+    task_run(&c, 1, owned, "p", now - 60, Some(1.0));
+    task_run(&c, 2, unowned, "q", now - 60, None);
+    task_run(&c, 3, unowned, "q", now - 60, Some(0.5));
+    bot_run(&c, 2, 2, now - 60, Some(4.0));
+
+    let out = owner_views::cost(&c, "", None, now).unwrap();
+    assert!(
+        out.starts_with(
+            "<b>axe cost, last 7 days: $7.50 over 5 runs</b>\n\
+             1 with unknown usage: the figure is a lower bound\n<code>"
+        ),
+        "{out}"
+    );
+    let section = |title: &str| -> Vec<String> {
+        out.split(&format!("<b>{title}</b>\n"))
+            .nth(1)
+            .unwrap_or_else(|| panic!("{title}: {out}"))
+            .split("\n<b>")
+            .next()
+            .unwrap()
+            .lines()
+            .map(|l| l.to_string())
+            .collect()
+    };
+    // Each run once: bot a has its run and its task's, b its own, the
+    // unowned task's runs are no bot's; the splits add up to the total.
+    assert_eq!(
+        section("By bot (its runs and the tasks it owns)"),
+        [
+            "<code>b       $4.00  1 run</code>",
+            "<code>a       $3.00  2 runs</code>",
+            "<code>no bot  $0.50  2 runs, 1 unknown</code>",
+        ]
+    );
+    assert_eq!(
+        section("By project"),
+        [
+            "<code>p  $3.00  2 runs</code>",
+            "<code>q  $4.50  3 runs, 1 unknown</code>",
+        ]
+        .iter()
+        .rev()
+        .map(|s| s.to_string())
+        .collect::<Vec<_>>()
+    );
+    // Unknown usage is a count, never $0.
+    assert_eq!(
+        section("By model"),
+        [
+            "<code>m        $7.50  4 runs</code>",
+            "<code>unknown      ?  1 run, 1 unknown</code>"
+        ]
+    );
+    assert_eq!(
+        section("By runtime"),
+        [
+            "<code>claude  $6.00  2 runs</code>",
+            "<code>codex   $1.50  3 runs, 1 unknown</code>",
+        ]
+    );
+    // The single-bot view is unchanged: bot a's own runs, no splits.
+    let one = owner_views::cost(&c, "a", None, now).unwrap();
+    assert!(
+        one.starts_with("<b>bot a cost, last 7 days: $2.00 over 1 run</b>\n"),
+        "{one}"
+    );
+    assert!(!one.contains("By bot"), "{one}");
+    assert!(owner_views::cost(&c, "nope", None, now).is_err());
+}

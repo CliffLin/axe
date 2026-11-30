@@ -83,7 +83,10 @@ pub const OWNER_COMMANDS: [(&str, &str); 16] = [
         "task",
         "One task: state, outcome and latest notes (/task N)",
     ),
-    ("cost", "This bot's spend over the last 7 days"),
+    (
+        "cost",
+        "All of axe's spend over 7 days, by bot and project (/cost BOT: one bot)",
+    ),
     ("goals", "This bot's goals and budgets"),
     ("services", "This bot's services and their state"),
     ("routines", "Routines this bot owns, next fire"),

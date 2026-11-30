@@ -309,7 +309,7 @@ export function Cost({
               Cost
             </h1>
             <p className={styles.lede}>
-              Token usage across task and bot runs. Cost is an API-price
+              Token usage of the whole install: every task and bot run. Cost is an API-price
               estimate, not a bill.
             </p>
           </div>

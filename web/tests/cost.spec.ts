@@ -24,7 +24,7 @@ const stats = {
   ],
   breakdowns: Object.fromEntries(
     [
-      "project", "source", "bot", "routine", "workload", "wake", "agent",
+      "owner", "project", "source", "bot", "routine", "workload", "wake", "agent",
       "model", "mode", "cache", "context", "outcome", "day", "week",
     ].map((k) => [k, all]),
   ),
@@ -92,6 +92,7 @@ test("shows every breakdown from one request and labels the estimate", async ({
   await expect(figures).toContainText("4 / 5");
   await expect(figures).toContainText("$4.00");
   for (const name of [
+    "Bot, with the tasks it owns",
     "Project",
     "Bot wake reason",
     "Model",

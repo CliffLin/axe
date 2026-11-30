@@ -62,6 +62,8 @@ export const costSections: { title: string; groups: CostGroup[] }[] = [
   {
     title: "Who",
     groups: [
+      // Each run once: a bot's own runs plus runs of the tasks it owns.
+      { key: "owner", title: "Bot, with the tasks it owns" },
       { key: "project", title: "Project" },
       { key: "source", title: "Bot, routine or one-off task" },
       { key: "bot", title: "Bot" },
