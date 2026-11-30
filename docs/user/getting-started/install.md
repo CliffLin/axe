@@ -15,7 +15,8 @@ HTTP server); `axe-os` itself is the CLI. Cargo features (`crates/axe/Cargo.toml
 for bots; `embed-ui` serves the dashboard from `web/` at `/` (build `web/`
 first, see [web/README.md](../../../web/README.md)), each view at its own path
 (`/tasks`, `/tasks/12`, `/bots/<name>`, `/goals/<name>`, `/cost`; an older
-`/?view=...`, `/?task=12` or `/?bot=<name>` link moves to its path); `ts` generates the dashboard's
+`/?view=...`, `/?task=12` or `/?bot=<name>` link moves to its path, and a
+view's URL keeps only its own query parameters); `ts` generates the dashboard's
 TypeScript API types.
 
 Releases (`.github/workflows/release.yml`) publish a server image, Linux

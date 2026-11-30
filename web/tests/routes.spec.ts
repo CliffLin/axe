@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { mockBots } from "./bots-fixture";
 import { mockDesk } from "./fixtures";
+import { nodeSeries } from "./node-fixture";
 // Each view has its own path (lib/route.ts); server.mjs serves the page for
 // it like `axe server` does, so a deep link loads and reloads.
 const server = "server=http://axe.test";
@@ -41,4 +42,33 @@ test("the sidebar pushes paths and Back returns", async ({ page }) => {
   await page.goBack();
   await expect(page).toHaveURL(/\/tasks\?/);
   await expect(page.getByRole("button", { name: "Tasks", exact: true })).toHaveAttribute("aria-current", "page");
+});
+// Each view keeps only its own query parameters (lib/route.ts viewParams):
+// switching views drops the rest, and an unknown parameter never breaks a view.
+test("query parameters stay with their view", async ({ page }) => {
+  await mockBots(page);
+  await page.route("http://axe.test/api/stats/cost*", (route) => route.abort());
+  await page.route("http://axe.test/api/node/metrics**", (route) =>
+    route.fulfill({ json: nodeSeries("6h", Math.floor(Date.now() / 1000)) }),
+  );
+  const query = () => [...new URL(page.url()).searchParams.keys()].sort().join(",");
+  await page.goto(`/cost?${server}&range=30d&days=30`);
+  // `range` is the Node view's: Cost drops it and keeps its own `days`.
+  await expect(page).toHaveURL(/\/cost\?/);
+  await expect.poll(query).toBe("days,server");
+  await page.getByRole("button", { name: "Tasks", exact: true }).click();
+  await expect(page).toHaveURL(/\/tasks\?/);
+  expect(query()).toBe("server");
+  await page.getByRole("button", { name: "Bots", exact: true }).click();
+  await page.locator("#bot-ops-bot button").click();
+  await expect(page).toHaveURL(/\/bots\/ops-bot\?/);
+  expect(query()).toBe("server");
+  await page.getByRole("button", { name: "Node", exact: true }).click();
+  await expect(page).toHaveURL(/\/node\?/);
+  expect(query()).toBe("server");
+  await expect(page.getByRole("heading", { name: "Node", level: 1 })).toBeVisible();
+  // An unknown parameter and another view's bad value: the list still loads.
+  await page.goto(`/tasks?${server}&foo=1&range=bad`);
+  await expect(page.locator("#task-2")).toBeVisible();
+  await expect.poll(query).toBe("server");
 });

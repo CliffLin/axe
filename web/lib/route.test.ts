@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canonical, routeParams, routeUrl } from "./route";
+import { canonical, navigate, routeParams, routeUrl } from "./route";
 const at = (url: string) => {
   const u = new URL(url, "http://axe.test");
   return { pathname: u.pathname, search: u.search };
@@ -36,5 +36,27 @@ describe("route", () => {
   it("leaves a canonical URL alone", () => {
     for (const u of ["/tasks", "/tasks/12?tab=runs", "/bots/tn-cos", "/cost?days=30"])
       expect(canonical(at(u))).toBeNull();
+  });
+  it("keeps only the parameters a view owns", () => {
+    const url = (q: string) => routeUrl(new URLSearchParams(q));
+    expect(url("view=tasks&foo=1&range=bad&state=done")).toBe("/tasks?state=done");
+    expect(url("view=node&range=30d&days=30&q=x")).toBe("/node?range=30d");
+    expect(url("view=cost&days=30&range=30d&cost_bot=cos")).toBe("/cost?days=30&cost_bot=cos");
+    expect(url("view=bots&bot=cos&state=all&server=http://s")).toBe(
+      "/bots/cos?server=http%3A%2F%2Fs",
+    );
+    expect(canonical(at("/tasks?foo=1&range=bad"))).toBe("/tasks");
+    expect(canonical(at("/cost?range=30d&days=30"))).toBe("/cost?days=30");
+  });
+  it("switching views keeps only the shared parameters", () => {
+    const from = routeParams(at("/cost?days=30&project=axe&server=http://s"));
+    expect(routeUrl(navigate(from, { view: "tasks" }))).toBe("/tasks?server=http%3A%2F%2Fs");
+    const tasks = routeParams(at("/tasks/12?q=x&project=axe&tab=runs"));
+    expect(routeUrl(navigate(tasks, { view: "bots", bot: "tn-cos" }))).toBe("/bots/tn-cos");
+    // The same view keeps its state.
+    expect(routeUrl(navigate(tasks, { view: "tasks", task: null, tab: null }))).toBe(
+      "/tasks?q=x&project=axe",
+    );
+    expect(routeUrl(navigate(tasks, { page: "2" }))).toBe("/tasks/12?q=x&project=axe&tab=runs&page=2");
   });
 });
