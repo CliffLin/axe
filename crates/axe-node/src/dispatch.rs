@@ -525,7 +525,8 @@ impl Dispatcher {
     ///   runtime of the same harness;
     /// - otherwise the `use` entries in order: the first with a healthy
     ///   runtime of its harness wins, the least used such runtime (then by
-    ///   name); an entry whose runtimes are all unhealthy is skipped.
+    ///   name); an entry whose runtimes are all unhealthy is skipped; with
+    ///   none left, [`Dispatcher::failover`].
     ///
     /// The model and effort are the rule's entry for the picked harness.
     /// Bots also need bot arguments.
@@ -612,6 +613,9 @@ impl Dispatcher {
                     }
                 }
                 let tried: Vec<String> = c.uses.iter().map(Use::to_string).collect();
+                if let Some(p) = self.failover(c, &unhealthy, bot, now) {
+                    return Ok(p);
+                }
                 if !unhealthy.is_empty() {
                     return Err(NoPick::Unhealthy {
                         until: self.runtimes.next_healthy(&unhealthy, now),
@@ -628,6 +632,36 @@ impl Dispatcher {
                 )))
             }
         }
+    }
+
+    /// The last resort of a rule's pick, once no `use` entry has a healthy
+    /// runtime: when none of their runtimes will recover on its own (each
+    /// needs a login or is disabled, or the harness has none), the
+    /// least-used healthy runtime of another harness (then by name), on that
+    /// harness's own defaults. A limit or outage that lapses keeps the task
+    /// waiting for it, and so does a pin.
+    fn failover(&self, c: &RuntimeConfig, unhealthy: &[&str], bot: bool, now: i64) -> Option<Pick> {
+        let listed: Vec<&str> = c.uses.iter().map(|u| u.harness.as_str()).collect();
+        if self.runtimes.next_lapse(&listed, now).is_some() {
+            return None;
+        }
+        let rt = self
+            .runtimes
+            .runtimes
+            .iter()
+            .filter(|r| !listed.contains(&r.harness.as_str()))
+            .filter(|r| r.healthy(now) && self.can_run(&r.name, bot, false))
+            .min_by_key(|r| (self.in_use(&r.name), r.name.clone()))?;
+        let down = match unhealthy.is_empty() {
+            true => format!("no {} runtime", listed.join(" or ")),
+            false => self.unhealthy_states(unhealthy, now),
+        };
+        Some(Pick {
+            agent: rt.name.clone(),
+            rule: format!("{} failover ({down})", c.rule_key),
+            with: c.with(&rt.harness),
+            profile: None,
+        })
     }
 
     /// The runtime a pin names: that runtime (or the one adopting agent
