@@ -13,8 +13,8 @@ place: the node only sets `CLAUDE_CONFIG_DIR` or `CODEX_HOME` for any
 other directory and never touches the login), `plan` and `disabled`. Rules
 pick a harness; the node takes its least-used healthy runtime, skips to
 the next `use` entry when none is healthy, and otherwise returns the task to
-pending until one may be (run refunded). When no listed runtime will recover
-on its own (each needs a login or is disabled, or the harness has none), the
+pending until one may be (run refunded). When the listed harnesses have runtimes
+but none will recover on its own (each needs a login or is disabled), the
 task runs on the least-used healthy runtime of another harness with that
 harness's defaults, and the run's rule reads `rule:N (...) failover (...)`
 (`Dispatcher::failover` in `dispatch.rs`); a task pin (`--agent`) never fails
