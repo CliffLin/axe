@@ -1470,24 +1470,29 @@ impl Gateway {
         let name = b.name();
         let th = thread.unwrap_or(0);
         let words: Vec<&str> = arg.split_whitespace().collect();
-        let onoff = |w: Option<&&str>| -> Result<bool> {
-            match w.copied() {
-                Some("on") => Ok(true),
-                Some("off") => Ok(false),
-                _ => bail!("expected on or off"),
-            }
+        let onoff = |w: Option<&&str>| match w.copied() {
+            Some("on") => Some(true),
+            Some("off") => Some(false),
+            _ => None,
         };
         let mut e = board::ViewEdit::default();
-        match words.first().copied() {
-            None => {}
-            Some("pin") => e.pin = Some(onoff(words.get(1))?),
-            Some("buttons") => e.keyboard = Some(onoff(words.get(1))?),
-            Some("repost") if words.len() > 1 => e.repost = Some(words[1..].join(" ")),
-            Some(_) => bail!(
-                "usage: /board, /board pin on|off, /board buttons on|off, /board repost off|CRON"
-            ),
-        }
-        let v = if words.is_empty() {
+        let changed = match (words.first().copied(), words.get(1)) {
+            (None, _) => None,
+            (Some("pin"), w) if onoff(w).is_some() => {
+                e.pin = onoff(w);
+                Some("pin")
+            }
+            (Some("buttons"), w) if onoff(w).is_some() => {
+                e.keyboard = onoff(w);
+                Some("buttons")
+            }
+            (Some("repost"), Some(_)) => {
+                e.repost = Some(words[1..].join(" "));
+                Some("repost")
+            }
+            _ => return Ok(board_usage()),
+        };
+        let v = if changed.is_none() {
             store
                 .board_views(&name)?
                 .into_iter()
@@ -1497,13 +1502,8 @@ impl Gateway {
         };
         let tz = store.bot_timezone(&name)?;
         Ok(match v {
-            None => "No board pin in this chat. /board pin on adds one.".into(),
-            Some(v) => format!(
-                "Board in this chat: pin {}, buttons {}, repost {}.\nChange: /board pin on|off, /board buttons on|off, /board repost off|CRON",
-                if v.pin { "on" } else { "off" },
-                if v.keyboard { "on" } else { "off" },
-                v.repost.map_or("off".to_string(), |r| format!("{r} ({tz})")),
-            ),
+            None => "<b>No board pin in this chat</b>\n<code>/board pin on</code> adds one.".into(),
+            Some(v) => board_reply(&v, &tz, changed),
         })
     }
 
@@ -2347,13 +2347,14 @@ impl Gateway {
             self.web_reply(b, store, chat, tg_id, m["message_thread_id"].as_i64());
             return Ok(());
         }
-        // The read-only views (`owner_views`) reply in HTML, for their links
-        // and bold headlines.
-        let html = crate::core::VIEWS.contains(&cmd);
+        // The read-only views (`owner_views`) and `/board` reply in HTML, for
+        // their links, bold headlines and `<code>` commands.
+        let view = crate::core::VIEWS.contains(&cmd);
+        let html = view || cmd == "board";
         let reply = {
             let web = b.web.as_deref();
             let r = match cmd {
-                v if html => store.view(v, &b.name(), arg, web),
+                v if view => store.view(v, &b.name(), arg, web),
                 "runtimes" => Ok(crate::runtime_views::render(&store.runtimes())),
                 "stop" => store
                     .bot_change(actor, &b.name(), "stop")
@@ -3484,6 +3485,50 @@ fn truncate(s: &str, limit: usize) -> String {
     t
 }
 
+/// The `/board` commands, one per line, for its replies.
+const BOARD_CHANGE: &str = "<b>Change</b>\n<code>/board pin on|off</code>\n<code>/board buttons on|off</code>\n<code>/board repost off|CRON</code>";
+
+/// `/board` with words it does not read (HTML).
+fn board_usage() -> String {
+    format!("<b>/board: unknown setting</b>\n\n{BOARD_CHANGE}")
+}
+
+/// A chat's board settings (HTML): a headline, one setting per line (the
+/// repost cron in words when it can be, in the bot's time zone), then the
+/// commands. `changed` (`pin`, `buttons` or `repost`) marks its line.
+fn board_reply(v: &board::View, tz: &str, changed: Option<&str>) -> String {
+    let onoff = |b: bool| if b { "on" } else { "off" }.to_string();
+    let repost = v.repost.as_deref().map_or("off".to_string(), |r| {
+        let when = axe_core::owner_views::cron_words(r)
+            .unwrap_or_else(|| format!("<code>{}</code>", html_escape(r)));
+        format!("{when} {}", tz_words(tz))
+    });
+    let mut out = String::from("<b>Board in this chat</b>\n");
+    for (key, label, value) in [
+        ("pin", "Pin", onoff(v.pin)),
+        ("buttons", "Buttons", onoff(v.keyboard)),
+        ("repost", "Repost", repost),
+    ] {
+        if changed == Some(key) {
+            out.push_str(&format!("<b>{label}: {value}</b> (changed)\n"));
+        } else {
+            out.push_str(&format!("{label}: {value}\n"));
+        }
+    }
+    out.push('\n');
+    out.push_str(BOARD_CHANGE);
+    out
+}
+
+/// A time zone for a reader: `Asia/Taipei` is `Taipei time`,
+/// `America/New_York` is `New York time`; `UTC` and the like stay as they are.
+fn tz_words(tz: &str) -> String {
+    match tz.rsplit_once('/') {
+        Some((_, city)) => format!("{} time", html_escape(&city.replace('_', " "))),
+        None => html_escape(tz),
+    }
+}
+
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -3644,5 +3689,53 @@ impl TgBot {
         {
             eprintln!("telegram: bot {}: send_retry event: {e:#}", self.name());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view(pin: bool, keyboard: bool, repost: Option<&str>) -> board::View {
+        board::View {
+            id: 1,
+            channel: "telegram".into(),
+            chat_id: 1,
+            thread_id: 0,
+            pin,
+            keyboard,
+            repost: repost.map(String::from),
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn board_reply_puts_one_setting_per_line_in_words() {
+        assert_eq!(
+            board_reply(&view(true, true, Some("0 10 * * 1-5")), "Asia/Taipei", None),
+            "<b>Board in this chat</b>\n\
+             Pin: on\n\
+             Buttons: on\n\
+             Repost: weekdays 10:00 Taipei time\n\
+             \n\
+             <b>Change</b>\n\
+             <code>/board pin on|off</code>\n\
+             <code>/board buttons on|off</code>\n\
+             <code>/board repost off|CRON</code>"
+        );
+        let off = board_reply(&view(false, true, None), "Asia/Taipei", Some("pin"));
+        assert!(off.contains("<b>Pin: off</b> (changed)\nButtons: on\nRepost: off\n"));
+        // A cron with no words stays raw, escaped.
+        let raw = board_reply(
+            &view(true, true, Some("5 4 1-7 * 1")),
+            "America/New_York",
+            Some("repost"),
+        );
+        assert!(
+            raw.contains("<b>Repost: <code>5 4 1-7 * 1</code> New York time</b> (changed)"),
+            "{raw}"
+        );
+        assert_eq!(tz_words("UTC"), "UTC");
     }
 }

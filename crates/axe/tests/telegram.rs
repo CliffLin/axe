@@ -2745,9 +2745,18 @@ fn pin_and_buttons_are_set_per_chat() {
     });
     wait_for("reply", 20, || {
         rig.sent_to(OWNER).iter().any(|p| {
-            p["text"].as_str().is_some_and(|t| {
-                t.starts_with("Board in this chat: pin on, buttons off, repost 0 10 * * 1-5 (UTC).")
-            })
+            p["parse_mode"] == "HTML"
+                && p["text"].as_str().is_some_and(|t| {
+                    t == "<b>Board in this chat</b>\n\
+                          Pin: on\n\
+                          <b>Buttons: off</b> (changed)\n\
+                          Repost: weekdays 10:00 UTC\n\
+                          \n\
+                          <b>Change</b>\n\
+                          <code>/board pin on|off</code>\n\
+                          <code>/board buttons on|off</code>\n\
+                          <code>/board repost off|CRON</code>"
+                })
         })
     });
     // Pin off: unpinned, edited to a pointer, and nothing more there.
@@ -2788,9 +2797,10 @@ fn pin_and_buttons_are_set_per_chat() {
     rig.stub.wait_confirmed(503);
     wait_for("usage", 20, || {
         rig.sent_to(OWNER).iter().any(|p| {
-            p["text"]
-                .as_str()
-                .is_some_and(|t| t.contains("usage: /board"))
+            p["text"].as_str().is_some_and(|t| {
+                t.starts_with("<b>/board: unknown setting</b>")
+                    && t.contains("<code>/board repost off|CRON</code>")
+            })
         })
     });
 }
