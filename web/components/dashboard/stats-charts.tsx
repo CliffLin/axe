@@ -374,6 +374,7 @@ export function TrendChart({
   note,
   total = false,
   gaps,
+  countGroup,
 }: {
   title: string;
   subtitle: string;
@@ -392,6 +393,9 @@ export function TrendChart({
   total?: boolean;
   /** Per bucket, why its figure is incomplete; shades that column. */
   gaps?: (string | null)[];
+  /** The n row counts only this group, for groups that overlap (an "All" line
+   * beside its parts); by default it sums every group. */
+  countGroup?: number;
 }) {
   const [active, setActive] = useState(0);
   const [focus, setFocus] = useState<{ g: number; i: number } | null>(null);
@@ -484,7 +488,9 @@ export function TrendChart({
   const order = groups.map((_, g) => g).filter((g) => g !== g0).concat(g0);
   const mid = (T + H - B) / 2;
   const totals = Array.from({ length: nb }, (_, i) =>
-    series.reduce((n, s) => n + s[i].n, 0),
+    countGroup === undefined
+      ? series.reduce((n, s) => n + s[i].n, 0)
+      : (series[countGroup]?.[i]?.n ?? 0),
   );
   const fp = focus && series[focus.g]?.[focus.i];
   return (

@@ -171,6 +171,10 @@ test("plots cost per run and per task by model and runtime, with the definition"
   await expect(task).toContainText("Runs with unknown cost are left out of the ratio");
   await expect(task).toContainText("1 unknown run left out, figure is incomplete");
   await expect(task).toContainText("1 finished task has no known run");
+  // The n row counts the "All" line only, not its parts again: 2 tasks a day.
+  const nRow = await task.locator("svg text").allTextContents();
+  expect(nRow).toContain("2");
+  expect(nRow).not.toContain("4");
   // Four periods with finished tasks, for "All" and the one model: no zero
   // is plotted for the three periods without any.
   await expect(task.locator("circle")).toHaveCount(8);
