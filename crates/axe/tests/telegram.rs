@@ -3621,7 +3621,7 @@ fn each_bot_retro_holds_only_its_own_asks_paged() {
             })
             .collect()
     };
-    // By default the 10 newest, one page, and a count of the rest.
+    // By default the 5 newest, one page, and a count of the rest.
     let aux = rig.srv().ok(&["ask", "retro", "--dry", "--bot", "aux"]);
     assert!(
         aux.starts_with("Weekly retro, aux: last week's asks (12, 12 unrated)\n"),
@@ -3629,10 +3629,10 @@ fn each_bot_retro_holds_only_its_own_asks_paged() {
     );
     assert_eq!(
         ids(&aux),
-        (3..=12).rev().map(|i| i.to_string()).collect::<Vec<_>>()
+        (8..=12).rev().map(|i| i.to_string()).collect::<Vec<_>>()
     );
     assert!(
-        aux.contains("\n10 of 12 asks shown, most useful first;"),
+        aux.contains("\n5 of 12 asks shown, most useful first;"),
         "{aux}"
     );
     assert!(!aux.contains("[next ›]"), "{aux}");

@@ -856,7 +856,7 @@ impl Telegram {
         let mut out = Vec::new();
         if self.retro.is_some() {
             out.push(
-                "[telegram.retro] is ignored: each bot's retro is set on the bot (axe bot set <bot> --retro on|off --retro-every 7d --retro-at \"mon 01:00\" --retro-size 10)"
+                "[telegram.retro] is ignored: each bot's retro is set on the bot (axe bot set <bot> --retro on|off --retro-every 7d --retro-at \"mon 01:00\" --retro-size 5)"
                     .to_string(),
             );
         }
