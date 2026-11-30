@@ -794,6 +794,82 @@ fn failures_undeliver_then_start_fresh_then_pause() {
     assert_eq!(rig.bot()["failures"], 0);
 }
 
+/// A bot axe paused because its runtime does not exist yet (a fresh install
+/// before the first /runtimes login) resumes when it is given one, and its
+/// queued wake runs; a pause by the owner after that stays.
+#[test]
+fn paused_for_missing_runtime_resumes_when_given_one() {
+    let rig = Rig::new(1);
+    rig.create(json!({}));
+    // No runtime of that name: every run fails with "unknown agent".
+    rig.db()
+        .execute("UPDATE bots SET agent='claude-1' WHERE name='b'", [])
+        .unwrap();
+    let d = rig.dispatcher(false, "exit0");
+    wait_for("paused", 30, || rig.bot()["state"] == "paused");
+    assert_eq!(rig.bot()["attention"], true);
+    assert_eq!(rig.runs().len(), 3);
+    assert!(rig
+        .srv
+        .ok(&["bot", "log", "b"])
+        .contains("unknown agent claude-1"));
+    rig.srv.ok(&[
+        "bot",
+        "set",
+        "b",
+        "--agent",
+        "fake",
+        "--why",
+        "its first runtime",
+    ]);
+    assert_eq!(rig.bot()["state"], "active");
+    wait_for("the queued wake runs", 30, || {
+        rig.runs().len() == 4 && rig.runs()[3]["live"] == false
+    });
+    let runs = rig.runs();
+    assert_eq!(runs[3]["exit_code"], 0, "{runs:?}");
+    assert!(rig.file("prompt-4").contains("bot created"));
+    let b = rig.bot();
+    assert_eq!(b["state"], "active");
+    assert_eq!(b["failures"], 0);
+    assert_eq!(
+        rig.wakes().iter().filter(|w| w["run_id"].is_null()).count(),
+        0
+    );
+    drop(d);
+
+    // The owner's pause is not lifted by a runtime change.
+    rig.db()
+        .execute("UPDATE bots SET agent='claude-1' WHERE name='b'", [])
+        .unwrap();
+    rig.srv
+        .ok(&["bot", "wake", "b", "--now", "--note", "again"]);
+    let d = rig.dispatcher(false, "exit0");
+    wait_for("paused again", 30, || rig.bot()["state"] == "paused");
+    drop(d);
+    rig.srv.ok(&["bot", "pause", "b"]);
+    rig.srv
+        .ok(&["bot", "set", "b", "--agent", "fake", "--why", "w"]);
+    assert_eq!(rig.bot()["state"], "paused");
+}
+
+/// A bot paused by failed runs of a runtime it has stays paused when its
+/// runtime changes: the owner looks first.
+#[test]
+fn paused_by_failures_stays_paused_on_runtime_change() {
+    let rig = Rig::new(1);
+    rig.create(json!({}));
+    let d = rig.dispatcher(false, "fail");
+    wait_for("paused", 30, || rig.bot()["state"] == "paused");
+    drop(d);
+    rig.db()
+        .execute("UPDATE bots SET agent='claude-1' WHERE name='b'", [])
+        .unwrap();
+    rig.srv
+        .ok(&["bot", "set", "b", "--agent", "fake", "--why", "w"]);
+    assert_eq!(rig.bot()["state"], "paused");
+}
+
 #[test]
 fn api_outage_run_keeps_session_and_backs_off_without_failing() {
     let rig = Rig::new(1);

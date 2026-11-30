@@ -143,6 +143,8 @@ the latest `rotation` bot event (`bot::Rotation`), so they need no column.
   failure; the next wake resumes the session. `/pause` also stops new wakes.
 - **Failures.** A failed run returns its wakes for redelivery. Repeated
   failures first clear the session, then pause the bot and alert the owner.
+  A bot paused only because its runtime did not exist ("unknown agent")
+  resumes when it is given a runtime (`bot::edit`).
 - **Model-API failures.** A run that an exhausted quota, an invalid login or
   an unavailable provider ended is not a failure: the bot keeps its session
   and failure count, and its wakes wait out a growing backoff before the next
@@ -193,10 +195,9 @@ start, from the same table the router uses: `OWNER_COMMANDS` in
 `telegram.rs`), scoped to the owner's private chat and to the owner in
 allowlisted groups. Each owner command is recorded as a `command` bot event
 (`axe bot log`) with its name only, never its argument, so usage can be
-counted (owner msg #5899, task 2276). `/tasks`, `/task N`, `/cost`, `/goals`, `/services` and
-`/routines` are a read-only slice of the dashboard for when the owner has no
-web access (`owner_views.rs`): the bot's open tasks, one task's Outcome and
-latest notes, the whole install's spend over the Cost view's last 7 days
+counted (owner msg #5899, task 2276). `/cost`, `/goals`, `/services` and `/routines` are a
+read-only slice of the dashboard for when the owner has no web access
+(`owner_views.rs`): the whole install's spend over the Cost view's last 7 days
 (a headline and daily bars; buttons edit the reply in place to one
 breakdown: by bot, its own runs plus runs of the tasks it owns with the rest
 under `no bot`, or by project, model or runtime, top 5 plus "others";
