@@ -235,22 +235,17 @@ stored ones once (`board::convert`, run at server start).
 
 Views are thin adapters. The web shows the board as the first tab of the bot
 pane, read-only (task 2094): one
-column grid of text, link and age, and a task's link to open it; the presses
-stay in Telegram. Telegram renders one pinned
+column grid of text, link and age, and a task's link to open it. Telegram renders one pinned
 message per chat (`tg_board.rs`), set per chat as a `board_views` row (pin on
-or off, the button row on or off, a repost cadence): it is edited in place on
+or off, a repost cadence): it is edited in place on
 every change and, when it changed since it was posted, re-posted at the
 cadence (default workdays 10:00 in the bot's timezone) so it comes back into
 view; Telegram's 4096 limit drops Done today, then items, then Review before
-Decide, with "+N more" linking the web. Its buttons, in rows: a number per
-Decide line that jumps to it (its card, its task or its text); "☑ Mark done…" and "⏸ Park…", each opening a
-picker that lists the open items (or decisions) by their own text, one per
-row, so a press says what it does (the item picker stays open for the next
-tick and closes when none is left); and "Web board". The web links ("Web
-board", "+N more") appear only when `[telegram] web_url` is set, since an
-owner may have no access to the web portal (task 2088). The server handles
-presses with no wake (a park asks the bot for a decision doc). A goal line
-shows status, cost and attention against the weekly budgets. `/board pin|buttons on|off` and
+Decide, with a "+N more" line. The pin has no buttons (owner, task 2234):
+the owner reads it and asks the bot; a press on a button of a pin sent
+before then only gets a toast, and the pin's next edit clears them. The
+`board_views.keyboard` column and `[telegram] web_url` are ignored. A goal line
+shows status, cost and attention against the weekly budgets. `/board pin on|off` and
 `/board repost off|CRON` set the chat's view. A bot's first send makes a
 view (pin on) in that chat when it has none, and the bot's first pinned view
 is its home chat: the server asks for task cards only when it has one. The old card pins, goal pins and overview were

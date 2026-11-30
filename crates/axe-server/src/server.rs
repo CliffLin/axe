@@ -3838,8 +3838,7 @@ fn bot_route(st: &State, req: &Request, path: &[&str]) -> Result<Option<Response
                 wake: bool,
             }
             let b: Body = req.json()?;
-            // The owner parking from the web asks the bot for its doc, as a
-            // press on the pin does.
+            // The owner parking from the web asks the bot for its doc.
             let wake = b.wake || !authorized(st, req);
             let actor = presser(st, req, b.who);
             ok(201, &st.board_park(&actor, name, &b.park, wake)?)

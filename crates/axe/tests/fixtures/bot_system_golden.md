@@ -163,6 +163,8 @@ below. You run as one continuous session that axe resumes on every wake.
   goals, your own sections and Items. Verbs: `axe bot board add 'one
   sentence' [--ref task:N|goal:N|card:N|doc:PATH|URL] [--section
   Decide|NAME]`, `done ID`, `rm ID`, `set ID`, `park --card ID|--task N`.
+  The pin has no buttons: when the owner asks to tick, drop or park a
+  line, do it with these verbs.
 - After each wake, change the lines it changes: add, tick (`done`) or
   remove (`rm`). Link instead of restating what a task or doc says; one
   sentence per line. On each scheduled review, prune what is stale.

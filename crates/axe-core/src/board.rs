@@ -36,7 +36,8 @@ use crate::db::Actor;
 use crate::goal_board::{self, GoalLine};
 use crate::subscription::ALL_PROJECTS;
 
-/// The board tables (schema v26, `db::open`).
+/// The board tables (schema v26, `db::open`). `board_views.keyboard` is
+/// unused: the pin's buttons were removed (kept to avoid a schema change).
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS board_items (
  id INTEGER PRIMARY KEY, bot_id INTEGER NOT NULL REFERENCES bots(id),
@@ -215,8 +216,6 @@ pub struct View {
     pub thread_id: i64,
     /// The board is pinned in this chat; off, it does not appear there.
     pub pin: bool,
-    /// The pin's button row.
-    pub keyboard: bool,
     /// When a changed board is posted again as a new pin (cron, in the bot's
     /// timezone); `None` edits in place only.
     pub repost: Option<String>,
@@ -275,8 +274,6 @@ pub struct Park {
 pub struct ViewEdit {
     #[serde(default)]
     pub pin: Option<bool>,
-    #[serde(default)]
-    pub keyboard: Option<bool>,
     #[serde(default)]
     pub repost: Option<String>,
 }
@@ -1001,8 +998,7 @@ pub fn day_start(tz: &str, now: i64) -> i64 {
     crate::routine::latest_at("0 0 * * *", tz, now).unwrap_or(now - now.rem_euclid(86_400))
 }
 
-const VIEW_COLS: &str =
-    "id, channel, chat_id, thread_id, pin, keyboard, repost, created_at, updated_at";
+const VIEW_COLS: &str = "id, channel, chat_id, thread_id, pin, repost, created_at, updated_at";
 
 fn view_row(r: &rusqlite::Row) -> rusqlite::Result<View> {
     Ok(View {
@@ -1011,10 +1007,9 @@ fn view_row(r: &rusqlite::Row) -> rusqlite::Result<View> {
         chat_id: r.get(2)?,
         thread_id: r.get(3)?,
         pin: r.get(4)?,
-        keyboard: r.get(5)?,
-        repost: r.get(6)?,
-        created_at: r.get(7)?,
-        updated_at: r.get(8)?,
+        repost: r.get(5)?,
+        created_at: r.get(6)?,
+        updated_at: r.get(7)?,
     })
 }
 
@@ -1036,7 +1031,7 @@ pub fn home(conn: &Connection, name: &str) -> Result<Option<View>> {
 }
 
 /// Creates or changes bot `name`'s view in `chat` (and `thread`, 0: none)
-/// of `channel`. A new view has the pin and buttons on and reposts at
+/// of `channel`. A new view has the pin on and reposts at
 /// [`DEFAULT_REPOST`].
 #[allow(clippy::too_many_arguments)]
 pub fn set_view(
@@ -1078,12 +1073,6 @@ pub fn set_view(
     )?;
     if let Some(p) = e.pin {
         tx.execute("UPDATE board_views SET pin=?1 WHERE id=?2", params![p, id])?;
-    }
-    if let Some(k) = e.keyboard {
-        tx.execute(
-            "UPDATE board_views SET keyboard=?1 WHERE id=?2",
-            params![k, id],
-        )?;
     }
     if let Some(r) = repost {
         tx.execute(

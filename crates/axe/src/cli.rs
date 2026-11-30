@@ -3591,9 +3591,8 @@ enum BoardCmd {
         #[arg(long = "ref")]
         reference: Option<String>,
     },
-    /// List where the board is shown, or change one chat's view: its pin,
-    /// its button row and its repost cadence (cron in the bot's timezone,
-    /// or off)
+    /// List where the board is shown, or change one chat's view: its pin
+    /// and its repost cadence (cron in the bot's timezone, or off)
     View {
         #[arg(long)]
         chat: Option<i64>,
@@ -3603,8 +3602,6 @@ enum BoardCmd {
         channel: String,
         #[arg(long, value_parser = ["on", "off"])]
         pin: Option<String>,
-        #[arg(long, value_parser = ["on", "off"])]
-        buttons: Option<String>,
         #[arg(long)]
         repost: Option<String>,
     },
@@ -3711,11 +3708,10 @@ fn run_board(c: &Client, bot: &str, command: &BoardCmd) -> Result<()> {
                     _ => String::new(),
                 };
                 println!(
-                    "view: {} chat {}{thread}: pin {}, buttons {}, repost {}",
+                    "view: {} chat {}{thread}: pin {}, repost {}",
                     w["channel"].as_str().unwrap_or(""),
                     w["chat_id"],
                     if w["pin"] == true { "on" } else { "off" },
-                    if w["keyboard"] == true { "on" } else { "off" },
                     w["repost"].as_str().unwrap_or("off")
                 );
             }
@@ -3795,16 +3791,15 @@ fn run_board(c: &Client, bot: &str, command: &BoardCmd) -> Result<()> {
             thread,
             channel,
             pin,
-            buttons,
             repost,
         } => {
-            let changes = pin.is_some() || buttons.is_some() || repost.is_some();
+            let changes = pin.is_some() || repost.is_some();
             let v: Value = match (chat, changes) {
                 (Some(chat), true) => c.send(
                     "PUT",
                     &format!("{base}/views/{channel}/{chat}"),
                     json!({"thread": thread, "pin": pin.as_deref().map(|p| p == "on"),
-                           "keyboard": buttons.as_deref().map(|b| b == "on"), "repost": repost}),
+                           "repost": repost}),
                 )?,
                 (None, true) => anyhow::bail!("give --chat CHAT to change a view"),
                 _ => c.get(&format!("{base}/views"), &[])?,

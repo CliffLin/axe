@@ -672,7 +672,7 @@ fn card_wake_asks_for_the_card_and_the_decide_line() {
 }
 
 #[test]
-fn views_are_per_chat_with_pin_buttons_and_repost() {
+fn views_are_per_chat_with_pin_and_repost() {
     let (_d, mut c) = setup();
     assert!(board::default_view(&mut c, "cos", "telegram", 111, 0, T0).unwrap());
     assert!(
@@ -681,7 +681,7 @@ fn views_are_per_chat_with_pin_buttons_and_repost() {
     );
     let v = board::views(&c, "cos").unwrap();
     assert_eq!(v.len(), 1);
-    assert!(v[0].pin && v[0].keyboard);
+    assert!(v[0].pin);
     assert_eq!(v[0].repost.as_deref(), Some(board::DEFAULT_REPOST));
     let off = ViewEdit {
         pin: Some(false),
@@ -693,12 +693,11 @@ fn views_are_per_chat_with_pin_buttons_and_repost() {
         "no pin on: no home chat"
     );
     let group = ViewEdit {
-        keyboard: Some(false),
         repost: Some("off".into()),
         ..Default::default()
     };
     let g = board::set_view(&mut c, &human(), "cos", "telegram", -500, 7, &group, T0).unwrap();
-    assert!(g.pin && !g.keyboard && g.repost.is_none());
+    assert!(g.pin && g.repost.is_none());
     assert_eq!(board::home(&c, "cos").unwrap().unwrap().chat_id, -500);
     let bad = ViewEdit {
         repost: Some("every day".into()),
@@ -858,8 +857,25 @@ fn the_cli_and_api_drive_the_verbs_and_a_card_adds_no_line() {
         "{out:?}"
     );
     let v: serde_json::Value =
-        serde_json::from_str(&b(&["view", "--chat", "111", "--buttons", "off"])).unwrap();
-    assert_eq!((&v["pin"], &v["keyboard"]), (&json!(true), &json!(false)));
+        serde_json::from_str(&b(&["view", "--chat", "111", "--repost", "off"])).unwrap();
+    assert_eq!((&v["pin"], &v["repost"]), (&json!(true), &json!(null)));
+    assert!(v.get("keyboard").is_none(), "no button switch: {v}");
+    // The board pin's button switch is gone.
+    let out = srv.run(&[
+        "bot",
+        "board",
+        "--bot",
+        "cos",
+        "view",
+        "--chat",
+        "111",
+        "--buttons",
+        "off",
+    ]);
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("unexpected argument '--buttons'"),
+        "{out:?}"
+    );
 
     // A card (stored as the gateway would) is not a board line.
     let mut c = db::open(&srv.db).unwrap();

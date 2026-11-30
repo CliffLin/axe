@@ -8,7 +8,10 @@ defaults when missing), read once at startup by both `axe server` and
 `axe node`. The server uses `[server]`, `[telegram]`, `[metrics]`,
 `[blobs]`, `[docs]` and the agent names; every local command reads `[cli]`;
 the node uses the rest, so keep agent
-names aligned when they run on different machines. Unknown keys fail validation.
+names aligned when they run on different machines. Unknown keys fail validation. Retired
+keys still load and are reported once at server start: `[telegram] web_url`
+(the board pin has no buttons or web links) and `[telegram.retro]` (set per
+bot).
 `crates/axe-core/src/config.rs` defines every table, default and check;
 `axe config` validates and prints the resolved file, including the built-in
 `claude` agent.

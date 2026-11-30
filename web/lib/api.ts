@@ -294,10 +294,6 @@ thread_id: number,
  */
 pin: boolean, 
 /**
- * The pin's button row.
- */
-keyboard: boolean, 
-/**
  * When a changed board is posted again as a new pin (cron, in the bot's
  * timezone); `None` edits in place only.
  */

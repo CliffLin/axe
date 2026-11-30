@@ -76,7 +76,7 @@ const CHANNEL_ALLOWLIST: &[(&str, &str, usize)] = &[
     ("telegram.rs", "sql", 0),
     ("telegram.rs", "conn", 0),
     ("owner_views.rs", "sql", 1),
-    ("board.rs", "sql", 65),
+    ("board.rs", "sql", 64),
     ("channel.rs", "sql", 42),
     ("server.rs", "sql", 1),
     ("server.rs", "bot_write", 1),
@@ -343,14 +343,6 @@ const TWINS: &[(&str, &str)] = &[
     ("task_exists", r#"("GET", ["api", "tasks", id])"#),
     ("board", r#"("GET", ["api", "bots", name, "board"])"#),
     ("login_link", r#"("POST", ["api", "login-links"])"#),
-    (
-        "board_state",
-        r#"("POST", ["api", "bots", name, "board", "items", id, action @ ("done" | "drop" | "reopen")])"#,
-    ),
-    (
-        "board_park",
-        r#"("POST", ["api", "bots", name, "board", "park"])"#,
-    ),
     (
         "board_view_set",
         r#"("PUT", ["api", "bots", name, "board", "views", channel, chat])"#,
