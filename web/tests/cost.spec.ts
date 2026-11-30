@@ -14,6 +14,7 @@ const row = (key: string, cost: number, runs = 2, unknown_runs = 0) => ({
   cache_write: 40,
 });
 const all = [row("alpha", 7.5, 3), row("a-very-long-project-name-for-phones", 2.5, 2, 1)];
+const noTasks = { tasks: 0, cost: 0, unknown_runs: 0, unknown_tasks: 0, splits: {} };
 const stats = {
   since: 0,
   until: 1,
@@ -52,9 +53,9 @@ const stats = {
       const start = 1793404800 + i * 86400;
       const end = start + 86400;
       if (i === 0)
-        return { start, end, ...row("", 0, 0), input: 0, output: 0, cache_read: 0, cache_write: 0, thinking: 0, splits: {} };
+        return { start, end, ...row("", 0, 0), input: 0, output: 0, cache_read: 0, cache_write: 0, thinking: 0, splits: {}, per_task: noTasks };
       if (i === 2)
-        return { start, end, ...row("", 0, 1, 1), input: 0, output: 0, cache_read: 0, cache_write: 0, thinking: 0, splits: {} };
+        return { start, end, ...row("", 0, 1, 1), input: 0, output: 0, cache_read: 0, cache_write: 0, thinking: 0, splits: {}, per_task: noTasks };
       return {
         start,
         end,
@@ -65,6 +66,23 @@ const stats = {
           model: { "claude-opus-5-5": 2 },
           wake: { heartbeat: 2 },
         },
+        per_run: {
+          model: { "claude-opus-5-5": { cost: 1.5, n: 1 }, "gpt-6-astra": { cost: 0.5, n: 1 } },
+          agent: { "claude-1": { cost: 1.5, n: 1 }, "codex-1": { cost: 0.5, n: 1 } },
+        },
+        per_task:
+          i === 5
+            ? { ...noTasks, unknown_runs: 1, unknown_tasks: 1 }
+            : {
+                tasks: 2,
+                cost: 6,
+                unknown_runs: i === 4 ? 1 : 0,
+                unknown_tasks: 0,
+                splits: {
+                  model: { "claude-opus-5-5": { cost: 6, n: 2 } },
+                  agent: { "claude-1": { cost: 6, n: 2 } },
+                },
+              },
       };
     }),
   },
@@ -128,6 +146,38 @@ test("draws time series from the same single request", async ({ page }) => {
   await expect(over.getByText("Estimated at API prices").first()).toBeVisible();
   expect(requests).toHaveLength(1);
   expect(requests[0]).toContain("step_days=1");
+});
+
+test("plots cost per run and per task by model and runtime, with the definition", async ({
+  page,
+}) => {
+  const requests = await mockCost(page);
+  await page.goto("/?server=http://axe.test&view=cost");
+  const per = page.getByRole("region", { name: "Per run and per task" });
+  for (const name of [
+    "Cost per run by model",
+    "Cost per run by runtime",
+    "Cost per task by model",
+    "Cost per task by runtime",
+  ])
+    await expect(per.getByRole("figure", { name, exact: true })).toBeVisible();
+  const run = per.getByRole("figure", { name: "Cost per run by runtime", exact: true });
+  for (const group of ["All", "claude-1", "codex-1"])
+    await expect(run.getByRole("button", { name: group, exact: true })).toBeVisible();
+  const task = per.getByRole("figure", { name: "Cost per task by model", exact: true });
+  await expect(task).toContainText(
+    "Cost per task = estimated cost of all runs of the tasks finished that period",
+  );
+  await expect(task).toContainText("Runs with unknown cost are left out of the ratio");
+  await expect(task).toContainText("1 unknown run left out, figure is incomplete");
+  await expect(task).toContainText("1 finished task has no known run");
+  // Four periods with finished tasks, for "All" and the one model: no zero
+  // is plotted for the three periods without any.
+  await expect(task.locator("circle")).toHaveCount(8);
+  // Focus reads the last "All" point: $6 over 2 tasks.
+  await task.getByRole("group").focus();
+  await expect(task.locator('[aria-live="polite"]')).toContainText(/^All · .* · n 2 · \$3\.00$/);
+  expect(requests).toHaveLength(1);
 });
 
 test("shades incomplete periods and plots no zero for them", async ({ page }) => {

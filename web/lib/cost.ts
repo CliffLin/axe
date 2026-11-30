@@ -15,12 +15,33 @@ export type CostRow = {
   cache_write: number;
 };
 
+/** A cost and how many runs or tasks it covers. */
+export type Ratio = { cost: number; n: number };
+
 /** One period of the time series; times are epoch seconds. */
 export type CostBucket = Omit<CostRow, "key"> & {
   start: number;
   end: number;
   /** Estimated cost per key; unknown runs add nothing here. */
   splits: Record<string, Record<string, number>>;
+  /**
+   * Known runs by `model` and `agent` (runtime); a run counts once, at its whole
+   * cost, under the model that cost the most in it. Absent on older servers.
+   */
+  per_run?: Record<string, Record<string, Ratio>>;
+  /**
+   * Tasks last moved to done in the period, with the known cost of all their
+   * runs. `tasks` counts tasks with a known run; unknown runs are left out of
+   * `cost` and counted in `unknown_runs`; a task whose runs are all unknown
+   * counts only in `unknown_tasks`. Absent on older servers.
+   */
+  per_task?: {
+    tasks: number;
+    cost: number;
+    unknown_runs: number;
+    unknown_tasks: number;
+    splits: Record<string, Record<string, Ratio>>;
+  };
 };
 export type CostSeries = {
   step_days: number;
@@ -297,3 +318,89 @@ export const usdTick = (n: number) => `$${n < 10 && n % 1 ? n.toFixed(1) : Math.
 
 /** Token axis label without a trailing ".0", so it clears the axis title. */
 export const tokenTick = (n: number) => tokenCount(n).replace(/\.0(?=[kMB]$)/, "");
+
+/** Most lines a ratio chart draws besides "All"; the rest fold into "other". */
+const MAX_RATIO_GROUPS = 4;
+
+const ratioPoint = (b: CostBucket, r: Ratio, unknown: number): TrendPoint => {
+  const v = r.n > 0 ? r.cost / r.n : null;
+  return {
+    start: b.start * 1000,
+    end: b.end * 1000,
+    n: r.n,
+    unknown,
+    mean: v,
+    sd: v === null ? null : 0,
+    low: v,
+    high: v,
+  };
+};
+
+export type RatioLines = {
+  groups: string[];
+  series: TrendPoint[][];
+  gaps: (string | null)[];
+};
+
+/**
+ * Cost per run or per finished task per period: "All", then the busiest keys of
+ * `split` ("model" or "agent"), the rest as "other". A period with no known
+ * runs or tasks is a gap, never zero.
+ */
+export function ratioLines(
+  series: CostSeries,
+  of: "run" | "task",
+  split: string,
+): RatioLines {
+  const all = (b: CostBucket): Ratio =>
+    of === "run"
+      ? { cost: b.cost, n: b.known_runs }
+      : { cost: b.per_task?.cost ?? 0, n: b.per_task?.tasks ?? 0 };
+  const rows = (b: CostBucket) =>
+    (of === "run" ? b.per_run?.[split] : b.per_task?.splits[split]) ?? {};
+  const unknown = (b: CostBucket) =>
+    of === "run" ? b.unknown_runs : (b.per_task?.unknown_tasks ?? 0);
+  const volume = new Map<string, number>();
+  for (const b of series.buckets)
+    for (const [k, r] of Object.entries(rows(b)))
+      volume.set(k, (volume.get(k) ?? 0) + r.n);
+  const keys = [...volume.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([k]) => k);
+  const fold = keys.length > MAX_RATIO_GROUPS;
+  const named = fold
+    ? keys.filter((k) => k !== "other").slice(0, MAX_RATIO_GROUPS)
+    : keys;
+  const lines: ((b: CostBucket) => Ratio)[] = [
+    all,
+    ...named.map((k) => (b: CostBucket) => rows(b)[k] ?? { cost: 0, n: 0 }),
+  ];
+  if (fold)
+    lines.push((b) =>
+      Object.entries(rows(b))
+        .filter(([k]) => !named.includes(k))
+        .reduce((t, [, r]) => ({ cost: t.cost + r.cost, n: t.n + r.n }), {
+          cost: 0,
+          n: 0,
+        }),
+    );
+  return {
+    groups: ["All", ...named, ...(fold ? ["other"] : [])],
+    series: lines.map((line, g) =>
+      series.buckets.map((b) => ratioPoint(b, line(b), g === 0 ? unknown(b) : 0)),
+    ),
+    gaps: series.buckets.map((b) =>
+      of === "run" ? periodGap(b, series.first_known) : taskGap(b),
+    ),
+  };
+}
+
+/** Why a period's cost per task is incomplete, or null when it is complete. */
+export function taskGap(b: CostBucket) {
+  const t = b.per_task;
+  if (!t || t.unknown_runs === 0) return null;
+  const tasks = t.unknown_tasks
+    ? `, ${t.unknown_tasks} finished ${t.unknown_tasks === 1 ? "task has" : "tasks have"} no known run`
+    : "";
+  return `${t.unknown_runs} unknown ${t.unknown_runs === 1 ? "run" : "runs"} left out${tasks}, figure is incomplete`;
+}

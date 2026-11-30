@@ -12,6 +12,7 @@ import {
   DEFAULT_BREAKDOWN,
   orderRows,
   periodGap,
+  ratioLines,
   reasonLabel,
   share,
   splitBars,
@@ -238,6 +239,55 @@ function OverTime({
   );
 }
 
+const RUN_NOTE =
+  "Cost per run = estimated cost of the runs that ended that period with known usage ÷ those runs. " +
+  "A run counts once, at its whole cost, under the model that cost the most in it. " +
+  "n counts those runs; unknown runs are left out and counted separately (shaded periods).";
+const TASK_NOTE =
+  "Cost per task = estimated cost of all runs of the tasks finished that period (last moved to done), " +
+  "whenever the runs ended ÷ those tasks. Runs with unknown cost are left out of the ratio and counted " +
+  "separately (shaded periods); a task with no known run is not in n. A task counts under the model " +
+  "or runtime that cost the most across its runs.";
+
+function PerUnit({ series }: { series: CostSeries }) {
+  const weekly = series.step_days > 1;
+  const per = weekly ? "week" : "day";
+  const charts = [
+    { of: "run", split: "model", title: "Cost per run by model", x: "run end", note: RUN_NOTE },
+    { of: "run", split: "agent", title: "Cost per run by runtime", x: "run end", note: RUN_NOTE },
+    { of: "task", split: "model", title: "Cost per task by model", x: "task done", note: TASK_NOTE },
+    { of: "task", split: "agent", title: "Cost per task by runtime", x: "task done", note: TASK_NOTE },
+  ] as const;
+  return (
+    <section aria-label="Per run and per task" className={own.section}>
+      <h2 className={own.sectionTitle}>Per run and per task</h2>
+      <div className={own.grid}>
+        {charts.map((c) => {
+          const lines = ratioLines(series, c.of, c.split);
+          return (
+            <Panel key={c.title}>
+              <TrendChart
+                title={c.title}
+                subtitle={`Estimated at API prices, per local ${c.x} ${per}`}
+                groups={lines.groups}
+                series={lines.series}
+                gaps={lines.gaps}
+                weekly={weekly}
+                total
+                xLabel={c.x}
+                yLabel={c.of === "run" ? "USD per run" : "USD per task"}
+                format={usd}
+                tick={usdTick}
+                note={c.note}
+              />
+            </Panel>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 export function Cost({
   base,
   params,
@@ -447,6 +497,9 @@ export function Cost({
                 })
               }
             />
+          )}
+          {stats.series?.buckets[0]?.per_task && (
+            <PerUnit series={stats.series} />
           )}
           {costSections.map((section) => (
             <section

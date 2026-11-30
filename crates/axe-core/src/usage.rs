@@ -671,6 +671,59 @@ struct SeriesBucket {
     #[serde(flatten)]
     totals: Bucket,
     splits: BTreeMap<&'static str, BTreeMap<String, f64>>,
+    /// Runs with known usage and their cost, by [`RATIO_SPLITS`]: a run counts
+    /// under the model that cost the most in it.
+    per_run: BTreeMap<&'static str, BTreeMap<String, Ratio>>,
+    per_task: TaskBucket,
+}
+
+/// A cost and how many runs or tasks it covers; the UI divides.
+#[derive(Default, Clone, Copy, Serialize)]
+struct Ratio {
+    cost: f64,
+    n: i64,
+}
+
+/// Tasks finished (last moved to `done`) in the period, with the known cost of
+/// all their runs, whenever those ended. `tasks` counts tasks with a known run;
+/// unknown runs are left out of `cost` and counted in `unknown_runs`, and a task
+/// whose runs are all unknown counts only in `unknown_tasks`. A task counts in
+/// `splits` under the model or runtime that cost the most across its runs.
+#[derive(Default, Serialize)]
+struct TaskBucket {
+    tasks: i64,
+    cost: f64,
+    unknown_runs: i64,
+    unknown_tasks: i64,
+    splits: BTreeMap<&'static str, BTreeMap<String, Ratio>>,
+}
+
+/// One finished task's runs, summed while scanning them.
+#[derive(Default)]
+struct TaskSpend {
+    known_runs: i64,
+    unknown_runs: i64,
+    cost: f64,
+    by: BTreeMap<(&'static str, String), f64>,
+}
+
+/// Dimensions the cost-per-run and cost-per-task series split by.
+const RATIO_SPLITS: [&str; 2] = ["model", "agent"];
+
+/// When each task now `done` last moved to `done`.
+fn finished_at(conn: &Connection) -> Result<HashMap<i64, i64>> {
+    let mut stmt = conn.prepare(
+        "SELECT e.task_id, e.at FROM events e JOIN tasks t ON t.id=e.task_id
+         WHERE t.state='done' AND e.kind='state' AND e.to_value='done'",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut out: HashMap<i64, i64> = HashMap::new();
+    while let Some(r) = rows.next()? {
+        let at = epoch(&r.get::<_, String>(1)?)?;
+        let t = out.entry(r.get(0)?).or_insert(at);
+        *t = (*t).max(at);
+    }
+    Ok(out)
 }
 
 /// Longest allowed series, so a bad `step_days` cannot build a huge reply.
@@ -1140,10 +1193,30 @@ pub fn cost_stats(
     let tz = query.tz.unwrap_or(Tz::UTC);
     let mut series = step_days.map_or_else(Vec::new, |d| series_buckets(since, until, d, tz));
     let mut options: BTreeMap<&'static str, BTreeSet<String>> = BTreeMap::new();
-    for run in load_runs(conn, since, until)? {
+    // A series also needs runs outside the window: the earliest known run, and
+    // every run of a task finished inside it.
+    let (finished_at, runs) = match step_days {
+        Some(_) => (finished_at(conn)?, load_runs(conn, i64::MIN, i64::MAX)?),
+        None => (HashMap::new(), load_runs(conn, since, until)?),
+    };
+    let mut first_known: Option<i64> = None;
+    let mut task_spend: HashMap<i64, TaskSpend> = HashMap::new();
+    for run in runs {
         let key = (run.kind.to_owned(), run.id);
         let row = usage.get(&key);
         let known = row.is_some_and(|r| r.0 == "known");
+        // Filters do not move it: a project's quiet early days are not missing data.
+        if known {
+            first_known = Some(first_known.map_or(run.ended, |t| t.min(run.ended)));
+        }
+        let in_window = run.ended >= since && run.ended < until;
+        let done_in_window = run
+            .task
+            .and_then(|t| finished_at.get(&t))
+            .is_some_and(|&at| at >= since && at < until);
+        if !in_window && !done_in_window {
+            continue;
+        }
         let all_spend: &[(String, Totals)] = if known {
             models.get(&key).map_or(&[], Vec::as_slice)
         } else {
@@ -1213,7 +1286,7 @@ pub fn cost_stats(
                 .find(|(group, _)| *group == name)
                 .map(|(_, value)| value.as_str())
         };
-        if query.options {
+        if query.options && in_window {
             for (name, _) in query.dimensions() {
                 if let Some(value) = dim(name)
                     .filter(|v| ![NOT_A_BOT, NOT_A_ROUTINE, NO_GOAL, MIXED_GOALS].contains(v))
@@ -1241,6 +1314,29 @@ pub fn cost_stats(
         // Known usage says whether the run used the model; unknown usage cannot.
         let on_unknown_row = all_spend.is_empty() && query.model == Some("unknown");
         if known && query.model.is_some() && spend.is_empty() && !on_unknown_row {
+            continue;
+        }
+        // The run itself counts once, for the model that cost the most.
+        let main = spend
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1 .1.cost.total_cmp(&b.1 .1.cost))
+            .map(|(i, _)| i);
+        let run_cost: f64 = spend.iter().map(|(_, d)| d.cost).sum();
+        if done_in_window {
+            let t = task_spend.entry(run.task.unwrap_or_default()).or_default();
+            if known {
+                t.known_runs += 1;
+                t.cost += run_cost;
+                for (model, d) in &spend {
+                    *t.by.entry(("model", model.clone())).or_default() += d.cost;
+                }
+                *t.by.entry(("agent", run.agent.clone())).or_default() += run_cost;
+            } else {
+                t.unknown_runs += 1;
+            }
+        }
+        if !in_window {
             continue;
         }
         if !known {
@@ -1277,12 +1373,6 @@ pub fn cost_stats(
                 .or_default()
                 .count(known);
         }
-        // The run itself counts once, for the model that cost the most.
-        let main = spend
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1 .1.cost.total_cmp(&b.1 .1.cost))
-            .map(|(i, _)| i);
         for (i, (model, d)) in spend.iter().map(|m| (&m.0, &m.1)).enumerate() {
             let b = by_model.entry(model.clone()).or_default();
             if Some(i) == main {
@@ -1294,6 +1384,18 @@ pub fn cost_stats(
             let i = series.partition_point(|b| b.end <= run.ended);
             let bucket = &mut series[i];
             bucket.totals.count(known);
+            if let Some(m) = main.filter(|_| known) {
+                for (dim, key) in [("model", &spend[m].0), ("agent", &run.agent)] {
+                    let r = bucket
+                        .per_run
+                        .entry(dim)
+                        .or_default()
+                        .entry(key.clone())
+                        .or_default();
+                    r.cost += run_cost;
+                    r.n += 1;
+                }
+            }
             // Fixed splits come first, so a repeated choice cannot count twice.
             let chosen = query
                 .breakdown
@@ -1345,20 +1447,35 @@ pub fn cost_stats(
     let breakdowns: BTreeMap<&str, Vec<Value>> =
         groups.iter().map(|(k, m)| (*k, list(m))).collect();
     let finished_tasks = finished.len() as i64;
-    // The earliest run with usage, in any period: older periods have no data. Filters
-    // do not move it: a project's quiet early days are not missing data.
-    let first_known = match step_days {
-        None => None,
-        Some(_) => load_runs(conn, i64::MIN, i64::MAX)?
-            .iter()
-            .filter(|r| {
-                usage
-                    .get(&(r.kind.to_owned(), r.id))
-                    .is_some_and(|u| u.0 == "known")
-            })
-            .map(|r| r.ended)
-            .min(),
-    };
+    for (task, spend) in task_spend {
+        let at = finished_at[&task];
+        let i = series.partition_point(|b| b.end <= at);
+        let b = &mut series[i].per_task;
+        b.unknown_runs += spend.unknown_runs;
+        if spend.known_runs == 0 {
+            b.unknown_tasks += 1;
+            continue;
+        }
+        b.tasks += 1;
+        b.cost += spend.cost;
+        for dim in RATIO_SPLITS {
+            let top = spend
+                .by
+                .iter()
+                .filter(|((d, _), _)| *d == dim)
+                .max_by(|a, b| a.1.total_cmp(b.1).then_with(|| b.0 .1.cmp(&a.0 .1)));
+            if let Some(((_, key), _)) = top {
+                let r = b
+                    .splits
+                    .entry(dim)
+                    .or_default()
+                    .entry(key.clone())
+                    .or_default();
+                r.cost += spend.cost;
+                r.n += 1;
+            }
+        }
+    }
     let mut out = json!({
         "since": since,
         "until": until,

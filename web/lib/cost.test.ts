@@ -9,9 +9,11 @@ import {
   costScope,
   orderRows,
   periodGap,
+  ratioLines,
   reasonLabel,
   share,
   splitBars,
+  taskGap,
   tokenBars,
   tokenCount,
   tokenTick,
@@ -238,5 +240,80 @@ describe("cost filters and breakdown", () => {
     );
     expect(bars.groups).toEqual(["done", "other"]);
     expect(bars.buckets[0].counts).toEqual([2, 1]);
+  });
+});
+
+describe("cost per run and per task", () => {
+  const bucket = (
+    i: number,
+    extra: Partial<CostBucket>,
+  ): CostBucket => ({
+    ...row("", 0),
+    known_runs: 0,
+    runs: 0,
+    start: 1793491200 + i * 86400,
+    end: 1793491200 + (i + 1) * 86400,
+    splits: {},
+    ...extra,
+  });
+  const r = (cost: number, n: number) => ({ cost, n });
+  const series: CostSeries = {
+    step_days: 1,
+    first_known: 0,
+    buckets: [
+      bucket(0, {
+        cost: 9,
+        runs: 4,
+        known_runs: 3,
+        unknown_runs: 1,
+        per_run: { model: { a: r(6, 2), b: r(3, 1) } },
+        per_task: {
+          tasks: 2,
+          cost: 10,
+          unknown_runs: 1,
+          unknown_tasks: 1,
+          splits: { model: { a: r(10, 2) } },
+        },
+      }),
+      bucket(1, {
+        per_task: { tasks: 0, cost: 0, unknown_runs: 0, unknown_tasks: 0, splits: {} },
+      }),
+    ],
+  };
+  it("divides known cost by known runs, with All first and gaps for empty periods", () => {
+    const lines = ratioLines(series, "run", "model");
+    expect(lines.groups).toEqual(["All", "a", "b"]);
+    expect(lines.series.map((s) => s[0].mean)).toEqual([3, 3, 3]);
+    expect(lines.series[0][0]).toMatchObject({ n: 3, unknown: 1 });
+    expect(lines.series[0][1].mean).toBeNull();
+    expect(lines.gaps[0]).toBe("1 of 4 runs unknown, figure is a lower bound");
+  });
+  it("divides finished tasks' cost by those tasks and says what was left out", () => {
+    const lines = ratioLines(series, "task", "model");
+    expect(lines.groups).toEqual(["All", "a"]);
+    expect(lines.series[0][0]).toMatchObject({ mean: 5, n: 2, unknown: 1 });
+    expect(lines.series[0][1].mean).toBeNull();
+    expect(lines.gaps).toEqual([
+      "1 unknown run left out, 1 finished task has no known run, figure is incomplete",
+      null,
+    ]);
+    expect(taskGap(bucket(0, {}))).toBeNull();
+  });
+  it("folds all but the busiest keys into other", () => {
+    const many: CostSeries = {
+      ...series,
+      buckets: [
+        bucket(0, {
+          per_run: {
+            agent: Object.fromEntries(
+              ["a", "b", "c", "d", "e", "f"].map((k, i) => [k, r(1, 6 - i)]),
+            ),
+          },
+        }),
+      ],
+    };
+    const lines = ratioLines(many, "run", "agent");
+    expect(lines.groups).toEqual(["All", "a", "b", "c", "d", "other"]);
+    expect(lines.series[5][0]).toMatchObject({ n: 3, mean: 2 / 3 });
   });
 });
