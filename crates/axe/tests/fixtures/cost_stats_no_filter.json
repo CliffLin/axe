@@ -577,6 +577,27 @@
         "input": 10,
         "known_runs": 1,
         "output": 20,
+        "per_run": {
+          "agent": {
+            "claude": {
+              "cost": 1.0,
+              "n": 1
+            }
+          },
+          "model": {
+            "m1": {
+              "cost": 1.0,
+              "n": 1
+            }
+          }
+        },
+        "per_task": {
+          "cost": 0.0,
+          "splits": {},
+          "tasks": 0,
+          "unknown_runs": 0,
+          "unknown_tasks": 0
+        },
         "runs": 1,
         "splits": {
           "model": {
@@ -601,6 +622,27 @@
         "input": 25,
         "known_runs": 1,
         "output": 50,
+        "per_run": {
+          "agent": {
+            "codex": {
+              "cost": 2.5,
+              "n": 1
+            }
+          },
+          "model": {
+            "m1": {
+              "cost": 2.5,
+              "n": 1
+            }
+          }
+        },
+        "per_task": {
+          "cost": 0.0,
+          "splits": {},
+          "tasks": 0,
+          "unknown_runs": 0,
+          "unknown_tasks": 0
+        },
         "runs": 2,
         "splits": {
           "model": {
@@ -626,6 +668,31 @@
         "input": 10,
         "known_runs": 2,
         "output": 20,
+        "per_run": {
+          "agent": {
+            "claude": {
+              "cost": 12.0,
+              "n": 2
+            }
+          },
+          "model": {
+            "m1": {
+              "cost": 8.0,
+              "n": 1
+            },
+            "m2": {
+              "cost": 4.0,
+              "n": 1
+            }
+          }
+        },
+        "per_task": {
+          "cost": 0.0,
+          "splits": {},
+          "tasks": 0,
+          "unknown_runs": 0,
+          "unknown_tasks": 0
+        },
         "runs": 2,
         "splits": {
           "model": {
@@ -653,6 +720,27 @@
         "input": 9,
         "known_runs": 1,
         "output": 18,
+        "per_run": {
+          "agent": {
+            "claude": {
+              "cost": 16.0,
+              "n": 1
+            }
+          },
+          "model": {
+            "m1": {
+              "cost": 16.0,
+              "n": 1
+            }
+          }
+        },
+        "per_task": {
+          "cost": 0.0,
+          "splits": {},
+          "tasks": 0,
+          "unknown_runs": 0,
+          "unknown_tasks": 0
+        },
         "runs": 3,
         "splits": {
           "model": {
@@ -677,6 +765,14 @@
         "input": 0,
         "known_runs": 0,
         "output": 0,
+        "per_run": {},
+        "per_task": {
+          "cost": 0.0,
+          "splits": {},
+          "tasks": 0,
+          "unknown_runs": 0,
+          "unknown_tasks": 0
+        },
         "runs": 0,
         "splits": {},
         "start": 1793836800,

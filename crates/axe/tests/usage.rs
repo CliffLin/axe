@@ -1245,3 +1245,114 @@ fn owner_counts_each_run_once_under_one_bot() {
     assert_eq!(s["total"]["runs"], 8);
     assert_eq!(cost_of(&s), 31.5);
 }
+
+fn moved(c: &Connection, task: i64, at: &str, from: &str, to: &str) {
+    c.execute(
+        "INSERT INTO events (task_id, at, actor, kind, from_value, to_value)
+         VALUES (?1, ?2, 'a', 'state', ?3, ?4)",
+        params![task, at, from, to],
+    )
+    .unwrap();
+}
+
+#[test]
+fn cost_per_run_and_per_task_split_by_model_and_runtime() {
+    let (_d, c) = open();
+    // Task 1 finishes on day 2; one of its runs ended before the window.
+    task(&c, 1, "done");
+    cost_run(&c, 1, 1, "p", "claude", 0);
+    cost_run(&c, 2, 1, "p", "codex", 1);
+    cost_run(&c, 3, 1, "p", "claude", 2);
+    record(&c, 1, &known("s1", &[("m1", totals(1, 1.0))]));
+    record(
+        &c,
+        2,
+        &known("s2", &[("m1", totals(1, 2.0)), ("m2", totals(1, 0.5))]),
+    );
+    record(&c, 3, &Parsed::unknown(usage::NO_RESULT));
+    moved(&c, 1, "2026-11-03T08:00:00Z", "in_progress", "done");
+    // Task 2 finishes on day 2 with only an unknown run.
+    task(&c, 2, "done");
+    cost_run(&c, 4, 2, "p", "claude", 2);
+    moved(&c, 2, "2026-11-03T09:00:00Z", "in_progress", "done");
+    // Task 3 is reopened: its last move to done (day 3) counts.
+    task(&c, 3, "done");
+    cost_run(&c, 5, 3, "p", "claude", 3);
+    record(&c, 5, &known("s5", &[("m2", totals(1, 4.0))]));
+    moved(&c, 3, "2026-11-02T08:00:00Z", "in_progress", "done");
+    moved(&c, 3, "2026-11-03T10:00:00Z", "done", "pending");
+    moved(&c, 3, "2026-11-04T08:00:00Z", "in_progress", "done");
+    // Task 4 is not done now; task 5 finished before the window.
+    task(&c, 4, "escalated");
+    cost_run(&c, 6, 4, "p", "claude", 1);
+    record(&c, 6, &known("s6", &[("m1", totals(1, 8.0))]));
+    moved(&c, 4, "2026-11-02T08:00:00Z", "in_progress", "done");
+    moved(&c, 4, "2026-11-02T09:00:00Z", "done", "escalated");
+    task(&c, 5, "done");
+    cost_run(&c, 7, 5, "p", "claude", 0);
+    record(&c, 7, &known("s7", &[("m1", totals(1, 16.0))]));
+    moved(&c, 5, "2026-11-01T13:00:00Z", "in_progress", "done");
+
+    let (since, until) = (DAY0 + 86_400, DAY0 + 4 * 86_400);
+    let s = usage::cost_stats(&c, since, until, Some(1), &CostQuery::default()).unwrap();
+    // Runs before the window stay out of every run figure.
+    assert_eq!(s["total"]["runs"], 5);
+    let b = s["series"]["buckets"].as_array().unwrap();
+    assert_eq!(b.len(), 3);
+    // Run 2 counts once, at its whole cost, under its costlier model.
+    assert_eq!(
+        b[0]["per_run"],
+        json!({
+            "model": {"m1": {"cost": 10.5, "n": 2}},
+            "agent": {"codex": {"cost": 2.5, "n": 1}, "claude": {"cost": 8.0, "n": 1}},
+        })
+    );
+    assert_eq!(b[1]["per_run"], json!({}), "unknown runs are left out");
+    // Day 2: task 1 at all its known runs (3.5), task 2 only as unknown.
+    assert_eq!(
+        b[1]["per_task"],
+        json!({
+            "tasks": 1,
+            "cost": 3.5,
+            "unknown_runs": 2,
+            "unknown_tasks": 1,
+            "splits": {
+                "model": {"m1": {"cost": 3.5, "n": 1}},
+                "agent": {"codex": {"cost": 3.5, "n": 1}},
+            },
+        })
+    );
+    assert_eq!(b[2]["per_task"]["tasks"], 1);
+    assert_eq!(b[2]["per_task"]["cost"].as_f64(), Some(4.0));
+    assert_eq!(
+        b[2]["per_task"]["splits"]["agent"],
+        json!({"claude": {"cost": 4.0, "n": 1}})
+    );
+    assert_eq!(
+        b[0]["per_task"]["tasks"], 0,
+        "task 4 is not done, task 5 before"
+    );
+
+    // A filter keeps only matching runs, in both series.
+    let claude = usage::cost_stats(
+        &c,
+        since,
+        until,
+        Some(1),
+        &CostQuery {
+            agent: Some("claude"),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let b = claude["series"]["buckets"].as_array().unwrap();
+    assert_eq!(b[1]["per_task"]["cost"].as_f64(), Some(1.0));
+    assert_eq!(
+        b[1]["per_task"]["splits"]["agent"],
+        json!({"claude": {"cost": 1.0, "n": 1}})
+    );
+    // Without a series nothing reaches outside the window.
+    let plain = usage::cost_stats(&c, since, until, None, &CostQuery::default()).unwrap();
+    assert_eq!(plain["total"], s["total"]);
+    assert_eq!(plain["finished"], s["finished"]);
+}

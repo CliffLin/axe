@@ -91,6 +91,19 @@ unknown usage are counted, never shown as $0.
 `GET /api/views/cost?arg=...` renders the same text; `by=owner|project|model|agent`
 in `arg` picks a breakdown.
 
+The Cost view's "Per run and per task" charts plot, per day (per week past
+31 days), the cost per run and the cost per finished task, each as an "All"
+line and one line per model or per runtime. Cost per run is the known cost of
+the runs that ended that day divided by those runs; a run counts once, at its
+whole cost, under the model that cost the most in it. Cost per task is the
+known cost of all runs of the tasks finished that day (last moved to `done`),
+whenever those runs ended, divided by those tasks; a task counts under the model
+or runtime that cost the most across its runs. Runs with unknown usage are left
+out of both ratios and counted separately: a task whose runs are all unknown is
+not in the count, and periods with unknown runs are shaded. The series buckets
+of `GET /api/stats/cost` carry the figures as `per_run` and `per_task`
+(`usage::cost_stats`).
+
 Every dashboard chart with a time axis (Cost, Stats, a bot's Stats tab, Node)
 labels and buckets time in the viewer's browser time zone: a day runs from
 local midnight to local midnight, and custom From/To dates are local dates.
