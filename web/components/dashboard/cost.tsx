@@ -242,7 +242,7 @@ function OverTime({
 const RUN_NOTE =
   "Cost per run = estimated cost of the runs that ended that period with known usage ÷ those runs. " +
   "A run counts once, at its whole cost, under the model that cost the most in it. " +
-  "n counts those runs; unknown runs are left out and counted separately (shaded periods).";
+  "n counts those runs (All); unknown runs are left out and counted separately (shaded periods).";
 const TASK_NOTE =
   "Cost per task = estimated cost of all runs of the tasks finished that period (last moved to done), " +
   "whenever the runs ended ÷ those tasks. Runs with unknown cost are left out of the ratio and counted " +
@@ -272,6 +272,7 @@ function PerUnit({ series }: { series: CostSeries }) {
                 groups={lines.groups}
                 series={lines.series}
                 gaps={lines.gaps}
+                countGroup={0}
                 weekly={weekly}
                 total
                 xLabel={c.x}
