@@ -7,10 +7,11 @@
 //! file paths, rule ids or harness ids.
 use serde_json::Value;
 
+use crate::failure::OUT_OF_CREDIT;
 use crate::routing::{display, provider, Account, Effect, Live, Routing, TaskEffect};
 use crate::runtime::{
-    ADD_LOGIN_WAIT, ADD_REMOVED, DEGRADED, DISABLED, LIMITED, LOGIN_FAILED, LOGIN_OK, NEARLY_OUT,
-    NEEDS_LOGIN, OK, PROBE_EVERY, REMOVED,
+    ADD_LOGIN_WAIT, ADD_REMOVED, CREDIT_FAILED, CREDIT_OK, DEGRADED, DISABLED, LIMITED,
+    LOGIN_FAILED, LOGIN_OK, NEARLY_OUT, NEEDS_LOGIN, OK, PROBE_EVERY, REMOVED,
 };
 
 fn when(t: &Value) -> String {
@@ -40,9 +41,10 @@ pub fn render(v: &Value) -> String {
     let mut out = Vec::new();
     for r in &list {
         let state = r["state"].as_str().unwrap_or("?");
-        let label = match r["never_logged_in"] == true {
-            true => "not logged in",
-            false => state_label(state),
+        let label = match (r["never_logged_in"] == true, r["out_of_credit"] == true) {
+            (true, _) => "not logged in",
+            (_, true) => "out of credit",
+            _ => state_label(state),
         };
         let mut line = format!(
             "{} ({}): {}",
@@ -62,7 +64,10 @@ pub fn render(v: &Value) -> String {
         }
         line.push_str(&format!(", {} live", r["in_use"].as_u64().unwrap_or(0)));
         let q = &r["quota"];
-        if let Some(u) = q["utilization"].as_f64() {
+        let meter = r["meter"].as_str();
+        if let (Some("spend"), Some(s)) = (meter, r["spend_7d"].as_f64()) {
+            line.push_str(&format!(", {} in 7 days", money(s)));
+        } else if let (false, Some(u)) = (meter == Some("spend"), q["utilization"].as_f64()) {
             line.push_str(&format!(
                 ", quota {}% of {} (resets {})",
                 (u * 100.0).round(),
@@ -119,6 +124,41 @@ fn pct(u: f64) -> u32 {
     (u * 100.0).round() as u32
 }
 
+/// Dollars for people: `$1.84`, `$0`.
+pub fn money(usd: f64) -> String {
+    match usd < 0.005 {
+        true => "$0".into(),
+        false => format!("${usd:.2}"),
+    }
+}
+
+/// A provider for people: `DeepSeek`.
+fn provider_label(id: &str) -> String {
+    crate::provider::get(id).map_or(id.to_string(), |p| p.label.to_string())
+}
+
+/// The one meter of account `a`'s line, when it shows one: `20% of week`
+/// (its quota window), `$1.84 this week` (billed per use), else none.
+fn meter_text(a: &Account) -> Option<String> {
+    use crate::harness::Meter;
+    match a.meter {
+        Meter::Window => a.week.map(|u| format!("{}% of week", pct(u))),
+        Meter::Spend => Some(format!("{} this week", money(a.spend.unwrap_or(0.0)))),
+        Meter::None => None,
+    }
+}
+
+/// A provider login's state for people: `working`, `out of credit`.
+fn provider_state(state: &str) -> &str {
+    match state {
+        OK => "working",
+        "unchecked" => "not checked yet",
+        NEEDS_LOGIN => "key refused",
+        DEGRADED => "check failed",
+        crate::failure::OUT_OF_CREDIT => "out of credit",
+        s => s,
+    }
+}
 /// Account `a`'s state in a few words: `working`, `needs login since
 /// 10:12`, `nearly out`, `out until Sat 05:00`, `failing until 14:20`.
 fn status(a: &Account, c: &Clock) -> String {
@@ -132,9 +172,11 @@ fn status(a: &Account, c: &Clock) -> String {
             Some(t) => format!("needs login since {}", c.at(t)),
             None => "needs login".into(),
         },
+        LIMITED if a.out_of_credit => "out of credit".into(),
         LIMITED => until("out"),
         DEGRADED => until("failing"),
         DISABLED => "turned off".into(),
+        _ if a.all_providers_out() => "out of credit".into(),
         _ if a.nearly_out() => "nearly out".into(),
         _ => "working".into(),
     }
@@ -149,9 +191,24 @@ fn banner(a: &Account, c: &Clock) -> Option<String> {
     };
     Some(match a.state.as_str() {
         NEEDS_LOGIN => format!("! {n} needs a login."),
+        LIMITED if a.out_of_credit => format!("! {n} is out of credit."),
         LIMITED => until("out"),
         DEGRADED => until("failing"),
         DISABLED => format!("! {n} is turned off."),
+        _ if a.all_providers_out() => format!("! {n} is out of credit."),
+        _ if a
+            .providers
+            .iter()
+            .any(|(_, s)| s == crate::failure::OUT_OF_CREDIT) =>
+        {
+            let out: Vec<String> = a
+                .providers
+                .iter()
+                .filter(|(_, s)| s == crate::failure::OUT_OF_CREDIT)
+                .map(|(p, _)| provider_label(p))
+                .collect();
+            format!("! {n}: {} out of credit.", out.join(" and "))
+        }
         _ if a.nearly_out() => {
             let mut l = format!("! {n} is nearly out: {}% of week", pct(a.week?));
             if let Some(r) = a.resets_at {
@@ -184,9 +241,7 @@ pub fn accounts_text(r: &Routing, c: &Clock) -> String {
     for a in &r.accounts {
         let mut parts = vec![status(a, c)];
         if a.healthy {
-            if let Some(u) = a.week {
-                parts.push(format!("{}% of week", pct(u)));
-            }
+            parts.extend(meter_text(a));
             parts.push(match a.running {
                 0 => "idle".into(),
                 n => format!("{n} running"),
@@ -230,7 +285,24 @@ pub fn account_text(a: &Account, c: &Clock) -> String {
         }
         line.push('.');
     }
+    if a.meter == crate::harness::Meter::Spend {
+        line.push_str(&format!(
+            " {} spent this week.",
+            money(a.spend.unwrap_or(0.0))
+        ));
+    }
+    if a.out_of_credit {
+        line.push_str(" Top up, then tap Check.");
+    }
     out.push(line);
+    // One line per provider login of a runtime that holds several.
+    if crate::harness::get(&a.harness).is_some_and(|h| h.accumulates()) {
+        let labels: Vec<String> = a.providers.iter().map(|(p, _)| provider_label(p)).collect();
+        let width = labels.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+        for (l, (_, s)) in labels.iter().zip(&a.providers) {
+            out.push(format!("{l:width$}   {}", provider_state(s)));
+        }
+    }
     out.push(format!("Running now: {}", a.running));
     out.join("\n")
 }
@@ -573,6 +645,7 @@ fn short_down(a: &Account) -> &'static str {
         NEEDS_LOGIN => "needs login",
         DEGRADED => "failing",
         DISABLED => "off",
+        LIMITED if a.out_of_credit => "out of credit",
         _ => "out",
     }
 }
@@ -640,6 +713,20 @@ pub fn alert_text(a: &Value, r: &Routing, me: Option<&str>, c: &Clock) -> String
         (Some(LOGIN_FAILED), _) => {
             format!("{n}: the new login didn't work; it keeps working on its old one.{said}")
         }
+        (Some(CREDIT_OK), _) => format!("{n} works again."),
+        (Some(CREDIT_FAILED), _) => {
+            format!("{n} is still out of credit: the check didn't pass.{said}")
+        }
+        (Some(OUT_OF_CREDIT), _) => match a["provider"].as_str() {
+            Some(p) => format!(
+                "{n}: {} is out of credit. Top up, then tap Check.",
+                provider_label(p)
+            ),
+            None => format!(
+                "{n} is out of credit. Top up, then tap Check.\n{}",
+                effect()
+            ),
+        },
         (_, Some(NEEDS_LOGIN)) => format!("{n} needs a new login.\n{}", effect()),
         (_, Some(LIMITED)) => {
             let until = a["until"]
@@ -690,6 +777,46 @@ mod tests {
         let v = json!({"runtimes": [{"name":"codex-2","harness":"codex","state":"needs_login",
             "never_logged_in":true,"in_use":0}], "report_age_seconds": 1});
         assert_eq!(render(&v), "codex-2 (codex): not logged in, 0 live");
+    }
+
+    /// The meter in `axe runtimes list` and on a runtime whose logins
+    /// accumulate, one line per provider login with its state.
+    #[test]
+    fn spend_and_out_of_credit_read_in_words() {
+        let v = json!({"runtimes": [
+            {"name":"claude-2","harness":"claude-code","state":"ok","in_use":0,"meter":"spend",
+             "spend_7d":3.5,"quota":{"utilization":0.9,"window":"seven_day","resets_at":1800000000}},
+            {"name":"claude-3","harness":"claude-code","state":"limited","in_use":0,"meter":"spend",
+             "out_of_credit":true,"spend_7d":0.001,
+             "last_failure":{"class":"out_of_credit","at":1800000000}}],
+            "report_age_seconds": 1, "stale": false});
+        assert_eq!(
+            render(&v),
+            "claude-2 (claude-code): ok, 0 live, $3.50 in 7 days\n\
+             claude-3 (claude-code): out of credit (last failure out_of_credit at \
+             2027-01-15T08:00:00Z), 0 live, $0 in 7 days"
+        );
+        let r = crate::routing::Routing::build(
+            &json!({"managed": true, "report_age_seconds": 1, "stale": false, "runtimes": [
+                {"name":"keys-1","harness":"keys-test","state":"ok","healthy":true,"in_use":1,
+                 "meter":"spend","spend_7d":1.84,"providers":[
+                    {"id":"acme","state":"ok"},{"id":"acme2","state":"out_of_credit"}]}]}),
+            &[],
+            &[],
+        );
+        let c = Clock::new("UTC", 1_800_000_000);
+        let a = r.account("keys-1").unwrap();
+        assert!(a.attention() && !a.down());
+        assert_eq!(
+            account_text(a, &c),
+            "Keys 1 · Keys\nWorking. $1.84 spent this week.\n\
+             Acme       working\nAcme Two   out of credit\nRunning now: 1"
+        );
+        assert!(
+            accounts_text(&r, &c).starts_with("Runtimes\n! Keys 1: Acme Two out of credit.\n"),
+            "{}",
+            accounts_text(&r, &c)
+        );
     }
 
     /// The effect lines of cards and the routing view, in words. The

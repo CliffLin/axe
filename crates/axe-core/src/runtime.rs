@@ -12,7 +12,8 @@
 //! directory is adopted in place by setting nothing. Keys from a sealed form
 //! are stored in `<name>/login/<VAR>` and reach the CLI as variables. Each runtime's health (ok, limited
 //! until a time, needs_login, degraded, disabled) lives in `<name>/state.json`
-//! next to it; a run's failure class (`failure.rs`) moves it, and the server
+//! next to it (limited with no end is out of credit: it waits for a
+//! passing check); a run's failure class (`failure.rs`) moves it, and the server
 //! sees it only through [`Registry::heartbeat`], which carries no credential,
 //! path or token.
 //!
@@ -29,7 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::config::{expand_tilde, Config};
-use crate::failure::{Failure, AUTH_INVALID, PROVIDER_UNAVAILABLE, QUOTA_EXHAUSTED};
+use crate::failure::{Failure, AUTH_INVALID, OUT_OF_CREDIT, PROVIDER_UNAVAILABLE, QUOTA_EXHAUSTED};
 
 pub const OK: &str = "ok";
 pub const LIMITED: &str = "limited";
@@ -230,6 +231,9 @@ pub struct Alert {
     pub until: Option<i64>,
     /// The quota report a [`NEARLY_OUT`] card is about.
     pub quota: Option<Value>,
+    /// The provider whose login it is about, on a runtime whose logins
+    /// accumulate (one provider's key out of credit); `None`: the runtime.
+    pub provider: Option<String>,
 }
 
 impl Alert {
@@ -239,9 +243,33 @@ impl Alert {
         if let Some(q) = &self.quota {
             v["quota"] = q.clone();
         }
+        if let Some(p) = &self.provider {
+            v["provider"] = json!(p);
+        }
         v
     }
+
+    /// A card of a check the owner asked for on a runtime (or a provider
+    /// login) that was out of credit: it is no state episode of its own.
+    pub fn credit_check(&self) -> bool {
+        matches!(self.class.as_str(), CREDIT_OK | CREDIT_FAILED)
+    }
 }
+
+/// The episode a runtime card of `class` and `state` is one of
+/// ([`Health::alerted`]): its state, or out of credit.
+pub fn alert_episode<'a>(class: &'a str, state: &'a str) -> &'a str {
+    match class {
+        OUT_OF_CREDIT => OUT_OF_CREDIT,
+        _ => state,
+    }
+}
+
+/// Alert class of a passing check of a runtime that was out of credit: its
+/// out-of-credit cards close ("works again"), and no new card goes out.
+pub const CREDIT_OK: &str = "credit_ok";
+/// Alert class of a failed check of a runtime that is out of credit.
+pub const CREDIT_FAILED: &str = "credit_failed";
 
 /// Alert class of a working runtime whose weekly quota reached
 /// [`crate::routing::NEARLY_OUT`]: one card per runtime per quota window.
@@ -373,13 +401,38 @@ impl Runtime {
         )
     }
 
-    /// Healthy at `now`: ok, or limited/degraded past its end.
+    /// Healthy at `now`: ok, or limited/degraded past its end. Out of
+    /// credit (limited with no end) waits for a passing check.
     pub fn healthy(&self, now: i64) -> bool {
         match self.health.state.as_str() {
             OK => !self.disabled,
-            LIMITED | DEGRADED => !self.disabled && self.health.until.is_none_or(|u| u <= now),
+            LIMITED => !self.disabled && self.health.until.is_some_and(|u| u <= now),
+            DEGRADED => !self.disabled && self.health.until.is_none_or(|u| u <= now),
             _ => false,
         }
+    }
+
+    /// Its provider refused for lack of prepaid credit (HTTP 402): limited
+    /// with no end, until a check passes ([`Registry::check_now`]).
+    pub fn out_of_credit(&self) -> bool {
+        self.health.state == LIMITED && self.health.until.is_none()
+    }
+
+    /// The meter its line shows ([`crate::harness::Meter`]): from its login,
+    /// not its harness alone. An API key or a provider key is billed per
+    /// use; the harness's own subscription login has the row's meter.
+    pub fn meter(&self) -> crate::harness::Meter {
+        let Some(h) = crate::harness::get(&self.harness) else {
+            return crate::harness::Meter::None;
+        };
+        let api_key = self.login_secrets.as_ref().is_some_and(|dir| {
+            login_methods(&self.harness)
+                .iter()
+                .filter(|(m, ..)| *m == "api_key")
+                .filter_map(|(_, v, _)| *v)
+                .any(|v| dir.join(v).is_file())
+        });
+        h.meter_of(api_key || !self.providers().is_empty())
     }
 
     /// The state shown at `now` (a lapsed limit shows as ok).
@@ -857,6 +910,9 @@ pub struct Registry {
     probed: BTreeMap<String, Instant>,
     /// Probes that check a login just made: their outcome is a card.
     checks: std::collections::BTreeSet<String>,
+    /// Of [`Registry::checks`], those of a runtime that was out of credit
+    /// (or held a provider login that was) when the check started.
+    credit_checks: std::collections::BTreeSet<String>,
     /// Check cards ready before their probe ran (it could not start).
     ready: Vec<Alert>,
     /// The weekly quota window each runtime last got a nearly-out card for
@@ -1088,6 +1144,7 @@ impl Registry {
             probes: BTreeMap::new(),
             probed: BTreeMap::new(),
             checks: Default::default(),
+            credit_checks: Default::default(),
             ready: Vec::new(),
             nearly_out: BTreeMap::new(),
             key_check_base: None,
@@ -1191,6 +1248,24 @@ impl Registry {
         now: i64,
         started_at: i64,
     ) -> Option<Alert> {
+        self.mark_run(name, None, f, backoff, now, started_at)
+    }
+
+    /// [`Registry::mark`] for a run on `provider`'s login (`None`: the
+    /// runtime's own). Out of credit (HTTP 402) is a login's: a runtime
+    /// whose logins accumulate keeps working on its other providers and
+    /// only that provider's login turns out of credit; any other runtime
+    /// turns limited with no end. Either waits for a passing check, and the
+    /// card goes out on the first 402 of the episode only.
+    pub fn mark_run(
+        &mut self,
+        name: &str,
+        provider: Option<&str>,
+        f: &Failure,
+        backoff: i64,
+        now: i64,
+        started_at: i64,
+    ) -> Option<Alert> {
         if !self.managed {
             return None;
         }
@@ -1207,7 +1282,27 @@ impl Registry {
             message: message.clone(),
             at: now,
         });
+        let table = crate::harness::get(&rt.harness).is_some_and(|h| h.accumulates());
+        if let (OUT_OF_CREDIT, true, Some(p)) = (f.class, table, provider) {
+            let p = p.to_string();
+            let newly = rt.health.providers.get(&p).map(String::as_str) != Some(OUT_OF_CREDIT);
+            rt.health.providers.insert(p.clone(), OUT_OF_CREDIT.into());
+            if let Err(e) = rt.save() {
+                eprintln!("axe node: runtime {name}: {e:#}");
+            }
+            return newly.then(|| Alert {
+                runtime: rt.name.clone(),
+                harness: rt.harness.clone(),
+                state: LIMITED.into(),
+                class: OUT_OF_CREDIT.into(),
+                message,
+                until: None,
+                quota: None,
+                provider: Some(p),
+            });
+        }
         let (state, until) = match f.class {
+            OUT_OF_CREDIT => (LIMITED, None),
             QUOTA_EXHAUSTED => (
                 LIMITED,
                 Some(
@@ -1222,8 +1317,10 @@ impl Registry {
         };
         rt.health.state = state.into();
         rt.health.until = until;
+        // Out of credit is an episode of its own, apart from a quota limit.
+        let episode = alert_episode(f.class, state);
         let alert = (matches!(state, LIMITED | NEEDS_LOGIN)
-            && rt.health.alerted.as_deref() != Some(state))
+            && rt.health.alerted.as_deref() != Some(episode))
         .then(|| Alert {
             runtime: rt.name.clone(),
             harness: rt.harness.clone(),
@@ -1232,6 +1329,7 @@ impl Registry {
             message,
             until,
             quota: None,
+            provider: None,
         });
         if let Err(e) = rt.save() {
             eprintln!("axe node: runtime {name}: {e:#}");
@@ -1262,7 +1360,9 @@ impl Registry {
                 eprintln!("axe node: runtime {name}: {e:#}");
             }
         }
-        if !managed || rt.health.state != OK {
+        // Nearly out is a subscription window's: a runtime billed per use
+        // gets no such card (#6261).
+        if !managed || rt.health.state != OK || rt.meter() != crate::harness::Meter::Window {
             return None;
         }
         let window = nearly_out_window(&quota, alerted)?;
@@ -1274,6 +1374,7 @@ impl Registry {
             message: String::new(),
             until: Some(window),
             quota: Some(quota),
+            provider: None,
         };
         self.nearly_out.insert(name.to_string(), window);
         Some(alert)
@@ -1297,6 +1398,7 @@ impl Registry {
         }
         for rt in &mut self.runtimes {
             if matches!(rt.health.state.as_str(), LIMITED | DEGRADED)
+                && !rt.out_of_credit()
                 && rt.health.until.is_none_or(|u| u <= now)
             {
                 rt.health.state = OK.into();
@@ -1328,6 +1430,7 @@ impl Registry {
                 message: why,
                 until: None,
                 quota: None,
+                provider: None,
             }),
             Err(e) => {
                 eprintln!("axe node: runtime {name}: remove after a failed Add: {e:#}");
@@ -1337,10 +1440,11 @@ impl Registry {
     }
 
     /// Checks the login of `name` now, as a probe does, because a login was
-    /// just made: a probe already running is replaced, and the outcome comes
-    /// back from [`Registry::probe`] as a card for the owner (ok, or still
-    /// needing a login with the probe's output). The periodic probe keeps
-    /// its cadence from here.
+    /// just made or the owner asked (Check on an out-of-credit card): a
+    /// probe already running is replaced, and the outcome comes back from
+    /// [`Registry::probe`] as a card for the owner (ok, or still needing a
+    /// login with the probe's output). A passing check ends out of credit.
+    /// The periodic probe keeps its cadence from here.
     pub fn check_now(&mut self, name: &str) {
         if !self.managed {
             return;
@@ -1353,10 +1457,16 @@ impl Registry {
             eprintln!("axe node: runtime {name}: logged in; no login check (disabled or no probe)");
             return;
         }
+        let credit = rt.out_of_credit() || rt.health.providers.values().any(|s| s == OUT_OF_CREDIT);
         if let Some((probe, _, _)) = self.probes.remove(name) {
             probe.stop();
         }
         eprintln!("axe node: runtime {name}: logged in; checking the login now");
+        if credit {
+            self.credit_checks.insert(name.to_string());
+        } else {
+            self.credit_checks.remove(name);
+        }
         self.checks.insert(name.to_string());
         self.start_probe(name);
     }
@@ -1534,6 +1644,7 @@ impl Registry {
     /// Returns the card when it was a [`Registry::check_now`] check.
     fn finished(&mut self, name: &str, ok: bool, status: &str, started_at: i64) -> Option<Alert> {
         let check = self.checks.remove(name);
+        let credit = self.credit_checks.remove(name) && check;
         let rt = self.get_mut(name)?;
         if ok && rt.health.login_at.is_none_or(|l| l < started_at) {
             rt.health.login_at = Some(started_at);
@@ -1544,7 +1655,7 @@ impl Registry {
                 }
             }
         }
-        if ok && rt.health.state == NEEDS_LOGIN {
+        if ok && (rt.health.state == NEEDS_LOGIN || rt.out_of_credit()) {
             eprintln!("axe node: runtime {name}: login probe passed; ok again");
             rt.health.state = OK.into();
             rt.health.until = None;
@@ -1570,14 +1681,21 @@ impl Registry {
             return self.remove_added(name, &harness, LOGIN_FAILED, message);
         }
         let rt = self.get(name)?;
+        let class = match (credit, ok) {
+            (true, true) => CREDIT_OK,
+            (true, false) => CREDIT_FAILED,
+            (false, true) => LOGIN_OK,
+            (false, false) => LOGIN_FAILED,
+        };
         Some(Alert {
             runtime: rt.name.clone(),
             harness: rt.harness.clone(),
             state: rt.health.state.clone(),
-            class: if ok { LOGIN_OK } else { LOGIN_FAILED }.into(),
+            class: class.into(),
             message,
             until: None,
             quota: None,
+            provider: None,
         })
     }
 
@@ -1602,6 +1720,9 @@ impl Registry {
                     "until": (!r.healthy(now)).then_some(r.health.until).flatten(),
                     "last_failure": r.health.last_failure,
                     "quota": r.health.quota,
+                    // The one meter its line shows, from its login.
+                    "meter": r.meter().as_str(),
+                    "out_of_credit": r.out_of_credit(),
                     // Provider key logins and their last key check (ids and
                     // states only).
                     "providers": r.providers().iter().map(|id| json!({
@@ -2855,5 +2976,255 @@ exit 2
             ["claude-1", "claude-ds"]
         );
         assert!(uses(&["codex"]).is_empty());
+    }
+
+    /// The meter comes from the login (store doc
+    /// harvis/research/20261201-claude-code-providers.md, section 3.5): a
+    /// Claude subscription login shows its week, an API key or a provider
+    /// key its spend, Codex nothing; nearly out is the window's only.
+    #[test]
+    fn the_meter_follows_the_login() {
+        use crate::harness::Meter;
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, _) = registry(tmp.path());
+        std::fs::write(
+            tmp.path().join("runtimes/claude-1/state.json"),
+            r#"{"state":"ok"}"#,
+        )
+        .unwrap();
+        let mut reg = Registry::load(&cfg).unwrap();
+        let claude = reg.get("claude-1").unwrap().clone();
+        assert_eq!(claude.meter(), Meter::Window, "web sign-in");
+        assert_eq!(reg.get("codex-1").unwrap().meter(), Meter::None);
+        claude
+            .login(
+                &cfg,
+                "token",
+                None,
+                &format!("sk-ant-oat01-{}", "a".repeat(95)),
+            )
+            .unwrap();
+        assert_eq!(claude.meter(), Meter::Window, "a setup token is the plan's");
+        claude
+            .login(
+                &cfg,
+                "api_key",
+                None,
+                &format!("sk-ant-api03-{}", "b".repeat(90)),
+            )
+            .unwrap();
+        assert_eq!(claude.meter(), Meter::Spend, "an API key bills per use");
+        let hb = reg.heartbeat(|_| 0, unix_now());
+        let meters: Vec<&str> = hb["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["meter"].as_str().unwrap())
+            .collect();
+        assert_eq!(meters, ["spend", "none"]);
+        assert_eq!(hb["list"][0]["out_of_credit"], false);
+        // A week report on a runtime billed per use: kept, but no card.
+        let week = json!({"window":"seven_day","utilization":0.95,"resets_at":1_800_000_000});
+        assert_eq!(reg.set_quota("claude-1", week), None);
+        assert!(reg.get("claude-1").unwrap().health.quota.is_some());
+        // A provider-table harness is billed per use, whatever its row says.
+        let keys = crate::harness::get("keys-test").unwrap();
+        assert_eq!(keys.meter_of(false), Meter::Spend);
+        let codex = crate::harness::get("codex").unwrap();
+        assert_eq!(codex.meter_of(false), Meter::None);
+        assert_eq!(codex.quota, crate::harness::QuotaSource::None);
+        assert_eq!(Meter::parse("spend"), Some(Meter::Spend));
+        assert_eq!(Meter::parse("?"), None);
+    }
+
+    fn out_of_credit(message: &str) -> Failure {
+        Failure {
+            class: OUT_OF_CREDIT,
+            status: Some(402),
+            message: message.into(),
+            retry_at: None,
+        }
+    }
+
+    /// Out of credit (HTTP 402, store doc
+    /// harvis/research/20261201-open-harness-runtimes.md section 4.2): the
+    /// runtime is limited with no end, one card on the first 402, never
+    /// lapsing on its own; a passing check (Check on the card) ends it,
+    /// and a failing one says it is still out.
+    #[test]
+    fn out_of_credit_waits_for_a_passing_check() {
+        let tmp = tempfile::tempdir().unwrap();
+        registry(tmp.path());
+        let two = tmp.path().join("runtimes/claude-2");
+        std::fs::create_dir_all(two.join("home")).unwrap();
+        std::fs::write(
+            two.join("runtime.toml"),
+            format!(
+                "harness = \"claude-code\"\nlogin_dir = \"{}\"\nprobe = [\"true\"]\n",
+                two.join("home").display()
+            ),
+        )
+        .unwrap();
+        let cfg = Config::parse(&format!(
+            "[runtimes]\ndir = \"{}\"\n[agents.claude]\ncmd = [\"claude\"]\nharness = \"claude-code\"\n\
+             [agents.codex]\ncmd = [\"codex\"]\nsession = \"none\"\nharness = \"codex\"\n",
+            tmp.path().join("runtimes").display()
+        ))
+        .unwrap();
+        let mut reg = Registry::load(&cfg).unwrap();
+        let now = unix_now();
+        let a = reg
+            .mark(
+                "claude-2",
+                &out_of_credit("Insufficient Balance"),
+                60,
+                now,
+                now,
+            )
+            .expect("a card on the first 402");
+        assert_eq!(
+            (
+                a.state.as_str(),
+                a.class.as_str(),
+                a.until,
+                a.provider.as_deref()
+            ),
+            (LIMITED, OUT_OF_CREDIT, None, None)
+        );
+        assert!(a.to_json()["provider"].is_null());
+        reg.alerted("claude-2", alert_episode(&a.class, &a.state));
+        let rt = reg.get("claude-2").unwrap();
+        assert!(rt.out_of_credit());
+        assert!(!rt.healthy(now + 30 * 86_400), "no end time: never lapses");
+        assert_eq!(
+            next_lapse_of([rt], now),
+            None,
+            "only the owner brings it back"
+        );
+        // A second 402 in the episode: no second card.
+        assert_eq!(
+            reg.mark("claude-2", &out_of_credit("again"), 60, now + 5, now + 5),
+            None
+        );
+        // Ticks do not lapse it.
+        reg.tick(now + 30 * 86_400);
+        let hb = reg.heartbeat(|_| 0, now + 30 * 86_400);
+        let two = &hb["list"][1];
+        assert_eq!(two["name"], "claude-2");
+        assert_eq!(
+            (
+                &two["state"],
+                &two["out_of_credit"],
+                &two["healthy"],
+                &two["until"]
+            ),
+            (&json!("limited"), &json!(true), &json!(false), &Value::Null)
+        );
+        // A quota limit after a 402 episode is its own episode (and the
+        // reverse): a quota card was sent, a 402 still gets one.
+        let quota = Failure {
+            class: QUOTA_EXHAUSTED,
+            status: Some(429),
+            message: "limit".into(),
+            retry_at: Some(now + 3600),
+        };
+        let q = reg.mark("claude-1", &quota, 60, now, now).unwrap();
+        reg.alerted("claude-1", alert_episode(&q.class, &q.state));
+        assert!(reg
+            .mark("claude-1", &out_of_credit("broke"), 60, now, now)
+            .is_some());
+
+        // Check: the probe passes, the runtime works again, and the card
+        // that comes back closes the out-of-credit cards.
+        reg.check_now("claude-2");
+        let alerts = collect(&mut reg, |_, a| !a.is_empty());
+        assert_eq!(
+            (alerts[0].class.as_str(), alerts[0].state.as_str()),
+            (CREDIT_OK, OK),
+            "{alerts:?}"
+        );
+        assert!(alerts[0].credit_check());
+        let rt = reg.get("claude-2").unwrap();
+        assert!(rt.healthy(unix_now()) && !rt.out_of_credit());
+        assert_eq!(rt.health.alerted, None, "the next 402 is a new episode");
+        assert!(reg
+            .mark("claude-2", &out_of_credit("again"), 60, now, now)
+            .is_some());
+        // A check that fails (claude-1's probe is `false`): still out.
+        reg.check_now("claude-1");
+        let alerts = collect(&mut reg, |_, a| !a.is_empty());
+        assert_eq!(
+            (alerts[0].class.as_str(), alerts[0].state.as_str()),
+            (CREDIT_FAILED, LIMITED),
+            "{alerts:?}"
+        );
+        assert!(reg.get("claude-1").unwrap().out_of_credit());
+        // A login check of a runtime that is not out of credit stays one.
+        reg.check_now("codex-1");
+        let alerts = collect(&mut reg, |_, a| !a.is_empty());
+        assert_eq!(alerts[0].class, LOGIN_FAILED, "{alerts:?}");
+    }
+
+    /// On a runtime whose logins accumulate, a 402 is one provider's: that
+    /// login turns out of credit (one card, about the provider), the
+    /// runtime keeps working on its others, and a passing key check ends
+    /// it.
+    #[test]
+    fn a_provider_login_runs_out_of_credit_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let home = dir.join("runtimes/keys-1/home");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            dir.join("runtimes/keys-1/runtime.toml"),
+            format!(
+                "harness = \"keys-test\"\nlogin_dir = \"{}\"\n",
+                home.display()
+            ),
+        )
+        .unwrap();
+        let cfg = Config::parse(&format!(
+            "[runtimes]\ndir = \"{}\"\n[agents.kt]\ncmd = [\"keys-test\"]\nharness = \"keys-test\"\n",
+            dir.join("runtimes").display()
+        ))
+        .unwrap();
+        let (base, _seen) = crate::provider::tests::mock("ak-good-key-1");
+        let mut reg = Registry::load(&cfg).unwrap().with_key_check_base(&base);
+        let rt = reg.get("keys-1").unwrap().clone();
+        rt.login(&cfg, "api_key", Some("acme"), "ak-good-key-1")
+            .unwrap();
+        rt.login(&cfg, "api_key", Some("acme2"), "ak-good-key-1")
+            .unwrap();
+        assert_eq!(rt.meter(), crate::harness::Meter::Spend);
+        let now = unix_now();
+        let a = reg
+            .mark_run("keys-1", Some("acme2"), &out_of_credit("402"), 60, now, now)
+            .expect("a card for the provider's login");
+        assert_eq!(
+            (a.state.as_str(), a.class.as_str(), a.provider.as_deref()),
+            (LIMITED, OUT_OF_CREDIT, Some("acme2"))
+        );
+        assert_eq!(a.to_json()["provider"], "acme2");
+        assert_eq!(
+            reg.mark_run("keys-1", Some("acme2"), &out_of_credit("402"), 60, now, now),
+            None,
+            "one card per episode"
+        );
+        let rt = reg.get("keys-1").unwrap();
+        assert!(rt.healthy(now) && !rt.out_of_credit(), "it runs Acme still");
+        let on = |m: &str| -> crate::rule::Use { format!("keys-test:{m}").parse().unwrap() };
+        assert!(rt.runs(&on("acme/acme-1"), now));
+        assert!(!rt.runs(&on("acme2/big"), now));
+        let hb = reg.heartbeat(|_| 0, now);
+        assert_eq!(
+            hb["list"][0]["providers"],
+            json!([{"id": "acme", "state": "unchecked"}, {"id": "acme2", "state": "out_of_credit"}])
+        );
+        // Check: both keys pass, the provider works again.
+        reg.check_now("keys-1");
+        let alerts = collect(&mut reg, |_, a| !a.is_empty());
+        assert_eq!(alerts[0].class, CREDIT_OK, "{alerts:?}");
+        let rt = reg.get("keys-1").unwrap();
+        assert!(rt.runs(&on("acme2/big"), now));
     }
 }

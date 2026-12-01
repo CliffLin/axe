@@ -402,6 +402,78 @@ fn failure_classes_mark_the_runtime_and_card_once() {
     );
 }
 
+/// A 402 (an Anthropic-shaped provider's "insufficient balance") puts the
+/// runtime out of credit: limited with no end, one card, the task waits;
+/// the view shows it with the runtime's meter from its login (an API key:
+/// spend).
+#[test]
+fn a_402_puts_the_runtime_out_of_credit_with_one_card() {
+    let rig = Rig::new(&[("claude-1", CLAUDE, ""), ("codex-1", CODEX, "")]);
+    let login = rig.dir.path().join("runtimes/claude-1/login");
+    std::fs::create_dir_all(&login).unwrap();
+    std::fs::write(login.join("ANTHROPIC_API_KEY"), "sk-ant-api03-dummy").unwrap();
+    rig.set_rule(&["claude-code"]);
+    let log = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/claude-provider/deepseek-402.jsonl");
+    std::fs::write(rig.out().join("fail"), log.display().to_string()).unwrap();
+    let id = rig.add();
+    let stderr = rig.dispatch();
+    let s = rig.state("claude-1");
+    assert_eq!(
+        (
+            &s["state"],
+            &s["until"],
+            &s["alerted"],
+            &s["last_failure"]["class"]
+        ),
+        (
+            &json!("limited"),
+            &Value::Null,
+            &json!("out_of_credit"),
+            &json!("out_of_credit")
+        ),
+        "{s}"
+    );
+    assert!(
+        stderr.contains("runtime claude-1 turned limited: card"),
+        "{stderr}"
+    );
+    assert_eq!(rig.task(id).state, "pending", "not escalated");
+    // It does not lapse: the next pass fails the task over to Codex.
+    rig.wake(id);
+    std::fs::remove_file(rig.out().join("fail")).unwrap();
+    rig.dispatch();
+    let starts = rig.starts(id);
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert_eq!(starts[1]["runtime"], "codex-1");
+    assert_eq!(
+        starts[1]["rule"], "rule:1 (default) failover (claude-1 limited)",
+        "{starts:?}"
+    );
+    assert_eq!(rig.state("claude-1")["state"], "limited");
+
+    let v = rig.srv.get("/api/runtimes");
+    let list = v["runtimes"].as_array().unwrap();
+    let claude = &list[0];
+    assert_eq!(
+        (
+            &claude["out_of_credit"],
+            &claude["healthy"],
+            &claude["meter"]
+        ),
+        (&json!(true), &json!(false), &json!("spend")),
+        "{claude}"
+    );
+    assert!(claude["spend_7d"].is_f64(), "{claude}");
+    assert_eq!(list[1]["meter"], "none");
+    assert!(list[1].get("spend_7d").is_none(), "{}", list[1]);
+    let shown = rig.srv.ok(&["runtimes", "list"]);
+    assert!(
+        shown.contains("claude-1 (claude-code): out of credit"),
+        "{shown}"
+    );
+}
+
 #[test]
 fn a_runtime_whose_login_fails_in_a_run_needs_login_and_refunds_the_run() {
     // A task run: refunded and held, the runtime needs a login, one card.
@@ -604,6 +676,10 @@ fn the_heartbeat_carries_state_and_quota_but_no_login_or_secret() {
         "quota",
         // Provider key logins: ids and states, never a key.
         "providers",
+        // The one meter its line shows (from its login) and whether it is
+        // out of credit (limited with no end).
+        "meter",
+        "out_of_credit",
         "in_use",
         // The agent template, whether it adopts the CLI's default login and
         // whether it waits for its first login: names and flags, so the

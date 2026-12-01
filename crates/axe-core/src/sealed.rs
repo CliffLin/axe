@@ -1524,6 +1524,16 @@ impl Desk {
         node_job(jobs, q)
     }
 
+    /// Checks a runtime's login now, as after a login (Check on an
+    /// out-of-credit card): a passing check ends out of credit, and its
+    /// outcome comes back as a card.
+    fn check(&self, q: &Value) -> Result<Value> {
+        let name = q["runtime"].as_str().unwrap_or_default();
+        let (_, rt) = self.runtime(name)?;
+        self.logged_in(&rt.name);
+        Ok(json!({"runtime": rt.name}))
+    }
+
     fn logged_in(&self, runtime: &str) {
         push_login(&self.logged_in, runtime);
     }
@@ -1551,6 +1561,7 @@ impl Desk {
             Some("form_deliver") => self.deliver(q, now),
             Some("runtime_login") => self.device_login(q),
             Some("runtime_add" | "runtime_remove") => self.runtime_job(q),
+            Some("runtime_check") => self.check(q),
             _ => Err(anyhow::anyhow!("unknown form job")),
         };
         r.unwrap_or_else(|e| json!({"error": format!("{e:#}")}))

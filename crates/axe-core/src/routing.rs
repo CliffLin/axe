@@ -29,23 +29,53 @@ pub struct Account {
     pub until: Option<i64>,
     /// When the latest failure happened (a login that expired: since when).
     pub failed_at: Option<i64>,
-    /// Share of the week used, when the harness reports a weekly window.
+    /// Share of the week used, when its meter is the quota window and the
+    /// harness reported one.
     pub week: Option<f64>,
     pub resets_at: Option<i64>,
     pub running: u64,
+    /// The one meter its line shows ([`crate::harness::Meter`]), from its
+    /// login; a node too old to say: the harness's own.
+    pub meter: crate::harness::Meter,
+    /// Its spend over the last 7 days (USD), from axe's cost records, when
+    /// its meter is [`crate::harness::Meter::Spend`].
+    pub spend: Option<f64>,
+    /// Limited with no end: its provider refused for lack of credit (402).
+    pub out_of_credit: bool,
+    /// Its provider key logins (id, state: `ok`, `unchecked`,
+    /// `needs_login`, `degraded`, `out_of_credit`).
+    pub providers: Vec<(String, String)>,
 }
 
 impl Account {
     fn of(r: &Value) -> Account {
+        use crate::harness::Meter;
+        let harness = r["harness"].as_str().unwrap_or("?");
+        let meter = r["meter"]
+            .as_str()
+            .and_then(Meter::parse)
+            .or_else(|| crate::harness::get(harness).map(|h| h.meter))
+            .unwrap_or(Meter::None);
         let q = &r["quota"];
         let week = q["window"]
             .as_str()
-            .is_some_and(|w| w.starts_with("seven_day"))
+            .is_some_and(|w| w.starts_with("seven_day") && meter == Meter::Window)
             .then(|| q["utilization"].as_f64())
             .flatten();
+        let providers = r["providers"]
+            .as_array()
+            .map(|l| {
+                l.iter()
+                    .filter_map(|p| {
+                        let id = p["id"].as_str()?;
+                        Some((id.into(), p["state"].as_str().unwrap_or("unchecked").into()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         Account {
             name: r["name"].as_str().unwrap_or("?").into(),
-            harness: r["harness"].as_str().unwrap_or("?").into(),
+            harness: harness.into(),
             agent: r["agent"].as_str().unwrap_or_default().into(),
             state: r["state"].as_str().unwrap_or("?").into(),
             healthy: r["healthy"] == true
@@ -56,7 +86,28 @@ impl Account {
             week,
             resets_at: week.and(q["resets_at"].as_i64()),
             running: r["in_use"].as_u64().unwrap_or(0),
+            meter,
+            spend: r["spend_7d"].as_f64().filter(|_| meter == Meter::Spend),
+            out_of_credit: r["out_of_credit"] == true,
+            providers,
         }
+    }
+
+    /// Whether its provider `id`'s login is out of credit.
+    pub fn provider_out(&self, id: &str) -> bool {
+        self.providers
+            .iter()
+            .any(|(p, s)| p == id && s == crate::failure::OUT_OF_CREDIT)
+    }
+
+    /// Holds provider logins and every one is out of credit: it runs
+    /// nothing until a check passes.
+    pub fn all_providers_out(&self) -> bool {
+        !self.providers.is_empty()
+            && self
+                .providers
+                .iter()
+                .all(|(_, s)| s == crate::failure::OUT_OF_CREDIT)
     }
 
     /// Working, with this week's quota at or above [`NEARLY_OUT`].
@@ -64,14 +115,20 @@ impl Account {
         self.healthy && self.week.is_some_and(|u| u >= NEARLY_OUT)
     }
 
-    /// Not working: out of quota, needs a login, failing or disabled.
+    /// Not working: out of quota or credit, needs a login, failing or
+    /// disabled.
     pub fn down(&self) -> bool {
-        !self.healthy
+        !self.healthy || self.all_providers_out()
     }
 
-    /// Needs the owner: down or nearly out.
+    /// Needs the owner: down, nearly out, or a provider login out of credit.
     pub fn attention(&self) -> bool {
-        self.down() || self.nearly_out()
+        self.down()
+            || self.nearly_out()
+            || self
+                .providers
+                .iter()
+                .any(|(_, s)| s == crate::failure::OUT_OF_CREDIT)
     }
 }
 

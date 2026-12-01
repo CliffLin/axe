@@ -34,6 +34,8 @@ pub(super) struct BotRun {
     started_at: i64,
     /// The runtime's harness, whose parser reads the log.
     harness: String,
+    /// The provider login the run used ([`super::run_provider`]).
+    provider: Option<&'static str>,
 }
 
 /// A claimed bot run waiting for its voice messages' transcripts
@@ -478,7 +480,7 @@ impl Dispatcher {
             "log":log_path,"prompt_file":prompt_path,"system_prompt_file":system_file,
             "settings_file":settings_file,"cmd":agent_proc::logged_cmd(&shown, &prompt_path),
             "worktree":cwd,"repos_cloned":repos_cloned,"wakes":c.wakes.iter().map(|w| w.id).collect::<Vec<_>>(),
-            "rule":pick.map(|p| p.rule.clone()),"use":with.map(|u| u.to_string())});
+            "rule":pick.map(|p| p.rule.clone()),"use":with.as_ref().map(|u| u.to_string())});
         self.store.request::<serde_json::Value>(
             "bot_started",
             json!({"run":c.run,"mode":mode,"session_id":session_id,"log":log_path,"event":event}),
@@ -508,6 +510,7 @@ impl Dispatcher {
             log_len: 0,
             started_at,
             harness: rt.harness.clone(),
+            provider: super::run_provider(&rt, with.as_ref()),
         });
         Ok(())
     }
@@ -613,7 +616,13 @@ impl Dispatcher {
         let outage = (reason == "exit" && code != Some(0))
             .then(|| log.failure(&run.log_path))
             .flatten();
-        self.note_runtime(&run.agent, outage.as_ref(), &run.log_path, run.started_at);
+        self.note_runtime(
+            &run.agent,
+            run.provider,
+            outage.as_ref(),
+            &run.log_path,
+            run.started_at,
+        );
         let (reason, note) = match &outage {
             Some(f) => ("api_error", Some(format!("model API error {}", f.note()))),
             None => (reason, note),

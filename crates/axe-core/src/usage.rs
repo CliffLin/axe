@@ -1093,6 +1093,37 @@ pub struct GoalCost {
     pub bots: BTreeMap<String, f64>,
 }
 
+/// Each runtime's spend (USD) over its runs that ended at or after `since`
+/// (Unix seconds), task and bot runs alike, by the runtime the run ran on
+/// (`runs.agent`): the `$ this week` meter of a runtime billed per use.
+/// Runs with unknown usage add nothing.
+pub fn runtime_spend(conn: &Connection, since: i64) -> Result<HashMap<String, f64>> {
+    // A day early as text (RFC 3339 sorts as time, give or take its
+    // fraction), then exact.
+    let day = OffsetDateTime::from_unix_timestamp(since - 86_400)
+        .context("spend window")?
+        .date()
+        .to_string();
+    let mut out: HashMap<String, f64> = HashMap::new();
+    for (kind, table) in [("task", "runs"), ("bot", "bot_runs")] {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT r.agent, r.ended_at, SUM(m.cost) FROM {table} r
+             JOIN run_usage u ON u.kind=?1 AND u.run_id=r.id AND u.status='known'
+             JOIN run_usage_models m ON m.kind=?1 AND m.run_id=r.id AND m.cost IS NOT NULL
+             WHERE r.ended_at >= ?2 GROUP BY r.id"
+        ))?;
+        let mut rows = stmt.query(rusqlite::params![kind, day])?;
+        while let Some(row) = rows.next()? {
+            if epoch(&row.get::<_, String>(1)?)? < since {
+                continue;
+            }
+            let cost: f64 = row.get::<_, Option<f64>>(2)?.unwrap_or(0.0);
+            *out.entry(row.get(0)?).or_default() += cost;
+        }
+    }
+    Ok(out)
+}
+
 /// Every goal's spend over ended runs in `[since, until)`. A task run belongs to
 /// the goal its task was linked to when the run ended; a bot run belongs to a
 /// goal only when every wake it delivered is tagged with that goal.

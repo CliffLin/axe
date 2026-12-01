@@ -9,16 +9,23 @@ Paths in `crates/axe-core/src/`, `crates/axe-telegram/src/`, `crates/axe-node/sr
 login); Telegram calls it by its display name (`claude-1` is *Claude 1*,
 `routing::display`). On a node with `[runtimes] dir`, `/runtimes` lists every
 logged-in account on one line: its state (working, needs login, nearly out,
-out until a time, failing), its share of the week when the harness reports
-one and its live runs, with an `!` line on top for the first account that
-needs you (`runtime_views::accounts_text`). One button per account (marked
+out until a time, out of credit, failing), its one meter and its live runs,
+with an `!` line on top for the first account that needs you
+(`runtime_views::accounts_text`). The meter comes from the login
+(`Runtime::meter`, `harness::Meter`): a subscription login (Claude web
+sign-in or setup token) shows its share of the week (`20% of week`); an API
+key or a provider key is billed per use and shows the last 7 days' spend
+from axe's own cost records (`$1.84 this week`, `usage::runtime_spend`);
+Codex shows none. One button per account (marked
 `!` when it needs you), *Add account* and *Routing →*; with no account yet,
 *Log in Claude* / *Log in Codex* (`telegram::accounts_screen`). Every
 button edits the same message in place (`Gateway::runtimes_press`); account
 screens never change what a bot or task runs on.
 
-- **An account** shows its state, quota and live runs, with *Log in* when it
-  needs one, *Remove…* and *Back* (`telegram::account_screen`).
+- **An account** shows its state, its week or spend and live runs (and, on
+  a runtime that holds several provider keys, one line per provider), with
+  *Log in* when it needs one, *Check* when it is out of credit, *Remove…*
+  and *Back* (`telegram::account_screen`).
 - **Add account** asks for the provider, then the login method
   (`telegram::add_screen`, `telegram::login_screen`). Add (login first)
   writes `<dir>/<name>/runtime.toml` under the next free name (`claude-2`)
@@ -68,7 +75,20 @@ while that window's card is open. When the account works again its card is
 edited to "Claude 1 works again." and loses its buttons; a nearly-out card
 is edited the same way when its window resets, and a removed account's
 card says it was removed (`telegram::runtime_cards`,
-`telegram::close_runtime_card`).
+`telegram::close_runtime_card`). Nearly out is the week's only: an account
+billed per use gets none.
+
+**Out of credit.** A provider that refuses for lack of prepaid credit (HTTP
+402) puts the account *out of credit*: limited with no end time, so its work
+moves or waits as for any account that is out, and it never lapses on its
+own (`Registry::mark_run`). One card goes out on the first 402: "Claude 2 is
+out of credit. Top up, then tap Check." with *Check* and *Runtimes*. *Check*
+runs the account's login check now (`Axe::runtime_check`, the node's
+`Registry::check_now`); a passing check ends it and edits the card to
+"Claude 2 works again.", a failing one replies that it is still out. On an
+account that holds several provider keys only that provider's login is out
+("OpenCode 1: DeepSeek is out of credit."), and the account keeps working
+on the others.
 
 **Logins from Telegram.** *Log in* offers the account's login methods
 (`runtime::login_methods`); re-login of a working account stays in the CLI

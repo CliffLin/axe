@@ -186,6 +186,11 @@ impl crate::core::Axe for State {
     fn runtime_remove(&self, runtime: &str) -> Result<String> {
         runtime_remove(self, runtime)
     }
+    fn runtime_check(&self, runtime: &str) -> Result<()> {
+        runtime_job(self, json!({"kind": "runtime_check", "runtime": runtime}))?;
+        eprintln!("axe server: runtime {runtime}: check requested");
+        Ok(())
+    }
     fn login_link(&self) -> Result<(String, i64)> {
         let base = self
             .blobs
@@ -293,7 +298,8 @@ fn node_admission_job(st: &State, job: serde_json::Value) -> Result<serde_json::
     Ok(v)
 }
 
-/// Has the node apply a registry change (`runtime_add`, `runtime_remove`).
+/// Has the node apply a registry change (`runtime_add`, `runtime_remove`)
+/// or check a login (`runtime_check`).
 fn runtime_job(st: &State, job: serde_json::Value) -> Result<serde_json::Value> {
     let v = relay_job(st, job, None, FORM_RELAY_TIMEOUT).map_err(anyhow::Error::msg)?;
     if let Some(e) = v["error"].as_str() {
@@ -352,7 +358,31 @@ fn runtimes_view(st: &State) -> serde_json::Value {
         .flat_map(|l| RuntimeConfig::resolve(l, limits).uses)
         .collect();
     crate::runtime::with_uses(&mut v, &bots, &tasks);
+    with_spend(st, &mut v);
     v
+}
+
+/// Adds `spend_7d` (USD, last 7 days, axe's own cost records) to each
+/// runtime of a view whose meter is spend ([`crate::harness::Meter`]).
+fn with_spend(st: &State, view: &mut serde_json::Value) {
+    let Some(list) = view["runtimes"].as_array_mut() else {
+        return;
+    };
+    if !list.iter().any(|r| r["meter"] == "spend") {
+        return;
+    }
+    let since = remote::epoch() - 7 * 86_400;
+    let spend = match crate::usage::runtime_spend(&st.conn(), since) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("axe server: runtime spend: {e:#}");
+            return;
+        }
+    };
+    for r in list.iter_mut().filter(|r| r["meter"] == "spend") {
+        let name = r["name"].as_str().unwrap_or_default();
+        r["spend_7d"] = json!(spend.get(name).copied().unwrap_or(0.0));
+    }
 }
 
 /// A bot may run on `name`: a runtime the node reports, or an `[agents.*]`
@@ -2862,6 +2892,11 @@ fn route(st: &State, req: &Request) -> Result<Response> {
             let b: RuntimeLoginBody = req.json()?;
             let text = runtime_login(st, &b.bot, name, &b.method, b.provider.as_deref())?;
             ok(200, &json!({"runtime": name, "text": text}))
+        }
+        // Checks a runtime's login now (Check on an out-of-credit card).
+        ("POST", ["api", "runtimes", name, "check"]) => {
+            runtime_job(st, json!({"kind": "runtime_check", "runtime": name}))?;
+            ok(200, &json!({"runtime": name, "checking": true}))
         }
         ("DELETE", ["api", "runtimes", name]) => {
             let note = runtime_remove(st, name)?;

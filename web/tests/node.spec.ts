@@ -30,6 +30,20 @@ for (const theme of ["dark", "light"]) for (const width of [1440, 390]) {
     for (const k of ["Task runs", "Bot runs", "Services", "Scheduled runs"])
       await expect(runs.getByRole("list", { name: "Legend" })).toContainText(k);
     await expect(page.getByRole("region", { name: "Running now" })).toContainText("harvis 2, tiktape");
+    // Runtimes, read only: one meter per line (week, spend, none), out of
+    // credit with no end time; no action buttons and no CLI hints.
+    const rts = page.getByRole("region", { name: "Runtimes" });
+    const rows = rts.getByRole("row");
+    await expect(rows).toHaveCount(5);
+    await expect(rows.nth(1)).toHaveText(/Claude 1\s*Claude\s*working\s*20% of week\s*2/);
+    await expect(rows.nth(2)).toHaveText(/Claude 2\s*Claude\s*working\s*\$1\.84 this week\s*1/);
+    await expect(rows.nth(3)).toHaveText(/Claude 3\s*Claude\s*out of credit\s*\$12\.00 this week\s*0/);
+    await expect(rows.nth(4)).toHaveText(/Codex 1\s*Codex\s*working\s*–\s*0/);
+    await expect(rts.getByRole("button")).toHaveCount(0);
+    await expect(rts.getByRole("link")).toHaveCount(0);
+    await expect(rts).not.toContainText("axe ");
+    await rts.scrollIntoViewIfNeeded();
+    await rts.screenshot({ path: info.outputPath(`runtimes-${theme}-${width}.png`) });
     // The crosshair readout lists every series at the hovered time.
     await runs.locator("svg[role=group]").scrollIntoViewIfNeeded();
     const box = (await runs.locator("svg[role=group]").boundingBox())!;
