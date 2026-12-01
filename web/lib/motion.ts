@@ -11,6 +11,13 @@ export function motionMs(token: string): number {
   if (!Number.isFinite(n)) return 0;
   return value.endsWith("ms") ? n : n * 1000;
 }
+// A jump the reader asked for (a contents entry) scrolls smoothly; with
+// reduced motion it lands at once. Restored positions (a shared link's
+// hash, Back/Forward) never animate and do not use this.
+export function scrollBehavior(): ScrollBehavior {
+  if (typeof window === "undefined") return "instant";
+  return matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth";
+}
 // Restored geometry (stored nav width, theme, Back/Forward) paints without
 // animation; user-initiated layout transitions start only after hydration.
 export function useMotionReady() {

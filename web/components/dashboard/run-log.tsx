@@ -34,6 +34,7 @@ import {
 import { buildTranscript, type TranscriptEntry } from "../../lib/transcript";
 import { usePromptView, type PromptKind } from "../../lib/prompt-view";
 import { tocEntries } from "../../lib/doc-toc";
+import { scrollBehavior } from "../../lib/motion";
 import {
   Button,
   CodeBlock,
@@ -837,8 +838,10 @@ function RenderedPrompt({ kind, text }: { kind: PromptKind; text: string }) {
     const b = box.current;
     const h = document.getElementById(id);
     if (!b || !h) return;
-    b.scrollTop +=
-      h.getBoundingClientRect().top - b.getBoundingClientRect().top;
+    b.scrollBy({
+      top: h.getBoundingClientRect().top - b.getBoundingClientRect().top,
+      behavior: scrollBehavior(),
+    });
   }, []);
   const toc = { entries, active, onJump: jump };
   return (

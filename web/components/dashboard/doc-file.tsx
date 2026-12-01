@@ -13,6 +13,7 @@ import {
   prettyJson,
 } from "../../lib/doc-render";
 import { markHtmlHeadings, tocEntries, type TocEntry } from "../../lib/doc-toc";
+import { scrollBehavior } from "../../lib/motion";
 import { CodeBlock, Table, Tabs } from "../ui";
 import styles from "./doc-file.module.css";
 
@@ -232,7 +233,7 @@ function HtmlDoc({
             jump: (id) => {
               const f = frame.current;
               if (!f) return;
-              if (f.getBoundingClientRect().top < 0) f.scrollIntoView();
+              if (f.getBoundingClientRect().top < 0) f.scrollIntoView({ behavior: scrollBehavior() });
               f.contentWindow?.postMessage({ axeToc: "jump", id }, "*");
             },
           }
@@ -266,7 +267,8 @@ function HtmlDoc({
 
 // The frame's scroll spy: posts the heading in view (the last past a line
 // 20% down, the last at the end) to the page, and scrolls to a heading the
-// page asks for. It reads only the marked headings and knows nothing else.
+// page asks for (smoothly, unless the reader prefers reduced motion). It
+// reads only the marked headings and knows nothing else.
 const FRAME_SPY = `(() => {
   const hs = Array.from(document.querySelectorAll("[data-axe-toc]"));
   let last = null, frame = 0;
@@ -286,7 +288,10 @@ const FRAME_SPY = `(() => {
     const d = e.data;
     if (e.source !== parent || !d || d.axeToc !== "jump") return;
     const el = hs.find((h) => h.id === d.id);
-    if (el) { el.scrollIntoView(); schedule(); }
+    if (el) {
+      el.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+      schedule();
+    }
   });
   spy();
 })();`;

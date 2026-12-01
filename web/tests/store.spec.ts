@@ -926,13 +926,41 @@ test("the doc page shows its metadata and contents beside the body", async ({ pa
     await expect(rail).toBeInViewport();
     expect((await rail.boundingBox())!.y).toBeLessThan(120);
   }
-  // A click jumps to the section and puts it in the URL.
-  await toc.getByRole("link", { name: "Section 5" }).click();
+  // A click scrolls smoothly to the section: the window has not moved when
+  // the click returns, then eases on until the heading sits at the top. The
+  // section goes in the URL.
+  const jump = (name: string) =>
+    toc.getByRole("link", { name, exact: true }).evaluate((a: HTMLElement) => {
+      const from = scrollY;
+      a.click();
+      return { from, to: scrollY };
+    });
+  const smooth = await jump("Section 5");
+  expect(smooth.to).toBe(smooth.from);
   await expect(page).toHaveURL(/#section-5$/);
   const heading = page.getByRole("heading", { name: "Section 5" });
-  await expect(heading).toBeInViewport();
+  // Settled: the window stops moving with the heading below the header.
+  const settled = () =>
+    page.evaluate(
+      () =>
+        new Promise<boolean>((done) => {
+          const y = scrollY;
+          setTimeout(() => done(scrollY === y), 200);
+        }),
+    );
+  await expect.poll(settled).toBe(true);
+  expect((await heading.boundingBox())!.y).toBeGreaterThanOrEqual(0);
   expect((await heading.boundingBox())!.y).toBeLessThan(120);
   await expect(toc.getByRole("link", { name: "Section 5" })).toHaveAttribute("aria-current", "location");
+  // With reduced motion it lands at once.
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const instant = await jump("Section 2");
+  expect(instant.to).toBeLessThan(instant.from);
+  const section2 = (await page.getByRole("heading", { name: "Section 2", exact: true }).boundingBox())!.y;
+  expect(section2).toBeGreaterThanOrEqual(0);
+  expect(section2).toBeLessThan(120);
+  await expect(page).toHaveURL(/#section-2$/);
+  await page.emulateMedia({ reducedMotion: null });
   // A shared link opens at its section once the doc loads.
   await page.goto(`/doc?server=http://axe.test&path=${longDocPath}#section-4`);
   await expect(page.getByRole("heading", { name: "Section 4" })).toBeInViewport();
