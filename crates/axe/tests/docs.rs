@@ -397,3 +397,52 @@ fn docs_survive_a_restart() {
     assert_eq!(v[0]["path"], "a.md");
     assert!(dir.path().join("docs.git/HEAD").is_file());
 }
+
+/// A doc's share link is its full page, `<public_url>/doc?path=<encoded>`:
+/// `axe doc set` prints it under the version line, `axe doc show --link`
+/// prints only it, and doc replies carry it as `url`. Without a
+/// `public_url` there is no link (task 2360).
+#[test]
+fn share_link_is_the_full_doc_page() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("config.toml");
+    std::fs::write(&config, "[blobs]\npublic_url = \"http://axe.test/\"\n").unwrap();
+    let srv = Server::start_with(dir.path(), &config, Some(TOKEN), &[], &[]);
+    let page = "http://axe.test/doc?path=notes%2Fmy_plan.md";
+
+    let mut child = srv
+        .cli(&["doc", "set", "notes/my_plan.md"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"hi\n").unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let out = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "{out}");
+    assert!(lines[0].ends_with("  notes/my_plan.md  written"), "{out}");
+    assert_eq!(lines[1], page);
+
+    assert_eq!(
+        srv.ok(&["doc", "show", "notes/my_plan.md", "--link"]),
+        format!("{page}\n")
+    );
+    assert_eq!(srv.ok(&["doc", "show", "notes/my_plan.md"]), "hi\n");
+    let v = json(&srv.ok(&["doc", "show", "notes/my_plan.md", "--json"]));
+    assert_eq!(v["url"], page);
+    assert_eq!(put(&srv, "notes/my_plan.md", "hi\n", &[])["url"], page);
+    drop(srv);
+
+    // No public_url: no link, and --link says why.
+    let dir = tempfile::tempdir().unwrap();
+    let srv = Server::start(dir.path());
+    let w = put(&srv, "a.md", "x\n", &[]);
+    assert!(w.get("url").is_none(), "{w}");
+    let out = srv.run(&["doc", "show", "a.md", "--link"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("public_url"), "{err}");
+}

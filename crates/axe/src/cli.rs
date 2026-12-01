@@ -625,9 +625,13 @@ enum DocCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Print a doc (or write it, or a folder, to --output)
+    /// Print a doc (or write it, or a folder, to --output), or its share link
     Show {
         path: String,
+        /// Print only its share link: the full page `<web>/doc?path=<path>`
+        /// (needs the server's `[blobs] public_url`)
+        #[arg(long, conflicts_with_all = ["version", "output", "json"])]
+        link: bool,
         /// A past version (default: current)
         #[arg(long)]
         version: Option<String>,
@@ -755,9 +759,13 @@ fn run_doc(c: &Client, command: &DocCmd) -> Result<()> {
                 "unchanged"
             };
             println!("{}  {}  {state}", v["version"].as_str().unwrap_or(""), path);
+            if let Some(url) = v["url"].as_str() {
+                println!("{url}");
+            }
         }
         DocCmd::Show {
             path,
+            link,
             version,
             output,
             json,
@@ -767,6 +775,13 @@ fn run_doc(c: &Client, command: &DocCmd) -> Result<()> {
                 q.push(("version", v.as_str()));
             }
             let v: Value = c.get_private("/api/docs/file", &q)?;
+            if *link {
+                let url = v["url"].as_str().context(
+                    "no share link: the server has no [blobs] public_url (its web address)",
+                )?;
+                println!("{url}");
+                return Ok(());
+            }
             if *json {
                 return print_json(&v);
             }
