@@ -5,8 +5,8 @@
 /// The harness of a task with no rule, and of runtime use labels then.
 pub const DEFAULT_HARNESS: &str = "claude-code";
 
-/// The agent template a bot runs on when none is set (`[agents.claude]`,
-/// built in).
+/// The agent template a bot runs on when none is set: the default
+/// harness's built-in agent (`claude`).
 pub const DEFAULT_AGENT: &str = "claude";
 
 /// Which session transcripts a harness keeps under its login directory
@@ -27,6 +27,18 @@ pub struct Harness {
     pub bin: &'static str,
     /// The name stem of runtimes `/runtimes` Add creates (`claude-2`).
     pub name_prefix: &'static str,
+    /// The name of its built-in agent template (`config::Config::parse`):
+    /// [`Harness::launch`], [`Harness::resume`] and [`Harness::session`] as
+    /// an `[agents.<agent>]` entry, which a node config entry of that name
+    /// replaces whole.
+    pub agent: &'static str,
+    /// The command a fresh run starts, with `config::TEMPLATE_VARS`.
+    pub launch: &'static [&'static str],
+    /// The command that resumes a stored session.
+    pub resume: &'static [&'static str],
+    /// How a run gets its session id: `preset` (axe passes a UUID as
+    /// `{session_id}`) or `jsonl:<key>` (read from the CLI's JSON lines).
+    pub session: &'static str,
     /// The CLI's login directory variable and its default directory.
     pub login_var: (&'static str, &'static str),
     /// Exits 0 while logged in.
@@ -62,6 +74,32 @@ pub const HARNESSES: &[Harness] = &[
         display: "Claude",
         bin: "claude",
         name_prefix: "claude",
+        agent: "claude",
+        launch: &[
+            "claude",
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--session-id",
+            "{session_id}",
+            "--permission-mode",
+            "bypassPermissions",
+            "{prompt}",
+        ],
+        resume: &[
+            "claude",
+            "-p",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--resume",
+            "{session_id}",
+            "--permission-mode",
+            "bypassPermissions",
+            "{prompt}",
+        ],
+        session: "preset",
         login_var: ("CLAUDE_CONFIG_DIR", "~/.claude"),
         probe: &["claude", "auth", "status"],
         // `claude auth login` prints a claude.ai URL and reads the code the
@@ -113,6 +151,33 @@ pub const HARNESSES: &[Harness] = &[
         display: "Codex",
         bin: "codex",
         name_prefix: "codex",
+        agent: "codex",
+        // `--skip-git-repo-check`: task run folders are not git repos (axe
+        // task 1002). `codex exec resume` takes no `--sandbox` or `-C`, so
+        // the sandbox is a config override and the run keeps its cwd.
+        launch: &[
+            "codex",
+            "exec",
+            "--json",
+            "--skip-git-repo-check",
+            "--sandbox",
+            "danger-full-access",
+            "-C",
+            "{cwd}",
+            "{prompt}",
+        ],
+        resume: &[
+            "codex",
+            "exec",
+            "resume",
+            "--json",
+            "--skip-git-repo-check",
+            "-c",
+            "sandbox_mode=\"danger-full-access\"",
+            "{session_id}",
+            "{prompt}",
+        ],
+        session: "jsonl:thread_id",
         login_var: ("CODEX_HOME", "~/.codex"),
         probe: &["codex", "login", "status"],
         // `codex login --with-api-key` reads the key on stdin;
@@ -187,6 +252,15 @@ mod tests {
             let n = h.name;
             assert!(!h.display.is_empty() && !h.bin.is_empty(), "{n}");
             assert!(!h.name_prefix.is_empty(), "{n}: name_prefix");
+            assert!(!h.agent.is_empty(), "{n}: agent");
+            for t in [h.launch, h.resume] {
+                assert_eq!(t.first(), Some(&h.bin), "{n}: launch/resume run the CLI");
+                assert!(t.iter().any(|a| a.contains("{prompt}")), "{n}: {{prompt}}");
+            }
+            assert!(
+                h.resume.iter().any(|a| a.contains("{session_id}")),
+                "{n}: resume takes {{session_id}}"
+            );
             assert!(
                 !h.login_var.0.is_empty() && !h.login_var.1.is_empty(),
                 "{n}"
@@ -214,6 +288,14 @@ mod tests {
             assert_eq!(by_bin(h.bin).map(|x| x.name), Some(n));
         }
         assert!(known(DEFAULT_HARNESS));
-        assert_eq!(by_bin(DEFAULT_AGENT).map(|h| h.name), Some(DEFAULT_HARNESS));
+        assert_eq!(get(DEFAULT_HARNESS).map(|h| h.agent), Some(DEFAULT_AGENT));
+        let mut agents: Vec<_> = HARNESSES.iter().map(|h| h.agent).collect();
+        agents.sort();
+        agents.dedup();
+        assert_eq!(
+            agents.len(),
+            HARNESSES.len(),
+            "built-in agent names are unique"
+        );
     }
 }

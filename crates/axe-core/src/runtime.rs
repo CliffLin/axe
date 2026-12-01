@@ -619,9 +619,13 @@ impl Registry {
     /// The registry `cfg` describes; see the module docs.
     pub fn load(cfg: &Config) -> Result<Registry> {
         let Some(section) = &cfg.runtimes else {
+            // A harness's built-in agent is no runtime here unless it is the
+            // default one: a node without `[runtimes]` runs the agents its
+            // file sets, plus `claude`.
             let runtimes = cfg
                 .agents
                 .iter()
+                .filter(|(name, a)| !a.builtin || *name == crate::harness::DEFAULT_AGENT)
                 .map(|(name, a)| Runtime {
                     name: name.clone(),
                     harness: a.harness().unwrap_or("").to_string(),

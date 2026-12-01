@@ -7,7 +7,9 @@ Paths in `crates/axe-core/src/`, `crates/axe-telegram/src/`, `crates/axe-node/sr
 
 **Runtimes.** A runtime is a harness plus exactly one login on the
 node (`runtime.rs`). With `[runtimes] dir`, each `<dir>/<name>/runtime.toml`
-names its `harness`, optionally the `agent` template that drives it, a
+names its `harness`, optionally the `agent` template that drives it
+(default: the harness's built-in agent, `claude` or `codex`; see
+[Configuration](../reference/config.md)), a
 `login_dir` (the CLI's own default, `~/.claude` or `~/.codex`, is adopted in
 place: the node only sets `CLAUDE_CONFIG_DIR` or `CODEX_HOME` for any
 other directory and never touches the login), `plan` and `disabled`. Rules
@@ -32,5 +34,5 @@ login directory or credential: `axe runtimes list`, `GET /api/runtimes` and the
 Telegram owner command `/runtimes` show them, and a runtime turning limited
 or needs_login, or its weekly quota reaching 80%, sends the owner one card
 (`[telegram] ops_bot`, default the first bot; see
-[runtimes from Telegram](../guides/runtimes-from-telegram.md)). Without `[runtimes]`, every agent is a runtime on the default
+[runtimes from Telegram](../guides/runtimes-from-telegram.md)). Without `[runtimes]`, every agent the config sets, plus `claude`, is a runtime on the default
 login and always healthy.
