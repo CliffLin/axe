@@ -1,8 +1,9 @@
 //! Why an agent run failed, read from its log by its harness's parser
 //! (`log_format::LogFormat::failure`): Claude Code stream-json
 //! (`claude -p --output-format stream-json`, [`claude`]), Codex JSONL
-//! (`codex exec --json`, [`codex`]) or OpenCode JSON lines
-//! (`opencode run --format json`, [`opencode`]).
+//! (`codex exec --json`, [`codex`]), OpenCode JSON lines
+//! (`opencode run --format json`, [`opencode`]) or Pi JSON lines
+//! (`pi --mode json`, [`pi`]).
 //!
 //! Four classes are not the task's fault, so the node retries them later
 //! instead of escalating: an exhausted usage quota, an exhausted prepaid
@@ -262,6 +263,51 @@ pub fn opencode(path: &Path) -> Option<Failure> {
         class,
         status,
         message: e["message"].as_str().unwrap_or(kind).to_string(),
+        retry_at: None,
+    })
+}
+
+/// Pi `--mode json`: the failed model call that ended the run, the last
+/// assistant `message_end` with `stopReason: "error"` (Pi retries rate
+/// limits and server errors itself, `auto_retry_start`, and a later call
+/// that worked clears it). Its `errorMessage` starts with the HTTP status
+/// (`401: {...}` from OpenAI-shaped providers, `401 {...}` from
+/// Anthropic-shaped ones), as seen from Pi 1.7.0 against a provider
+/// answering 401, 402 and 429 (`tests/fixtures/pi/`). Pi exits 0 either way
+/// (`LogFormat::exit_failure`).
+pub fn pi(path: &Path) -> Option<Failure> {
+    let mut error: Option<String> = None;
+    scan(
+        path,
+        &["\"type\":\"message_end\""],
+        |_| false,
+        |_, v| {
+            let Some(v) = v else { return };
+            let m = &v["message"];
+            if v["type"] != "message_end" || m["role"] != "assistant" {
+                return;
+            }
+            error = match m["stopReason"].as_str() {
+                Some("error") => Some(m["errorMessage"].as_str().unwrap_or("").to_string()),
+                _ => None,
+            };
+        },
+    )?;
+    let message = error?;
+    let digits: String = message.chars().take_while(char::is_ascii_digit).collect();
+    let status = (digits.len() == 3 && message[3..].starts_with([':', ' ']))
+        .then(|| digits.parse::<i64>().ok())
+        .flatten();
+    let class = match status? {
+        402 => OUT_OF_CREDIT,
+        401 => AUTH_INVALID,
+        s if transient_status(s) => PROVIDER_UNAVAILABLE,
+        _ => return None,
+    };
+    Some(Failure {
+        class,
+        status,
+        message,
         retry_at: None,
     })
 }

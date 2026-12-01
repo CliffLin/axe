@@ -7,7 +7,10 @@
 //! `list` (`deepseek-ok`), and the OpenCode logs (`opencode/`, written by
 //! OpenCode 2.4.3 against a local provider mock answering 200, 401, 402 and
 //! 429, plus `opencode-live-*`: the real DeepSeek and OpenRouter 401 for a
-//! wrong key, captured on hlab). `AXE_GOLDEN_WRITE=1` rewrites it.
+//! wrong key, captured on hlab), and the Pi logs (`pi/`, written by Pi
+//! 1.7.0 against the same mock: DeepSeek and OpenRouter, fresh and resumed,
+//! a tool call, thinking, 401, 402 and 429). `AXE_GOLDEN_WRITE=1` rewrites
+//! it.
 use std::path::{Path, PathBuf};
 
 use axe::activity;
@@ -23,7 +26,13 @@ fn logs() -> Vec<String> {
         "claude-stream.jsonl".to_owned(),
         "codex-exec.jsonl".to_owned(),
     ];
-    for dir in ["failures", "claude-provider", "codex-usage", "opencode"] {
+    for dir in [
+        "failures",
+        "claude-provider",
+        "codex-usage",
+        "opencode",
+        "pi",
+    ] {
         for e in std::fs::read_dir(Path::new(FIXTURES).join(dir)).unwrap() {
             let name = e.unwrap().file_name().to_string_lossy().to_string();
             if !name.starts_with("rollout-") {
@@ -58,6 +67,8 @@ fn harness_of(name: &str) -> &'static harness::Harness {
             "codex"
         } else if file.starts_with("opencode-") {
             "opencode"
+        } else if file.starts_with("pi-") {
+            "pi"
         } else {
             "claude-code"
         },

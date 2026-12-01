@@ -19,8 +19,8 @@ key or a provider key is billed per use and shows the last 7 days' spend
 from axe's own cost records (`$1.84 this week`, `usage::runtime_spend`);
 Codex shows none. One button per runtime (marked
 `!` when it needs you), *Add runtime* and *Routing →*; with no runtime yet,
-"No runtime yet. Set up Claude, Codex or OpenCode to start your bots." and
-one button per tool (*Log in Claude*, *Log in Codex*, *Set up OpenCode*), both from the harness rows
+"No runtime yet. Set up Claude, Codex, OpenCode or Pi to start your bots." and
+one button per tool, three a row (*Log in Claude*, *Log in Codex*, *Set up OpenCode*, *Set up Pi*), both from the harness rows
 (`runtime_views::tools`, `telegram::runtimes_screen`). Every button edits
 the same message in place (`Gateway::runtimes_press`); runtime screens
 never change what a bot or task runs on.
@@ -128,6 +128,9 @@ on the others.
   provider* while a provider it does not hold is left: the same provider
   and key screens, and a failed key's card offers *Try again* for that
   provider. *Cancel* drops a runtime that never logged in.
+- **Pi** works the same way as OpenCode (*Set up Pi*, `Pi 1`, the same
+  provider and key screens); the node rewrites the runtime's Pi
+  `settings.json` instead.
 
 A login made this way is checked at once (`runtime::Registry::check_now`)
 and the outcome comes as a card: ready for all bots and tasks (and whether

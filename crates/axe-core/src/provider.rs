@@ -63,7 +63,7 @@ pub const PROVIDERS: &[Provider] = &[
         key_check: "https://api.deepseek.com/models",
         balance: Some("https://api.deepseek.com/user/balance"),
         default_model: "deepseek-flash",
-        tools: &["claude-code", "opencode"],
+        tools: &["claude-code", "opencode", "pi"],
         anthropic_url: Some("https://api.deepseek.com/anthropic"),
         claude_models: Some(ClaudeModels {
             opus: "deepseek-flash[1m]",
@@ -87,7 +87,7 @@ pub const PROVIDERS: &[Provider] = &[
         key_check: "https://openrouter.ai/api/v1/key",
         balance: None,
         default_model: "~anthropic/claude-sonnet-latest",
-        tools: &["claude-code", "opencode"],
+        tools: &["claude-code", "opencode", "pi"],
         anthropic_url: Some("https://openrouter.ai/api"),
         claude_models: Some(ClaudeModels {
             opus: "~anthropic/claude-opus-latest[1m]",
@@ -346,6 +346,7 @@ pub(crate) mod tests {
         let ids = |h: &str| of_harness(h).map(|p| p.id).collect::<Vec<_>>();
         assert_eq!(ids("claude-code"), ["deepseek", "openrouter"]);
         assert_eq!(ids("opencode"), ["deepseek", "openrouter"]);
+        assert_eq!(ids("pi"), ["deepseek", "openrouter"]);
         assert!(ids("codex").is_empty());
         assert_eq!(get("deepseek").unwrap().env, "DEEPSEEK_API_KEY");
         assert!(get("anthropic").is_none());

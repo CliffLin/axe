@@ -625,9 +625,10 @@ impl Dispatcher {
             )
             .with_model(run.model.as_deref())
             .on_provider(self.priced_provider(&run.agent, run.provider));
-        // A failed exit caused by quota, credit, login or provider is not the bot's failure.
-        let outage = (reason == "exit" && code != Some(0))
-            .then(|| log.failure(&run.log_path))
+        // A failed exit caused by quota, credit, login or provider is not the
+        // bot's failure (Pi exits 0 after a failed model call).
+        let outage = (reason == "exit")
+            .then(|| log.exit_failure(&run.log_path, code))
             .flatten();
         self.note_runtime(
             &run.agent,

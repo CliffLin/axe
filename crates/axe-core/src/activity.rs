@@ -1,7 +1,7 @@
 //! Short "what is the agent doing" text from agent JSONL output, read by the
 //! run's harness's parser (`LogFormat::activity`): claude
-//! `--output-format stream-json`, codex `exec --json` or opencode
-//! `run --format json`.
+//! `--output-format stream-json`, codex `exec --json`, opencode
+//! `run --format json` or pi `--mode json`.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -83,6 +83,39 @@ pub(crate) fn opencode(v: &Value) -> Option<String> {
         "reasoning" => format!("thinking: {}", nonempty(&part["text"])?),
         "retry" => format!("retrying: {}", v["error"]["message"].as_str().unwrap_or("")),
         "error" => format!("error: {}", v["error"]["message"].as_str().unwrap_or("")),
+        _ => return None,
+    })
+}
+
+/// pi --mode json
+pub(crate) fn pi(v: &Value) -> Option<String> {
+    Some(match v.get("type")?.as_str()? {
+        "tool_execution_start" => {
+            let name = v["toolName"].as_str()?;
+            match tool_arg(&v["args"]) {
+                Some(arg) => format!("{name}: {arg}"),
+                None => name.to_string(),
+            }
+        }
+        "message_end" if v["message"]["role"] == "assistant" => {
+            let m = &v["message"];
+            if m["stopReason"] == "error" {
+                return Some(format!(
+                    "error: {}",
+                    m["errorMessage"].as_str().unwrap_or("")
+                ));
+            }
+            m["content"]
+                .as_array()?
+                .iter()
+                .rev()
+                .find_map(|c| match c["type"].as_str()? {
+                    "text" => Some(format!("says: {}", nonempty(&c["text"])?)),
+                    "thinking" => Some(format!("thinking: {}", nonempty(&c["thinking"])?)),
+                    _ => None,
+                })?
+        }
+        "auto_retry_start" => format!("retrying: {}", v["errorMessage"].as_str().unwrap_or("")),
         _ => return None,
     })
 }

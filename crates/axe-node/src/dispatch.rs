@@ -1841,9 +1841,11 @@ impl Dispatcher {
             )
             .with_model(run.model.as_deref())
             .on_provider(self.priced_provider(&run.pick.agent, run.provider));
-        // Only a plain non-zero exit is classified; stops, drains and aborts keep their path.
-        let failure = (code.is_some_and(|c| c != 0) && block_note.starts_with("session exited"))
-            .then(|| log.failure(&run.log_path))
+        // Only a plain exit is classified (a zero one only for a CLI that
+        // exits 0 on a failed model call); stops, drains and aborts keep their path.
+        let failure = block_note
+            .starts_with("session exited")
+            .then(|| log.exit_failure(&run.log_path, code))
             .flatten();
         self.note_runtime(
             &run.pick.agent.clone(),
