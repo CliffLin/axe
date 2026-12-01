@@ -91,7 +91,7 @@ pub const OWNER_COMMANDS: [(&str, &str); 13] = [
     ("pause", "Pause: no new wakes, stop the live run"),
     ("resume", "Resume a paused bot"),
     ("reset", "Clear the session; the next run starts fresh"),
-    ("runtimes", "Accounts, their logins, and routing"),
+    ("runtimes", "Runtimes, their logins, and routing"),
     (
         "board",
         "This chat's board pin: /board pin on|off, /board repost off|CRON",
@@ -113,10 +113,10 @@ const WEB_OFF: &str = "The web portal is not enabled on this install.";
 const WEB_GROUP: &str = "A sign-in link goes only to my private chat: send /web there.";
 /// Callback data of the `/runtimes` screens and runtime cards (store doc
 /// harvis/research/20261130-runtime-tg-ux-proposal-v2.md): `runtimes` the
-/// accounts list (A1), `rtacct:<runtime>` one account (A2), `rtnew` pick a
+/// runtimes list (A1), `rtacct:<runtime>` one runtime (A2), `rtnew` pick a
 /// provider (A3), `rtadd:<harness>` add one and pick a login (A4),
 /// `rtlogin:<runtime>` its login methods, `rtlogin:<runtime>:<method>` start
-/// that login, `rtx:<runtime>` cancel a login (a new account that never
+/// that login, `rtx:<runtime>` cancel a login (a new runtime that never
 /// logged in is dropped), `rtrm:<runtime>` confirm a removal (A6),
 /// `rtrm!:<runtime>` remove, `rtroute` the routing view (R1, read only),
 /// `rtcheck:<runtime>` check a login now (out of credit: after a top-up) and
@@ -138,7 +138,7 @@ const CHECK_BUTTON: &str = "rtcheck:";
 /// backup, cancel a removal): a press on an old message only gets a toast.
 const RETIRED_BUTTONS: &[&str] = &["rtpri:", "rtbak:", "rtbak-", "rtrm-"];
 const RETIRED_TOAST: &str =
-    "This button is retired: /runtimes shows accounts; tell me to change routing.";
+    "This button is retired: /runtimes lists your runtimes; tell me to change routing.";
 /// Callback data prefix of the `/cost` reply's buttons: `cost:<group>`
 /// shows that breakdown ([`crate::owner_views::COST_SPLITS`]), `cost:` the daily
 /// bars again.
@@ -227,12 +227,12 @@ fn flat(rows: &[Vec<(String, String)>]) -> (Vec<(String, String)>, Vec<usize>) {
     (rows.concat(), rows.iter().map(Vec::len).collect())
 }
 
-/// The accounts list (A1): one button per account (`!` when it needs the
-/// owner, three a row), Add account and Routing; with no account, one
+/// The runtimes list (A1): one button per runtime (`!` when it needs the
+/// owner, three a row), Add runtime and Routing; with no runtime, one
 /// login button per provider. A node that does not manage its runtimes
 /// gets no buttons.
-fn accounts_screen(r: &Routing, c: &Clock) -> Screen {
-    let text = crate::runtime_views::accounts_text(r, c);
+fn runtimes_screen(r: &Routing, c: &Clock) -> Screen {
+    let text = crate::runtime_views::runtimes_text(r, c);
     if !r.managed {
         return (text, vec![]);
     }
@@ -263,13 +263,13 @@ fn accounts_screen(r: &Routing, c: &Clock) -> Screen {
                 .collect()
         })
         .collect();
-    rows.push(vec![button("Add account", NEW_BUTTON)]);
+    rows.push(vec![button("Add runtime", NEW_BUTTON)]);
     rows.push(vec![button("Routing →", ROUTING_BUTTON)]);
     (text, fit(rows))
 }
 
-/// One account (A2): Log in when it needs one, Remove…, Back.
-fn account_screen(r: &Routing, a: &Account, c: &Clock) -> Screen {
+/// One runtime (A2): Log in when it needs one, Remove…, Back.
+fn runtime_screen(r: &Routing, a: &Account, c: &Clock) -> Screen {
     let mut rows = vec![];
     let can_login = !crate::runtime::login_methods(&a.harness).is_empty();
     if r.managed && can_login && a.state == crate::runtime::NEEDS_LOGIN {
@@ -289,7 +289,7 @@ fn account_screen(r: &Routing, a: &Account, c: &Clock) -> Screen {
         )]);
     }
     rows.push(vec![button("Back", RUNTIMES_BUTTON)]);
-    (crate::runtime_views::account_text(a, c), fit(rows))
+    (crate::runtime_views::runtime_text(a, c), fit(rows))
 }
 
 /// Pick a provider (A3).
@@ -352,7 +352,7 @@ fn routing_screen(r: &Routing, me: &str, c: &Clock) -> Screen {
 }
 
 /// A runtime card's buttons (A5, A7), and whether it is a state card that
-/// closes when the account works again (`flags.runtime_alert`) rather than
+/// closes when the runtime works again (`flags.runtime_alert`) rather than
 /// a one-off outcome (`flags.runtime_ready`).
 fn card_buttons(a: &Value, r: &Routing) -> (Vec<(String, String)>, bool) {
     use crate::failure::OUT_OF_CREDIT;
@@ -386,7 +386,7 @@ fn card_buttons(a: &Value, r: &Routing) -> (Vec<(String, String)>, bool) {
             vec![button("Check", format!("{CHECK_BUTTON}{name}")), runtimes()],
             true,
         ),
-        (Some(ADD_REMOVED), _) => (vec![button("Add account", NEW_BUTTON), done()], false),
+        (Some(ADD_REMOVED), _) => (vec![button("Add runtime", NEW_BUTTON), done()], false),
         (_, Some(NEEDS_LOGIN)) => (
             vec![
                 button("Log in", format!("{LOGIN_BUTTON}{name}")),
@@ -656,7 +656,7 @@ pub struct Gateway {
     bots: HashMap<String, Arc<TgBot>>,
     /// The bot that sends runtime cards (`telegram.ops_bot`).
     ops: Option<String>,
-    /// Logins the owner started from a bot's chat (Add account, or a login
+    /// Logins the owner started from a bot's chat (Add runtime, or a login
     /// method), by runtime. That login's result card goes there instead of
     /// through the ops bot ([`Gateway::runtime_alert`]).
     logins: Mutex<HashMap<String, Login>>,
@@ -1638,8 +1638,8 @@ impl Gateway {
         };
         let account = |name: &str| -> Screen {
             match r.account(name) {
-                Some(a) => account_screen(&r, a, &clock),
-                None => accounts_screen(&r, &clock),
+                Some(a) => runtime_screen(&r, a, &clock),
+                None => runtimes_screen(&r, &clock),
             }
         };
         let next: Screen = match press {
@@ -1649,7 +1649,7 @@ impl Gateway {
                 self.clear_buttons(b, chat, tg_msg);
                 return Ok(true);
             }
-            RuntimePress::List => accounts_screen(&r, &clock),
+            RuntimePress::List => runtimes_screen(&r, &clock),
             RuntimePress::Routing => routing_screen(&r, &me, &clock),
             RuntimePress::Account(name) => account(name),
             RuntimePress::New => add_screen(),
@@ -1660,9 +1660,9 @@ impl Gateway {
                     login_screen(&name, harness)
                 }
                 Err(e) => {
-                    let (text, rows) = accounts_screen(&r, &clock);
-                    let p = routing::provider(harness);
-                    (format!("No {p} account added: {e:#}\n\n{text}"), rows)
+                    let (text, rows) = runtimes_screen(&r, &clock);
+                    let p = routing::tool_name(harness);
+                    (format!("No {p} runtime added: {e:#}\n\n{text}"), rows)
                 }
             },
             RuntimePress::Menu(name) => {
@@ -1684,7 +1684,7 @@ impl Gateway {
                 };
                 (text, vec![vec![button("Back", RUNTIMES_BUTTON)]])
             }
-            // A new account that never logged in is dropped; an account
+            // A new runtime that never logged in is dropped; a runtime
             // that has logged in before goes back to its screen.
             RuntimePress::CancelLogin(name) => match raw(name) {
                 Some(rt) if rt["pending"] == true => {
@@ -1693,13 +1693,13 @@ impl Gateway {
                     }
                     let mut r = r.clone();
                     r.accounts.retain(|a| a.name != name);
-                    accounts_screen(&r, &clock)
+                    runtimes_screen(&r, &clock)
                 }
                 _ => account(name),
             },
             RuntimePress::Remove(name) => match r.account(name) {
                 Some(a) => remove_screen(&r, a),
-                None => accounts_screen(&r, &clock),
+                None => runtimes_screen(&r, &clock),
             },
             // The node refuses a runtime with live runs (`Registry::remove`).
             RuntimePress::Confirm(name) => {
@@ -1708,7 +1708,7 @@ impl Gateway {
                     Ok(_) => {
                         let mut r = r.clone();
                         r.accounts.retain(|a| a.name != name);
-                        let (text, rows) = accounts_screen(&r, &clock);
+                        let (text, rows) = runtimes_screen(&r, &clock);
                         let head = crate::runtime_views::removed_text(name, primaries);
                         (format!("{head}\n\n{text}"), rows)
                     }
@@ -1799,7 +1799,7 @@ impl Gateway {
         }
     }
 
-    /// `/runtimes`: the accounts list (A1), in reply to `reply_to`.
+    /// `/runtimes`: the runtimes list (A1), in reply to `reply_to`.
     fn runtimes_reply(
         &self,
         b: &TgBot,
@@ -1810,7 +1810,7 @@ impl Gateway {
     ) {
         let clock = Clock::new(&store.bot_timezone(&b.name()).unwrap_or_default(), now());
         let screen = match store.routing() {
-            Ok(r) => accounts_screen(&r, &clock),
+            Ok(r) => runtimes_screen(&r, &clock),
             Err(e) => (format!("Runtimes\nNot available: {e:#}"), vec![]),
         };
         self.send_screen(b, store, chat, reply_to, thread, &screen);
@@ -2008,7 +2008,7 @@ impl Gateway {
     /// Sends the owner one card for a runtime alert (`runtime::Alert`) from
     /// the ops bot, in the owner's private chat when the bot may write there
     /// (store doc section A7; a login check's outcome is A5). The result of
-    /// a login the owner started from a bot's chat (`/runtimes` Add account
+    /// a login the owner started from a bot's chat (`/runtimes` Add runtime
     /// or a login method) goes to that chat, from that bot, instead. An
     /// alert of an ok runtime (a login that works) closes that runtime's
     /// open cards first, whichever bot sent them ([`close_runtime_card`]).
@@ -3953,9 +3953,9 @@ mod tests {
         }
 
         #[test]
-        fn a1_accounts_list() {
+        fn a1_runtimes_list() {
             let c = clock();
-            let s = accounts_screen(&live("ok", 0.2), &c);
+            let s = runtimes_screen(&live("ok", 0.2), &c);
             assert_eq!(
                 check(&s),
                 "Runtimes\n\
@@ -3966,7 +3966,7 @@ mod tests {
                 labels(&s.1),
                 [
                     vec!["Claude 1", "Codex 1"],
-                    vec!["Add account"],
+                    vec!["Add runtime"],
                     vec!["Routing →"]
                 ]
             );
@@ -3975,7 +3975,7 @@ mod tests {
                 ["rtacct:claude-1", "rtacct:codex-1", "rtnew", "rtroute"]
             );
             // Needs login, nearly out, out: the `!` line and the marked button.
-            let s = accounts_screen(&live("needs_login", 0.2), &c);
+            let s = runtimes_screen(&live("needs_login", 0.2), &c);
             assert_eq!(
                 check(&s),
                 "Runtimes\n! Claude 1 needs a login.\n\
@@ -3984,53 +3984,53 @@ mod tests {
             );
             assert_eq!(labels(&s.1)[0], ["Claude 1 !", "Codex 1"]);
             assert_eq!(
-                check(&accounts_screen(&live("ok", 0.86), &c)),
+                check(&runtimes_screen(&live("ok", 0.86), &c)),
                 "Runtimes\n! Claude 1 is nearly out: 86% of week, resets Sun 05:00.\n\
                  Claude 1   nearly out · 86% of week · 2 running\n\
                  Codex 1    working · idle"
             );
             assert_eq!(
-                check(&accounts_screen(&live("limited", 1.0), &c)),
+                check(&runtimes_screen(&live("limited", 1.0), &c)),
                 "Runtimes\n! Claude 1 is out until Sun 05:00.\n\
                  Claude 1   out until Sun 05:00\n\
                  Codex 1    working · idle"
             );
             // None set up: one login per provider, no Routing.
             let none = routing(vec![], &[bot("tn-cos", "claude", None, "active")], &[]);
-            let s = accounts_screen(&none, &c);
+            let s = runtimes_screen(&none, &c);
             assert_eq!(
                 check(&s),
-                "Runtimes\nNo account yet. Log in Claude or Codex to start your bots."
+                "Runtimes\nNo runtime yet. Set up Claude or Codex to start your bots."
             );
             assert_eq!(labels(&s.1), [vec!["Log in Claude", "Log in Codex"]]);
             assert_eq!(data(&s.1), ["rtadd:claude-code", "rtadd:codex"]);
-            // A pilot with one account.
+            // A pilot with one runtime.
             let one = routing(
                 vec![rt("claude-1", "ok", Some(0.2), 1)],
                 &[bot("tn-cos", "claude", None, "active")],
                 &[],
             );
             assert_eq!(
-                check(&accounts_screen(&one, &c)),
+                check(&runtimes_screen(&one, &c)),
                 "Runtimes\nClaude 1   working · 20% of week · 1 running\n\
-                 Only one account: if it runs out, work waits."
+                 Only one runtime: if it runs out, work waits."
             );
             // The node is not reporting.
             let mut stale = live("ok", 0.2);
             (stale.stale, stale.report_age) = (true, Some(360));
-            assert!(check(&accounts_screen(&stale, &c))
+            assert!(check(&runtimes_screen(&stale, &c))
                 .ends_with("\nData from 6m ago: the node is not reporting."));
             // A node that does not manage its runtimes: no buttons.
             let mut unmanaged = live("ok", 0.2);
             unmanaged.managed = false;
-            assert!(accounts_screen(&unmanaged, &c).1.is_empty());
+            assert!(runtimes_screen(&unmanaged, &c).1.is_empty());
         }
 
         #[test]
-        fn a2_account_detail_and_a6_remove() {
+        fn a2_runtime_detail_and_a6_remove() {
             let c = clock();
             let r = live("ok", 0.2);
-            let s = account_screen(&r, &r.accounts[0], &c);
+            let s = runtime_screen(&r, &r.accounts[0], &c);
             assert_eq!(
                 check(&s),
                 "Claude 1 · Claude\nWorking. 20% of week used, resets Sun 05:00.\nRunning now: 2"
@@ -4038,7 +4038,7 @@ mod tests {
             assert_eq!(labels(&s.1), [vec!["Remove…"], vec!["Back"]]);
             assert_eq!(data(&s.1), ["rtrm:claude-1", "runtimes"]);
             let r = live("needs_login", 0.2);
-            let s = account_screen(&r, &r.accounts[0], &c);
+            let s = runtime_screen(&r, &r.accounts[0], &c);
             assert_eq!(
                 check(&s),
                 "Claude 1 · Claude\nNeeds login since 10:12.\nRunning now: 2"
@@ -4065,14 +4065,14 @@ mod tests {
             );
             assert_eq!(
                 crate::runtime_views::removed_text("claude-1", 6),
-                "Removed Claude 1. 6 bots have no primary: tell me which account they should use."
+                "Removed Claude 1. 6 bots have no primary: tell me which runtime they should use."
             );
         }
 
         #[test]
         fn a3_add_and_a4_login() {
             let s = add_screen();
-            assert_eq!(check(&s), "Add an account\nWhich provider?");
+            assert_eq!(check(&s), "Add a runtime\nWhich one?");
             assert_eq!(labels(&s.1), [vec!["Claude", "Codex"], vec!["Cancel"]]);
             assert_eq!(data(&s.1), ["rtadd:claude-code", "rtadd:codex", "runtimes"]);
             let s = login_screen("claude-2", "claude-code");
@@ -4183,7 +4183,7 @@ mod tests {
             ] {
                 assert!(text.contains(line), "{line:?} in:\n{text}");
             }
-            // A pilot with one account.
+            // A pilot with one runtime.
             let one = routing(
                 vec![rt("claude-1", "ok", Some(0.2), 1)],
                 &[bot("tn-cos", "claude", None, "active")],
@@ -4192,7 +4192,7 @@ mod tests {
             assert_eq!(
                 check(&routing_screen(&one, "tn-cos", &c)),
                 "Routing\nEverything runs on Claude 1.\nBots: tn-cos\nTasks: all projects\n\
-                 No backup possible: add a second account."
+                 No backup possible: add a second runtime."
             );
             // The node is not reporting: no live column.
             let mut stale = set("limited");
@@ -4214,7 +4214,7 @@ mod tests {
         }
 
         #[test]
-        fn a7_account_cards() {
+        fn a7_runtime_cards() {
             let bots = [
                 bot("tn-cos", "claude", Some("codex-1"), "active"),
                 bot("axe-os", "claude", None, "active"),
@@ -4371,7 +4371,7 @@ mod tests {
                 &[bot("tn-cos", "claude-3", None, "active")],
                 &[],
             );
-            let s = accounts_screen(&r, &c);
+            let s = runtimes_screen(&r, &c);
             assert_eq!(
                 check(&s),
                 "Runtimes\n! Claude 3 is out of credit.\n\
@@ -4383,7 +4383,7 @@ mod tests {
             assert_eq!(labels(&s.1)[0], ["Claude 1", "Claude 2", "Codex 1"]);
             assert_eq!(labels(&s.1)[1], ["Claude 3 !"]);
             // A2: the spend, and Check while out of credit.
-            let s = account_screen(&r, r.account("claude-3").unwrap(), &c);
+            let s = runtime_screen(&r, r.account("claude-3").unwrap(), &c);
             assert_eq!(
                 check(&s),
                 "Claude 3 · Claude\n\
@@ -4392,7 +4392,7 @@ mod tests {
             );
             assert_eq!(labels(&s.1), [vec!["Check"], vec!["Remove…"], vec!["Back"]]);
             assert_eq!(data(&s.1)[0], "rtcheck:claude-3");
-            let s = account_screen(&r, r.account("claude-2").unwrap(), &c);
+            let s = runtime_screen(&r, r.account("claude-2").unwrap(), &c);
             assert_eq!(
                 check(&s),
                 "Claude 2 · Claude\nWorking. $1.84 spent this week.\nRunning now: 1"
@@ -4400,7 +4400,7 @@ mod tests {
             assert_eq!(labels(&s.1), [vec!["Remove…"], vec!["Back"]]);
             // The subscription's detail is unchanged.
             assert_eq!(
-                check(&account_screen(&r, r.account("claude-1").unwrap(), &c))
+                check(&runtime_screen(&r, r.account("claude-1").unwrap(), &c))
                     .lines()
                     .nth(1),
                 Some("Working. 20% of week used, resets Sun 05:00.")

@@ -3957,7 +3957,7 @@ fn runtimes_command_and_one_card_per_runtime_alert() {
     rig.stub.wait_confirmed(100);
     wait_for("the /runtimes reply", 20, || !rig.sent_to(OWNER).is_empty());
     let reply = rig.sent_to(OWNER)[0]["text"].as_str().unwrap().to_string();
-    // Accounts in plain words: no runtime or harness ids, no routing.
+    // Runtimes in plain words: no runtime or harness ids, no routing.
     assert!(
         reply.starts_with("Runtimes\n! Claude 1 needs a login.\nClaude 1   needs login since "),
         "{reply}"
@@ -3973,7 +3973,7 @@ fn runtimes_command_and_one_card_per_runtime_alert() {
                 ("Claude 1 !", "rtacct:claude-1"),
                 ("Codex 1", "rtacct:codex-1")
             ],
-            &[("Add account", "rtnew")],
+            &[("Add runtime", "rtnew")],
             &[("Routing →", "rtroute")]
         ])
     );
@@ -4010,7 +4010,7 @@ fn runtimes_command_and_one_card_per_runtime_alert() {
                                    {"text":"Runtimes","callback_data":"runtimes"}]]})
     );
 
-    // Its Runtimes button replies with the accounts list in place of waking the bot.
+    // Its Runtimes button replies with the runtimes list in place of waking the bot.
     let tg_id = rig.messages().last().unwrap().3;
     rig.stub.push(
         json!({"update_id": 101, "callback_query": {"id": "q1", "from": user(OWNER),
@@ -4028,7 +4028,7 @@ fn runtimes_command_and_one_card_per_runtime_alert() {
     assert_eq!(rig.stub.calls("answerCallbackQuery").len(), 1);
     assert!(rig.message_wakes().is_empty(), "the press wakes no bot");
 
-    // On the list, a press edits it in place: an account, then its Remove.
+    // On the list, a press edits it in place: a runtime, then its Remove.
     // A runtime with live runs still gets the confirmation: the node refuses
     // the remove itself, once (`Registry::remove`).
     wait_for("the list recorded", 20, || {
@@ -4807,9 +4807,9 @@ fn runtimes_log_in_from_telegram_through_a_sealed_form() {
             .contains("claude-1 (claude-code)")
     });
 
-    // /runtimes lists the account, marked (it needs a login); its screen
+    // /runtimes lists the runtime, marked (it needs a login); its screen
     // has Log in and Remove. It is aux's primary (aux runs on agent claude,
-    // whose default login claude-1 adopts), which no account screen says.
+    // whose default login claude-1 adopts), which no runtime screen says.
     rig.stub
         .push_to(AUX_TOKEN, text_msg(100, 200, OWNER, OWNER, "/runtimes"));
     wait_for("the /runtimes reply", 20, || !rig.sent_to(OWNER).is_empty());
@@ -4818,7 +4818,7 @@ fn runtimes_log_in_from_telegram_through_a_sealed_form() {
         keyboard_of(&list),
         kb(&[
             &[("Claude 1 !", "rtacct:claude-1")],
-            &[("Add account", "rtnew")],
+            &[("Add runtime", "rtnew")],
             &[("Routing →", "rtroute")]
         ])
     );
@@ -4975,11 +4975,11 @@ fn runtimes_log_in_from_telegram_through_a_sealed_form() {
     });
     assert!(rig.message_wakes().is_empty(), "no bot was woken");
 
-    // Add account → Claude: the node makes claude-2 on its own login,
+    // Add runtime → Claude: the node makes claude-2 on its own login,
     // waiting for its first login, and the screen turns to its login menu.
     press_on(115, list_tg, "rtnew");
     let pick = edit_of(&rig, list_tg, 4);
-    assert_eq!(pick["text"], "Add an account\nWhich provider?");
+    assert_eq!(pick["text"], "Add a runtime\nWhich one?");
     press_on(116, list_tg, "rtadd:claude-code");
     let added = edit_of(&rig, list_tg, 5);
     assert!(
@@ -5008,7 +5008,7 @@ fn runtimes_log_in_from_telegram_through_a_sealed_form() {
             && out.contains("claude-2 (claude-code): not logged in, 0 live")
     });
 
-    // An account exists once its login works: Claude 2 is not listed yet,
+    // A runtime exists once its login works: Claude 2 is not listed yet,
     // and Claude 1, logged in now, is not marked.
     let sent = rig.sent_to(OWNER).len();
     rig.stub
@@ -5019,7 +5019,7 @@ fn runtimes_log_in_from_telegram_through_a_sealed_form() {
         keyboard_of(&list),
         kb(&[
             &[("Claude 1", "rtacct:claude-1")],
-            &[("Add account", "rtnew")],
+            &[("Add runtime", "rtnew")],
             &[("Routing →", "rtroute")]
         ])
     );
@@ -5058,7 +5058,7 @@ fn runtimes_log_in_from_telegram_through_a_sealed_form() {
         }
     );
 
-    // Cancel drops the new account that never logged in.
+    // Cancel drops the new runtime that never logged in.
     press_on(119, list_tg, "rtlogin:claude-2");
     edit_of(&rig, list_tg, 7);
     press_on(120, list_tg, "rtx:claude-2");
@@ -5102,7 +5102,7 @@ fn runtimes_log_in_from_telegram_through_a_sealed_form() {
     assert!(rig.message_wakes().is_empty(), "no bot was woken");
 
     // With a login of claude-1 started in aux, a card no login started (the
-    // account needs a login) still goes through the ops bot cos; that
+    // runtime needs a login) still goes through the ops bot cos; that
     // login's own result goes to aux.
     let sent = rig.sent_to(OWNER).len();
     press_on(124, list2_tg, "rtlogin:claude-1:token");
@@ -5872,13 +5872,13 @@ fn runtimes_log_in_first_and_routing_is_view_only() {
             .collect()
     };
 
-    // No account: one login button per provider, no Routing.
+    // No runtime: one login button per provider, no Routing.
     rig.stub
         .push_to(AUX_TOKEN, text_msg(100, 200, OWNER, OWNER, "/runtimes"));
     let list = next("the /runtimes reply", 0);
     assert_eq!(
         list["text"],
-        "Runtimes\nNo account yet. Log in Claude or Codex to start your bots."
+        "Runtimes\nNo runtime yet. Set up Claude or Codex to start your bots."
     );
     assert_eq!(
         keyboard_of(&list),
@@ -5887,7 +5887,7 @@ fn runtimes_log_in_first_and_routing_is_view_only() {
             ("Log in Codex", "rtadd:codex")
         ]])
     );
-    let list_tg = recorded("the list recorded", "Runtimes\nNo account yet");
+    let list_tg = recorded("the list recorded", "Runtimes\nNo runtime yet");
 
     // Log in Claude: claude-1 waits for its login (not listed yet) and aux,
     // which had no runtime, gets it as its primary.
@@ -5907,7 +5907,7 @@ fn runtimes_log_in_first_and_routing_is_view_only() {
         .push_to(AUX_TOKEN, text_msg(102, 201, OWNER, OWNER, "/runtimes"));
     assert_eq!(
         next("the list while logging in", n)["text"],
-        "Runtimes\nNo account yet. Log in Claude or Codex to start your bots."
+        "Runtimes\nNo runtime yet. Set up Claude or Codex to start your bots."
     );
 
     // Web sign-in: the claude.ai link on the screen, a sealed form for the code.
@@ -5960,7 +5960,7 @@ fn runtimes_log_in_first_and_routing_is_view_only() {
             .contains("claude-1 (claude-code): ok")
     });
 
-    // Add a Codex account with an API key.
+    // Add a Codex runtime with an API key.
     let n = rig.sent_to(OWNER).len();
     rig.stub
         .push_to(AUX_TOKEN, text_msg(105, 202, OWNER, OWNER, "/runtimes"));
@@ -5969,7 +5969,7 @@ fn runtimes_log_in_first_and_routing_is_view_only() {
         keyboard_of(&list),
         kb(&[
             &[("Claude 1", "rtacct:claude-1")],
-            &[("Add account", "rtnew")],
+            &[("Add runtime", "rtnew")],
             &[("Routing →", "rtroute")]
         ])
     );
@@ -6303,7 +6303,7 @@ fn runtime_add_and_remove_match_their_api_twins() {
     wait_for("the list recorded", 20, || {
         tg.messages()
             .iter()
-            .any(|m| m.2.starts_with("Runtimes\nNo account yet"))
+            .any(|m| m.2.starts_with("Runtimes\nNo runtime yet"))
     });
     let list = tg.messages().last().unwrap().3;
     tg.stub.push(press(101, list, "rtadd:claude-code"));

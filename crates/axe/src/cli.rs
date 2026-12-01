@@ -188,7 +188,8 @@ enum Cmd {
     },
     /// The node's runtimes: state, limit, last failure and quota
     ///
-    /// A runtime is a harness plus one login, as the node last reported it
+    /// A runtime is one harness (tool) set up on the node with its own
+    /// logins, as the node last reported it
     Runtimes {
         #[command(subcommand)]
         command: RuntimesCmd,
@@ -1808,11 +1809,12 @@ enum RuleCmd {
         /// Match everything: the default rule
         #[arg(long, conflicts_with = "matches")]
         default: bool,
-        /// HARNESS[:MODEL[:EFFORT]], repeatable, tried in order; harnesses:
-        /// claude-code, codex; an empty part is the harness's default. A
-        /// MODEL of PROVIDER/MODEL (`claude-code:deepseek/deepseek-flash`)
-        /// runs only on a runtime with a working login for that provider
-        #[arg(long = "use", value_name = "HARNESS[:MODEL[:EFFORT]]", required = true)]
+        #[arg(
+            long = "use",
+            value_name = "HARNESS[:MODEL[:EFFORT]]",
+            required = true,
+            help = use_help()
+        )]
         uses: Vec<String>,
         /// Breaks ties between equally specific rules; higher wins
         #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
@@ -2628,6 +2630,34 @@ enum AdmissionCmd {
     Release,
 }
 
+/// `axe runtimes add`'s harness help, from the harness rows.
+fn harness_help() -> String {
+    let names: Vec<&str> = crate::harness::HARNESSES.iter().map(|h| h.name).collect();
+    match names.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        _ => names.concat(),
+    }
+}
+
+/// `axe runtimes login --provider`'s help, from the provider rows.
+fn provider_help() -> String {
+    format!(
+        "With --method api_key: the key is for this provider ({}) instead of the harness's own",
+        crate::provider::ids()
+    )
+}
+
+/// `axe rule add --use`'s help, from the harness rows.
+fn use_help() -> String {
+    format!(
+        "HARNESS[:MODEL[:EFFORT]], repeatable, tried in order; harnesses: {}; an empty part is \
+         the harness's default. A MODEL of PROVIDER/MODEL \
+         (`claude-code:deepseek/deepseek-flash`) runs only on a runtime with a working login \
+         for that provider",
+        crate::harness::names()
+    )
+}
+
 #[derive(Subcommand)]
 enum RuntimesCmd {
     /// Every runtime with its state, limit, last failure and quota
@@ -2639,7 +2669,7 @@ enum RuntimesCmd {
     /// name). It takes no run before its first login passes; log it in with
     /// `axe runtimes login`
     Add {
-        /// claude-code or codex
+        #[arg(help = harness_help())]
         harness: String,
         /// A bot with no runtime yet gets this one as its primary
         #[arg(long)]
@@ -2654,9 +2684,7 @@ enum RuntimesCmd {
         /// A login method of its harness (device, token, api_key)
         #[arg(long)]
         method: String,
-        /// With --method api_key: the key is for this provider (deepseek,
-        /// openrouter) instead of the harness's own
-        #[arg(long)]
+        #[arg(long, help = provider_help())]
         provider: Option<String>,
         /// The bot that sends the owner the form or code
         #[arg(long)]

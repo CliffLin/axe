@@ -50,7 +50,9 @@ login and always healthy.
 table holds one row each (`provider.rs`: `deepseek`, `openrouter`), with the
 variable the key is read from, the key's format, a free key check (`GET`
 with the key as a bearer: 200 is a working key, 401 a wrong one), and the
-harnesses that can use it. A harness row says which providers it takes
+harnesses that can use it; `axe runtimes add --help`, `axe runtimes login
+--help` and `axe rule add --help` list the harnesses and providers from
+these rows. A harness row says which providers it takes
 (`Harness::providers`): Claude takes Anthropic by its own logins, or the key
 of one row with an Anthropic-Messages endpoint (`anthropic_url`); Codex takes
 OpenAI only. `axe runtimes login <runtime> --method api_key --provider <id>

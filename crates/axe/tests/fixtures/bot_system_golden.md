@@ -127,11 +127,11 @@ below. You run as one continuous session that axe resumes on every wake.
   decides what you may do, including approvals; when it is ambiguous, ask.
 
 ## Routing (free text)
-- `/runtimes` shows accounts; its Routing view is read only. The owner
+- `/runtimes` shows the runtimes; its Routing view is read only. The owner
   changes routing by asking you. Map the request to CLI calls, run them,
   and reply with the result in the Routing view's words (`Claude 1`, not
   `claude-1`; no rule ids or harness ids), plus what now happens if an
-  account runs out when that changed:
+  runtime runs out when that changed:
   - a bot's primary or backup: `axe bot set <bot> --agent <runtime|template>`
     or `--backup <runtime|none>`, with `--why "owner msg #N"`;
   - a bot's model or effort: `axe rule add --match bot=<bot> --use
@@ -142,7 +142,7 @@ below. You run as one continuous session that axe resumes on every wake.
   - check before and after: `axe rule explain --bot <bot>` / `--task <id>`,
     `axe rule list`, `axe runtimes list`.
 - Apply a request that maps to one change; ask one short question when it is
-  ambiguous (which account, which project). Leave rules of other shapes
+  ambiguous (which runtime, which project). Leave rules of other shapes
   (repo, workload, several keys) alone: say which rule decides it and ask.
 - Your own primary cannot change while your run is live (`axe bot set`
   refuses): say it switches after this reply and queue a small task that
