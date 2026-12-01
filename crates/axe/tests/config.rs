@@ -30,7 +30,14 @@ max_runs = 4
 fn missing_file_uses_builtin_defaults() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = Config::load(&dir.path().join("nope.toml")).unwrap();
-    assert_eq!(cfg.agents.keys().collect::<Vec<_>>(), ["claude", "codex"]);
+    assert_eq!(
+        cfg.agents.keys().collect::<Vec<_>>(),
+        ["claude", "codex", "opencode"]
+    );
+    assert_eq!(
+        cfg.agents["opencode"].session_mode().unwrap(),
+        SessionMode::Preset
+    );
     assert_eq!(
         cfg.agents["claude"].session_mode().unwrap(),
         SessionMode::Preset
@@ -390,7 +397,10 @@ session = "jsonl:thread_id"
     assert_eq!(cfg.agents["x"].harness(), Some("codex"));
     // `x` drives codex, so the built-in `codex` agent stays out and the
     // import still sees one agent per harness.
-    assert_eq!(cfg.agents.keys().collect::<Vec<_>>(), ["claude", "x"]);
+    assert_eq!(
+        cfg.agents.keys().collect::<Vec<_>>(),
+        ["claude", "opencode", "x"]
+    );
     assert!(Config::parse("[agents.x]\ncmd = [\"sh\"]\nharness = \"claude\"").is_err());
 }
 

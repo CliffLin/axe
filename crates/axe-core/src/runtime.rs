@@ -196,6 +196,11 @@ impl Default for Health {
     }
 }
 
+/// Sends provider key checks to `http://host:port` + each check's path
+/// instead of the provider ([`Registry::with_key_check_base`]): a node in a
+/// test or scratch run against a local provider mock.
+pub const KEY_CHECK_BASE_ENV: &str = "AXE_KEY_CHECK_BASE";
+
 /// The node's registry as its main loop last saw it (`managed`, runtimes),
 /// for the sealed form desk: one registry per node, owned by the loop.
 /// `None` until the loop has published it.
@@ -654,7 +659,46 @@ impl Runtime {
         if !crate::harness::get(&self.harness).is_some_and(|h| h.accumulates()) {
             self.remove_stored(&[p.env]);
         }
-        Ok(())
+        self.write_config()
+    }
+
+    /// Drops this runtime's login for provider `id` (a key whose first
+    /// check failed: nothing was added) and rewrites its config.
+    pub fn remove_key(&self, id: &str) -> Result<()> {
+        let (Some(dir), Some(p)) = (&self.login_secrets, crate::provider::get(id)) else {
+            return Ok(());
+        };
+        match std::fs::remove_file(dir.join(p.env)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(e).with_context(|| format!("remove the {} key", p.label));
+            }
+            _ => {}
+        }
+        self.write_config()
+    }
+
+    /// Writes the config file axe keeps for the CLI in this runtime's login
+    /// directory ([`crate::harness::Harness::config`]) from the provider
+    /// logins it holds. Nothing for a harness with no such file, or a
+    /// runtime on the CLI's default directory (the owner's own config).
+    pub fn write_config(&self) -> Result<()> {
+        let (Some(h), Some(dir)) = (crate::harness::get(&self.harness), &self.login_dir) else {
+            return Ok(());
+        };
+        let Some((rel, text)) = h.config.render(&self.providers()) else {
+            return Ok(());
+        };
+        let path = dir.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("create {}", parent.display()))?;
+        }
+        if std::fs::read_to_string(&path).ok().as_deref() == Some(text.as_str()) {
+            return Ok(());
+        }
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(&tmp, &text).with_context(|| format!("write {}", tmp.display()))?;
+        std::fs::rename(&tmp, &path).with_context(|| format!("write {}", path.display()))
     }
 
     /// Deletes the stored credentials other than `keep`: a login that
@@ -913,6 +957,9 @@ pub struct Registry {
     /// Of [`Registry::checks`], those of a runtime that was out of credit
     /// (or held a provider login that was) when the check started.
     credit_checks: std::collections::BTreeSet<String>,
+    /// Of [`Registry::checks`], those of a provider key a login just stored
+    /// ([`Registry::check_login`]), by runtime.
+    new_keys: BTreeMap<String, &'static str>,
     /// Check cards ready before their probe ran (it could not start).
     ready: Vec<Alert>,
     /// The weekly quota window each runtime last got a nearly-out card for
@@ -978,12 +1025,25 @@ impl Registry {
             let name = entry.file_name().to_string_lossy().to_string();
             let rt = Runtime::read(cfg, &name, &file)
                 .with_context(|| format!("runtime {}", file.display()))?;
+            // The config follows the version that wrote it: rewritten here.
+            if let Err(e) = rt.write_config() {
+                eprintln!("axe node: runtime {name}: config: {e:#}");
+            }
             runtimes.push(rt);
         }
         runtimes.sort_by(|a, b| a.name.cmp(&b.name));
         check_logins(&runtimes)?;
         let mut reg = Registry::new(runtimes, true);
         reg.dir = Some(dir);
+        // Key checks against a local provider stand-in (tests, a scratch
+        // node): the key would go there instead of to the provider.
+        if let Some(base) = std::env::var(KEY_CHECK_BASE_ENV)
+            .ok()
+            .filter(|b| !b.is_empty())
+        {
+            eprintln!("axe node: provider key checks go to {base} ({KEY_CHECK_BASE_ENV})");
+            reg = reg.with_key_check_base(&base);
+        }
         Ok(reg)
     }
 
@@ -1073,6 +1133,7 @@ impl Registry {
             std::fs::write(home.join("state.json"), serde_json::to_vec_pretty(&health)?)?;
             crate::sealed::write_private_file(&home.join("runtime.toml"), toml.as_bytes())?;
             let rt = Runtime::read(cfg, &name, &home.join("runtime.toml"))?;
+            rt.write_config()?;
             let mut all = self.runtimes.clone();
             all.push(rt.clone());
             check_logins(&all)?;
@@ -1145,6 +1206,7 @@ impl Registry {
             probed: BTreeMap::new(),
             checks: Default::default(),
             credit_checks: Default::default(),
+            new_keys: Default::default(),
             ready: Vec::new(),
             nearly_out: BTreeMap::new(),
             key_check_base: None,
@@ -1446,6 +1508,15 @@ impl Registry {
     /// login with the probe's output). A passing check ends out of credit.
     /// The periodic probe keeps its cadence from here.
     pub fn check_now(&mut self, name: &str) {
+        self.check_login(name, None)
+    }
+
+    /// [`Registry::check_now`] after a login that stored provider
+    /// `provider`'s key: the card is about that key alone (ready with that
+    /// provider, or the key didn't work), and a key that fails its first
+    /// check is dropped, so nothing was added. The runtime's other keys
+    /// are checked too, for their states.
+    pub fn check_login(&mut self, name: &str, provider: Option<&str>) {
         if !self.managed {
             return;
         }
@@ -1468,6 +1539,10 @@ impl Registry {
             self.credit_checks.remove(name);
         }
         self.checks.insert(name.to_string());
+        match provider.and_then(crate::provider::get) {
+            Some(p) => self.new_keys.insert(name.to_string(), p.id),
+            None => self.new_keys.remove(name),
+        };
         self.start_probe(name);
     }
 
@@ -1581,12 +1656,30 @@ impl Registry {
             }
         }
         let mut alerts = std::mem::take(&mut self.ready);
-        for (name, ok, status, at, checks) in done {
+        for (name, mut ok, mut status, at, checks) in done {
             self.probes.remove(&name);
+            let new_key = self.new_keys.remove(&name);
             if let Some(checks) = checks {
+                if let Some(id) = new_key {
+                    // The card is the new key's own outcome.
+                    let mine: Vec<_> = checks.iter().filter(|(p, _)| *p == id).cloned().collect();
+                    (ok, status) = match mine.is_empty() {
+                        true => (false, "the key is not stored".into()),
+                        false => key_outcome(&mine),
+                    };
+                    if !ok {
+                        self.drop_key(&name, id);
+                    }
+                }
                 self.provider_states(&name, &checks);
             }
-            alerts.extend(self.finished(&name, ok, &status, at));
+            let mut card = self.finished(&name, ok, &status, at);
+            if let (Some(a), Some(id)) = (card.as_mut(), new_key) {
+                if matches!(a.class.as_str(), LOGIN_OK | LOGIN_FAILED) {
+                    a.provider = Some(id.to_string());
+                }
+            }
+            alerts.extend(card);
         }
         if !self.managed {
             return alerts;
@@ -1609,6 +1702,18 @@ impl Registry {
         alerts
     }
 
+    /// Drops runtime `name`'s key for provider `id`, whose first check
+    /// failed: the login added nothing.
+    fn drop_key(&mut self, name: &str, id: &str) {
+        let Some(rt) = self.get_mut(name) else {
+            return;
+        };
+        if let Err(e) = rt.remove_key(id) {
+            eprintln!("axe node: runtime {name}: drop the {id} key: {e:#}");
+        }
+        eprintln!("axe node: runtime {name}: the new {id} key failed its check; dropped");
+    }
+
     /// Records each provider key's state from its key check; drops the
     /// state of providers the runtime no longer holds a key for.
     fn provider_states(
@@ -1624,6 +1729,9 @@ impl Registry {
         let mut states = rt.health.providers.clone();
         states.retain(|id, _| held.contains(&id.as_str()));
         for (id, c) in checks {
+            if !held.contains(id) {
+                continue;
+            }
             let state = match c {
                 KeyCheck::Ok => OK,
                 KeyCheck::Bad(_) => NEEDS_LOGIN,
@@ -2568,6 +2676,105 @@ exit 2
         assert!(m.starts_with("Acme: wrong API key (HTTP 401)"), "{m}");
         assert!(m.contains("; Acme Two: wrong API key (HTTP 401)"), "{m}");
         assert!(!m.contains("revoked") && !m.contains("bad-key"), "{m}");
+    }
+
+    /// An OpenCode runtime from Add: its own XDG directories, a config axe
+    /// writes from its keys (never a key in it), and a card per key login
+    /// about that key: a new provider's key that fails its first check is
+    /// dropped (nothing was added), and on a runtime with no other key the
+    /// runtime goes too.
+    #[test]
+    fn an_opencode_runtime_writes_its_config_and_drops_a_failed_new_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, reg) = registry(tmp.path());
+        let (base, _seen) = crate::provider::tests::mock("good-deepseek-key-123456");
+        let mut reg = reg.with_key_check_base(&base);
+        assert_eq!(reg.create(&cfg, "opencode").unwrap(), "opencode-1");
+        let home = tmp.path().join("runtimes/opencode-1/home");
+        let config = home.join("config/opencode/opencode.json");
+        let read =
+            || -> Value { serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap() };
+        assert_eq!(read()["update"], "disable");
+        assert!(read().get("model").is_none(), "no provider yet");
+        let rt = reg.get("opencode-1").unwrap().clone();
+        assert_eq!(rt.agent, "opencode");
+        let (set, remove) = rt.env();
+        assert!(remove.is_empty());
+        for (var, sub) in [
+            ("XDG_CONFIG_HOME", "config"),
+            ("XDG_DATA_HOME", "data"),
+            ("XDG_STATE_HOME", "state"),
+            ("XDG_CACHE_HOME", "cache"),
+        ] {
+            assert!(
+                set.contains(&(var, home.join(sub).display().to_string())),
+                "{var}"
+            );
+            assert!(home.join(sub).is_dir(), "{sub}");
+        }
+        assert!(std::fs::read_dir(&home).unwrap().all(|e| !e
+            .unwrap()
+            .file_type()
+            .unwrap()
+            .is_symlink()));
+
+        // The first key: the config names its provider's default model.
+        rt.login(
+            &cfg,
+            "api_key",
+            Some("deepseek"),
+            "good-deepseek-key-123456",
+        )
+        .unwrap();
+        assert_eq!(read()["model"], "deepseek/deepseek-flash");
+        assert!(!std::fs::read_to_string(&config)
+            .unwrap()
+            .contains("good-deepseek"));
+        reg.check_login("opencode-1", Some("deepseek"));
+        let alerts = collect(&mut reg, |_, a| !a.is_empty());
+        assert_eq!(alerts[0].class, LOGIN_OK, "{alerts:?}");
+        assert_eq!(alerts[0].provider.as_deref(), Some("deepseek"));
+        assert_eq!(reg.get("opencode-1").unwrap().state(unix_now()), OK);
+
+        // Add provider with a wrong key: dropped, the runtime keeps working.
+        let bad = format!("sk-or-v1-{}", "0".repeat(64));
+        rt.login(&cfg, "api_key", Some("openrouter"), &bad).unwrap();
+        assert_eq!(rt.providers(), ["deepseek", "openrouter"]);
+        reg.check_login("opencode-1", Some("openrouter"));
+        let alerts = collect(&mut reg, |_, a| !a.is_empty());
+        assert_eq!(alerts[0].class, LOGIN_FAILED, "{alerts:?}");
+        assert_eq!(alerts[0].provider.as_deref(), Some("openrouter"));
+        assert!(alerts[0]
+            .message
+            .starts_with("OpenRouter: wrong API key (HTTP 401)"));
+        assert!(!alerts[0].message.contains(&bad));
+        let rt = reg.get("opencode-1").unwrap();
+        assert_eq!(rt.state(unix_now()), OK);
+        assert_eq!(rt.providers(), ["deepseek"]);
+        assert!(!rt.health.providers.contains_key("openrouter"));
+        assert_eq!(read()["model"], "deepseek/deepseek-flash");
+
+        // A first key that fails: Add made nothing.
+        assert_eq!(reg.create(&cfg, "opencode").unwrap(), "opencode-2");
+        let two = reg.get("opencode-2").unwrap().clone();
+        two.login(&cfg, "api_key", Some("deepseek"), "wrong-deepseek-key-1234")
+            .unwrap();
+        reg.check_login("opencode-2", Some("deepseek"));
+        let alerts = collect(&mut reg, |_, a| !a.is_empty());
+        assert_eq!(
+            (alerts[0].class.as_str(), alerts[0].state.as_str()),
+            (LOGIN_FAILED, REMOVED),
+            "{alerts:?}"
+        );
+        assert_eq!(alerts[0].provider.as_deref(), Some("deepseek"));
+        assert!(reg.get("opencode-2").is_none());
+        assert!(!tmp.path().join("runtimes/opencode-2").exists());
+
+        // A restart rewrites the config of the version that loads it.
+        std::fs::write(&config, "{}").unwrap();
+        let reg = Registry::load(&cfg).unwrap();
+        assert!(reg.get("opencode-1").is_some());
+        assert_eq!(read()["model"], "deepseek/deepseek-flash");
     }
 
     /// Nearly out (owner msg #6148): a weekly quota at or above 80% sends

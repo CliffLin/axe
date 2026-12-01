@@ -116,7 +116,10 @@ const WEB_GROUP: &str = "A sign-in link goes only to my private chat: send /web 
 /// runtimes list (A1), `rtacct:<runtime>` one runtime (A2), `rtnew` pick a
 /// provider (A3), `rtadd:<harness>` add one and pick a login (A4),
 /// `rtlogin:<runtime>` its login methods, `rtlogin:<runtime>:<method>` start
-/// that login, `rtx:<runtime>` cancel a login (a new runtime that never
+/// that login (`rtlogin:<runtime>:api_key:<provider>` a provider's key),
+/// `rtprov:<runtime>` pick a provider for a runtime whose logins accumulate
+/// (its first, or Add provider), `rtkey:<runtime>:<provider>` that
+/// provider's key screen, `rtx:<runtime>` cancel a login (a new runtime that never
 /// logged in is dropped), `rtrm:<runtime>` confirm a removal (A6),
 /// `rtrm!:<runtime>` remove, `rtroute` the routing view (R1, read only),
 /// `rtcheck:<runtime>` check a login now (out of credit: after a top-up) and
@@ -134,6 +137,8 @@ const REMOVE_CONFIRM: &str = "rtrm!:";
 const ROUTING_BUTTON: &str = "rtroute";
 const DONE_BUTTON: &str = "rtdone";
 const CHECK_BUTTON: &str = "rtcheck:";
+const PROVIDER_BUTTON: &str = "rtprov:";
+const KEY_BUTTON: &str = "rtkey:";
 /// Buttons of the retired mixed `/runtimes` row (primary, backup, no
 /// backup, cancel a removal): a press on an old message only gets a toast.
 const RETIRED_BUTTONS: &[&str] = &["rtpri:", "rtbak:", "rtbak-", "rtrm-"];
@@ -154,7 +159,12 @@ enum RuntimePress<'a> {
     Add(&'a str),
     /// Log in: the runtime's login methods.
     Menu(&'a str),
-    Login(&'a str, &'a str),
+    /// Start a login: runtime, method, and the provider of a key login.
+    Login(&'a str, &'a str, Option<&'a str>),
+    /// Pick a provider for a runtime whose logins accumulate.
+    Providers(&'a str),
+    /// A provider's key screen: runtime, provider.
+    Key(&'a str, &'a str),
     CancelLogin(&'a str),
     Remove(&'a str),
     Confirm(&'a str),
@@ -188,9 +198,19 @@ impl<'a> RuntimePress<'a> {
         }
         if let Some(l) = data.strip_prefix(LOGIN_BUTTON) {
             return Some(match l.split_once(':') {
-                Some((name, method)) => RuntimePress::Login(name, method),
+                Some((name, rest)) => match rest.split_once(':') {
+                    Some((method, provider)) => RuntimePress::Login(name, method, Some(provider)),
+                    None => RuntimePress::Login(name, rest, None),
+                },
                 None => RuntimePress::Menu(l),
             });
+        }
+        if let Some(n) = data.strip_prefix(PROVIDER_BUTTON) {
+            return Some(RuntimePress::Providers(n));
+        }
+        if let Some(k) = data.strip_prefix(KEY_BUTTON) {
+            let (name, provider) = k.split_once(':')?;
+            return Some(RuntimePress::Key(name, provider));
         }
         if let Some(n) = data.strip_prefix(REMOVE_CONFIRM) {
             return Some(RuntimePress::Confirm(n));
@@ -240,8 +260,9 @@ fn runtimes_screen(r: &Routing, c: &Clock) -> Screen {
         let row = crate::harness::HARNESSES
             .iter()
             .map(|h| {
+                let verb = if h.accumulates() { "Set up" } else { "Log in" };
                 button(
-                    format!("Log in {}", h.display),
+                    format!("{verb} {}", h.display),
                     format!("{ADD_BUTTON}{}", h.name),
                 )
             })
@@ -282,6 +303,18 @@ fn runtime_screen(r: &Routing, a: &Account, c: &Clock) -> Screen {
     if r.managed && credit {
         rows.push(vec![button("Check", format!("{CHECK_BUTTON}{}", a.name))]);
     }
+    // A runtime whose logins accumulate takes one more provider's key.
+    let more = crate::harness::get(&a.harness).is_some_and(|h| {
+        h.accumulates()
+            && crate::provider::of_harness(h.name)
+                .any(|p| h.takes_provider(p) && !a.providers.iter().any(|(id, _)| id == p.id))
+    });
+    if r.managed && more && a.state != crate::runtime::NEEDS_LOGIN {
+        rows.push(vec![button(
+            "Add provider",
+            format!("{PROVIDER_BUTTON}{}", a.name),
+        )]);
+    }
     if r.managed {
         rows.push(vec![button(
             "Remove…",
@@ -302,6 +335,50 @@ fn add_screen() -> Screen {
         crate::runtime_views::add_text(),
         fit(vec![row, vec![button("Cancel", RUNTIMES_BUTTON)]]),
     )
+}
+
+/// Pick a provider for runtime `name` of `harness` (O-a): one button per
+/// provider it does not hold yet (`held`), then Cancel (a runtime that
+/// never logged in is dropped) or Back.
+fn provider_screen(name: &str, harness: &str, held: &[String], first: bool) -> Screen {
+    let h = crate::harness::get(harness);
+    let buttons: Vec<(String, String)> = crate::provider::of_harness(harness)
+        .filter(|p| h.is_some_and(|h| h.takes_provider(p)) && !held.iter().any(|x| x == p.id))
+        .map(|p| button(p.label, format!("{KEY_BUTTON}{name}:{}", p.id)))
+        .collect();
+    let mut rows: Vec<Vec<(String, String)>> = buttons.chunks(3).map(<[_]>::to_vec).collect();
+    rows.push(vec![match first {
+        true => button("Cancel", format!("{LOGIN_CANCEL}{name}")),
+        false => button("Back", format!("{ACCOUNT_BUTTON}{name}")),
+    }]);
+    (
+        crate::runtime_views::provider_text(name, harness, first),
+        fit(rows),
+    )
+}
+
+/// Paste provider `id`'s key for runtime `name` (O-b): the sealed form, or
+/// Cancel.
+fn key_screen(name: &str, id: &str) -> Screen {
+    (
+        crate::runtime_views::key_text(name, id),
+        fit(vec![vec![
+            button(
+                "Paste API key",
+                format!("{LOGIN_BUTTON}{name}:api_key:{id}"),
+            ),
+            button("Cancel", format!("{LOGIN_CANCEL}{name}")),
+        ]]),
+    )
+}
+
+/// The first screen of a login of runtime `name` of `harness`: its
+/// providers when its logins accumulate (O-a), else its login methods (A4).
+fn first_login_screen(name: &str, harness: &str) -> Screen {
+    match crate::harness::get(harness).is_some_and(|h| h.accumulates()) {
+        true => provider_screen(name, harness, &[], true),
+        false => login_screen(name, harness),
+    }
 }
 
 /// A login method's button label.
@@ -367,6 +444,21 @@ fn card_buttons(a: &Value, r: &Routing) -> (Vec<(String, String)>, bool) {
     let (buttons, state_card) = match (a["class"].as_str(), a["state"].as_str()) {
         (Some(NEARLY_OUT), _) => (vec![runtimes()], true),
         (Some(LOGIN_OK), _) => (vec![button("Routing →", ROUTING_BUTTON), done()], false),
+        // A provider key that failed on a runtime that keeps working: try
+        // that provider again.
+        (Some(LOGIN_FAILED), Some(s)) if s != REMOVED && a["provider"].is_string() => (
+            vec![
+                button(
+                    "Try again",
+                    format!(
+                        "{KEY_BUTTON}{name}:{}",
+                        a["provider"].as_str().unwrap_or_default()
+                    ),
+                ),
+                done(),
+            ],
+            false,
+        ),
         (Some(LOGIN_FAILED), Some(REMOVED)) => (
             vec![
                 button("Try again", format!("{ADD_BUTTON}{harness}")),
@@ -1657,7 +1749,7 @@ impl Gateway {
             RuntimePress::Add(harness) => match store.runtime_add(actor, harness, Some(&me)) {
                 Ok(name) => {
                     self.login_started(&name, &me, chat);
-                    login_screen(&name, harness)
+                    first_login_screen(&name, harness)
                 }
                 Err(e) => {
                     let (text, rows) = runtimes_screen(&r, &clock);
@@ -1669,10 +1761,24 @@ impl Gateway {
                 let harness = raw(name)
                     .and_then(|r| r["harness"].as_str().map(String::from))
                     .unwrap_or_default();
-                login_screen(name, &harness)
+                first_login_screen(name, &harness)
             }
-            RuntimePress::Login(name, method) => {
-                let text = match store.runtime_login(&me, name, method) {
+            RuntimePress::Providers(name) => match raw(name) {
+                Some(rt) => {
+                    let harness = rt["harness"].as_str().unwrap_or_default();
+                    let held: Vec<String> = rt["providers"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|p| p["id"].as_str().map(String::from))
+                        .collect();
+                    provider_screen(name, harness, &held, rt["pending"] == true)
+                }
+                None => runtimes_screen(&r, &clock),
+            },
+            RuntimePress::Key(name, provider) => key_screen(name, provider),
+            RuntimePress::Login(name, method, provider) => {
+                let text = match store.runtime_login(&me, name, method, provider) {
                     Ok(text) => {
                         self.login_started(name, &me, chat);
                         text
@@ -4000,10 +4106,16 @@ mod tests {
             let s = runtimes_screen(&none, &c);
             assert_eq!(
                 check(&s),
-                "Runtimes\nNo runtime yet. Set up Claude or Codex to start your bots."
+                "Runtimes\nNo runtime yet. Set up Claude, Codex or OpenCode to start your bots."
             );
-            assert_eq!(labels(&s.1), [vec!["Log in Claude", "Log in Codex"]]);
-            assert_eq!(data(&s.1), ["rtadd:claude-code", "rtadd:codex"]);
+            assert_eq!(
+                labels(&s.1),
+                [vec!["Log in Claude", "Log in Codex", "Set up OpenCode"]]
+            );
+            assert_eq!(
+                data(&s.1),
+                ["rtadd:claude-code", "rtadd:codex", "rtadd:opencode"]
+            );
             // A pilot with one runtime.
             let one = routing(
                 vec![rt("claude-1", "ok", Some(0.2), 1)],
@@ -4073,8 +4185,24 @@ mod tests {
         fn a3_add_and_a4_login() {
             let s = add_screen();
             assert_eq!(check(&s), "Add a runtime\nWhich one?");
-            assert_eq!(labels(&s.1), [vec!["Claude", "Codex"], vec!["Cancel"]]);
-            assert_eq!(data(&s.1), ["rtadd:claude-code", "rtadd:codex", "runtimes"]);
+            assert_eq!(
+                labels(&s.1),
+                [vec!["Claude", "Codex", "OpenCode"], vec!["Cancel"]]
+            );
+            assert_eq!(
+                data(&s.1),
+                [
+                    "rtadd:claude-code",
+                    "rtadd:codex",
+                    "rtadd:opencode",
+                    "runtimes"
+                ]
+            );
+            // Claude and Codex go straight to their login methods.
+            assert_eq!(
+                first_login_screen("claude-2", "claude-code"),
+                login_screen("claude-2", "claude-code")
+            );
             let s = login_screen("claude-2", "claude-code");
             assert_eq!(
                 check(&s),
@@ -4345,6 +4473,149 @@ mod tests {
             );
         }
 
+        /// OpenCode (store doc harvis/research/20261201-open-harness-runtimes.md,
+        /// section 4.1): Add asks for the first provider (O-a), its screen
+        /// for the key (O-b) through a sealed form, and the card is about
+        /// that provider; a working runtime adds more with Add provider.
+        #[test]
+        fn opencode_provider_step_key_form_and_add_provider() {
+            let c = clock();
+            let s = first_login_screen("opencode-1", "opencode");
+            assert_eq!(
+                check(&s),
+                "Set up OpenCode 1\nOpenCode runs models from many providers. Pick the first; \
+                 you can add more later. You pay the provider per use."
+            );
+            assert_eq!(
+                labels(&s.1),
+                [vec!["DeepSeek", "OpenRouter"], vec!["Cancel"]]
+            );
+            assert_eq!(
+                data(&s.1),
+                [
+                    "rtkey:opencode-1:deepseek",
+                    "rtkey:opencode-1:openrouter",
+                    "rtx:opencode-1"
+                ]
+            );
+            let s = key_screen("opencode-1", "deepseek");
+            assert_eq!(
+                check(&s),
+                "OpenCode 1 · DeepSeek\nPaste a DeepSeek API key. It goes through a sealed form \
+                 that only your node can read. Get one at platform.deepseek.com."
+            );
+            assert_eq!(labels(&s.1), [vec!["Paste API key", "Cancel"]]);
+            assert_eq!(
+                data(&s.1),
+                ["rtlogin:opencode-1:api_key:deepseek", "rtx:opencode-1"]
+            );
+            for (d, want) in [
+                (
+                    "rtlogin:opencode-1:api_key:deepseek",
+                    RuntimePress::Login("opencode-1", "api_key", Some("deepseek")),
+                ),
+                (
+                    "rtlogin:claude-2:token",
+                    RuntimePress::Login("claude-2", "token", None),
+                ),
+                ("rtprov:opencode-1", RuntimePress::Providers("opencode-1")),
+                (
+                    "rtkey:opencode-1:openrouter",
+                    RuntimePress::Key("opencode-1", "openrouter"),
+                ),
+                ("rtadd:opencode", RuntimePress::Add("opencode")),
+            ] {
+                assert_eq!(RuntimePress::parse(d), Some(want), "{d}");
+            }
+            assert_eq!(RuntimePress::parse("rtkey:opencode-1"), None);
+
+            // A working OpenCode runtime with DeepSeek: Add provider offers
+            // the providers it does not hold, and goes back to it.
+            let mut oc = rt("opencode-1", "ok", None, 1);
+            oc["harness"] = json!("opencode");
+            oc["agent"] = json!("opencode");
+            oc["meter"] = json!("spend");
+            oc["spend_7d"] = json!(1.84);
+            oc["providers"] = json!([{"id": "deepseek", "state": "ok"}]);
+            let r = routing(
+                vec![rt("claude-1", "ok", Some(0.2), 0), oc.clone()],
+                &[bot("tn-cos", "claude-1", None, "active")],
+                &[],
+            );
+            let s = runtime_screen(&r, r.account("opencode-1").unwrap(), &c);
+            assert_eq!(
+                check(&s),
+                "OpenCode 1 · OpenCode\nWorking. $1.84 spent this week.\nDeepSeek   working\n\
+                 Running now: 1"
+            );
+            assert_eq!(
+                labels(&s.1),
+                [vec!["Add provider"], vec!["Remove…"], vec!["Back"]]
+            );
+            assert_eq!(data(&s.1)[0], "rtprov:opencode-1");
+            let s = provider_screen("opencode-1", "opencode", &["deepseek".into()], false);
+            assert_eq!(
+                check(&s),
+                "Add a provider to OpenCode 1\nPick one. You pay the provider per use."
+            );
+            assert_eq!(labels(&s.1), [vec!["OpenRouter"], vec!["Back"]]);
+            assert_eq!(
+                data(&s.1),
+                ["rtkey:opencode-1:openrouter", "rtacct:opencode-1"]
+            );
+            // Holding every provider: no Add provider.
+            let mut all = oc.clone();
+            all["providers"] = json!([{"id": "deepseek", "state": "ok"},
+                                      {"id": "openrouter", "state": "ok"}]);
+            let r2 = routing(vec![all], &[], &[]);
+            let s = runtime_screen(&r2, r2.account("opencode-1").unwrap(), &c);
+            assert_eq!(labels(&s.1), [vec!["Remove…"], vec!["Back"]]);
+
+            // The cards: ready with the provider, or its key didn't work.
+            let a = |class: &str, state: &str, message: &str| {
+                json!({"runtime": "opencode-1", "harness": "opencode", "state": state,
+                       "class": class, "message": message, "until": null,
+                       "provider": "deepseek"})
+            };
+            let ok = a("login_ok", "ok", "");
+            assert_eq!(
+                crate::runtime_views::alert_text(&ok, &r, Some("tn-cos"), &c),
+                "OpenCode 1 is ready with DeepSeek (deepseek-flash).\nNot used yet. To use it, \
+                 tell me (e.g. \"run research tasks on OpenCode 1\"); Routing shows the result."
+            );
+            assert_eq!(
+                card_buttons(&ok, &r).0,
+                [button("Routing →", "rtroute"), button("Done", "rtdone")]
+            );
+            let msg = "DeepSeek: wrong API key (HTTP 401) {\"error\":\"invalid key\"}";
+            let failed = a("login_failed", "removed", msg);
+            assert_eq!(
+                crate::runtime_views::alert_text(&failed, &r, Some("tn-cos"), &c),
+                format!(
+                    "OpenCode 1: the DeepSeek key didn't work.\nThe check said: {msg}\n\
+                     Nothing was added."
+                )
+            );
+            assert_eq!(
+                card_buttons(&failed, &r).0,
+                [
+                    button("Try again", "rtadd:opencode"),
+                    button("Done", "rtdone")
+                ]
+            );
+            // Add provider on a working runtime: try that provider again.
+            let again = a("login_failed", "ok", msg);
+            assert!(crate::runtime_views::alert_text(&again, &r, None, &c)
+                .ends_with("Nothing was added."));
+            assert_eq!(
+                card_buttons(&again, &r).0,
+                [
+                    button("Try again", "rtkey:opencode-1:deepseek"),
+                    button("Done", "rtdone")
+                ]
+            );
+        }
+
         /// One meter slot per line (store doc
         /// harvis/research/20261201-open-harness-runtimes.md, section 4.2):
         /// a Claude subscription shows its week as before, a key runtime
@@ -4464,7 +4735,7 @@ mod tests {
             assert_eq!(P::parse("rtlogin:claude-1"), Some(P::Menu("claude-1")));
             assert_eq!(
                 P::parse("rtlogin:claude-1:token"),
-                Some(P::Login("claude-1", "token"))
+                Some(P::Login("claude-1", "token", None))
             );
             assert_eq!(P::parse("rtx:claude-2"), Some(P::CancelLogin("claude-2")));
             assert_eq!(P::parse("rtrm:claude-1"), Some(P::Remove("claude-1")));

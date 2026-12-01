@@ -1411,7 +1411,7 @@ pub struct Desk {
     /// Where a reply key form writes the owner's [`ReplyKey`].
     reply_key: PathBuf,
     /// Runtimes just logged in, for the node to check at once.
-    logged_in: std::sync::Arc<Mutex<Vec<String>>>,
+    logged_in: LoggedIn,
     /// Registry changes for the node; `None`: refused.
     runtime_jobs: Option<RuntimeJobs>,
     /// The node loop's registry (`Dispatcher::runtime_tick`).
@@ -1435,10 +1435,20 @@ pub fn node_job(jobs: &RuntimeJobs, q: &Value) -> Result<Value> {
         .map_err(|_| anyhow::anyhow!("the node did not answer in time"))
 }
 
-fn push_login(logged_in: &Mutex<Vec<String>>, runtime: &str) {
+/// Runtimes just logged in, each with the provider whose key the login
+/// stored (`None`: the runtime's own login), for the node to check at once
+/// (`runtime::Registry::check_now`).
+pub type LoggedIn = std::sync::Arc<Mutex<Vec<(String, Option<String>)>>>;
+
+fn push_login(
+    logged_in: &Mutex<Vec<(String, Option<String>)>>,
+    runtime: &str,
+    provider: Option<&str>,
+) {
     let mut l = logged_in.lock().unwrap_or_else(|e| e.into_inner());
-    if !l.iter().any(|r| r == runtime) {
-        l.push(runtime.to_string());
+    let entry = (runtime.to_string(), provider.map(String::from));
+    if !l.contains(&entry) {
+        l.push(entry);
     }
 }
 
@@ -1497,7 +1507,7 @@ impl Desk {
 
     /// The desk telling the node, through `logged_in`, which runtimes
     /// a login just finished for.
-    pub fn with_logged_in(mut self, logged_in: std::sync::Arc<Mutex<Vec<String>>>) -> Desk {
+    pub fn with_logged_in(mut self, logged_in: LoggedIn) -> Desk {
         self.logged_in = logged_in;
         self
     }
@@ -1530,12 +1540,12 @@ impl Desk {
     fn check(&self, q: &Value) -> Result<Value> {
         let name = q["runtime"].as_str().unwrap_or_default();
         let (_, rt) = self.runtime(name)?;
-        self.logged_in(&rt.name);
+        self.logged_in(&rt.name, None);
         Ok(json!({"runtime": rt.name}))
     }
 
-    fn logged_in(&self, runtime: &str) {
-        push_login(&self.logged_in, runtime);
+    fn logged_in(&self, runtime: &str, provider: Option<&str>) {
+        push_login(&self.logged_in, runtime, provider);
     }
 
     /// The desk writing the owner's reply key to `path`.
@@ -1634,7 +1644,7 @@ impl Desk {
                 .unwrap_or_else(|e| e.into_inner())
                 .remove(&key);
             // Checked whatever the CLI said: the check tells the owner.
-            push_login(&logged_in, &key);
+            push_login(&logged_in, &key, None);
         });
         let mut guard = guard;
         let login = match r {
@@ -1750,7 +1760,7 @@ impl Desk {
                 }
                 let (cfg, rt) = self.runtime(runtime)?;
                 rt.login(&cfg, login, provider.as_deref(), value)?;
-                self.logged_in(runtime);
+                self.logged_in(runtime, provider.as_deref());
                 Ok(json!({"target": spec.target.describe(), "runtime": runtime,
                           "note": "the login is checked now; a runtime card follows with the result"}))
             }
@@ -2384,7 +2394,7 @@ mod tests {
         ))
         .unwrap();
         let reg = crate::runtime::Registry::load(&cfg).unwrap();
-        let logged_in: std::sync::Arc<Mutex<Vec<String>>> = Default::default();
+        let logged_in: LoggedIn = Default::default();
         let mut d = desk(dir)
             .with_config(cfg)
             .with_logged_in(std::sync::Arc::clone(&logged_in))
@@ -2397,7 +2407,7 @@ mod tests {
         let checked = || {
             let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while std::time::Instant::now() < end {
-                if let Some(r) = logged_in.lock().unwrap().pop() {
+                if let Some((r, _)) = logged_in.lock().unwrap().pop() {
                     return Some(r);
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
@@ -2458,7 +2468,7 @@ mod tests {
         ))
         .unwrap();
         let reg = crate::runtime::Registry::load(&cfg).unwrap();
-        let logged_in: std::sync::Arc<Mutex<Vec<String>>> = Default::default();
+        let logged_in: LoggedIn = Default::default();
         let d = desk(dir)
             .with_config(cfg)
             .with_logged_in(std::sync::Arc::clone(&logged_in))
@@ -2498,7 +2508,11 @@ mod tests {
             std::fs::read_to_string(login.join("DEEPSEEK_API_KEY")).unwrap(),
             key
         );
-        assert_eq!(logged_in.lock().unwrap().pop().as_deref(), Some("claude-1"));
+        // The node checks that provider's key, and the card is about it.
+        assert_eq!(
+            logged_in.lock().unwrap().pop(),
+            Some(("claude-1".to_string(), Some("deepseek".to_string())))
+        );
 
         // A form without a provider, as every form was signed before: its
         // bytes carry no `provider`, and it still logs in (replacing the

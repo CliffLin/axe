@@ -1,6 +1,6 @@
 ---
 title: "Runtimes"
-description: "A runtime is a harness plus its logins on the node: one per provider."
+description: "A runtime is a harness plus its logins on the node: one per provider. Claude, Codex and OpenCode."
 ---
 
 Paths in `crates/axe-core/src/`, `crates/axe-telegram/src/`, `crates/axe-node/src/`, `crates/axe-server/src/` or `crates/axe/src/` (a file is in one) unless noted.
@@ -69,6 +69,27 @@ an empty `ANTHROPIC_API_KEY`, never an Anthropic credential
 provider: a new key replaces only its own provider's. Each key's last check
 is kept per provider in `state.json` (`providers`) and reported with the
 runtime (ids and states only).
+
+**OpenCode.** The `opencode` row runs OpenCode 2 (npm `@opencode/cli`,
+verified on 2.4.3: `Harness::package`) as `opencode run --standalone
+--format json --auto --title axe -s ses_<session> <prompt>`: a private
+server per run, and `-s` creates the session on the first run and resumes it
+after. It takes the provider table (`deepseek`, `openrouter`): one key per
+provider, each checked by its key check, which is also the probe. A runtime
+keeps everything OpenCode writes under its own login directory through the
+four XDG variables (`config`, `data`, `state`, `cache` under
+`<dir>/<name>/home`), shares nothing with `~/.config/opencode`, and axe
+writes its `config/opencode/opencode.json` (`harness::ConfigFile`): the
+first held provider's default model (`deepseek/deepseek-flash`) and
+`"update": "disable"`, never a key; it is rewritten when a key is added or
+dropped and when the node loads the registry. Keys reach OpenCode as
+environment variables (`DEEPSEEK_API_KEY`), where its built-in providers read
+them. A bot's system prompt goes in `OPENCODE_CONFIG_CONTENT` as an
+`instructions` file (`Harness::bot_env`), and a rule's effort as a model
+variant (`-m deepseek/deepseek-flash#high`). Failures come from its `error`
+line: 401 is a login failure, 402 out of credit, 429 and 5xx an unavailable
+provider (`failure::opencode`). OpenCode keeps sessions in its own database,
+so retention prunes no transcripts for it.
 
 **Picking by provider.** A rule's model may name its provider:
 `axe rule add --default --use claude-code:deepseek/deepseek-flash:high` (a

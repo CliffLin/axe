@@ -352,6 +352,37 @@ pub fn login_text(name: &str, harness: &str) -> String {
     }
 }
 
+/// Pick a provider for runtime `name` of `harness` (O-a), whose logins
+/// accumulate: its first (`first`), or one more from its screen.
+pub fn provider_text(name: &str, harness: &str, first: bool) -> String {
+    let tool = tool_name(harness);
+    match first {
+        true => format!(
+            "Set up {}\n{tool} runs models from many providers. Pick the first; you can add \
+             more later. You pay the provider per use.",
+            display(name)
+        ),
+        false => format!(
+            "Add a provider to {}\nPick one. You pay the provider per use.",
+            display(name)
+        ),
+    }
+}
+
+/// Paste provider `id`'s API key for runtime `name` (O-b).
+pub fn key_text(name: &str, id: &str) -> String {
+    let (label, console) = crate::provider::get(id).map_or((id, ""), |p| (p.label, p.console));
+    let mut out = format!(
+        "{} · {label}\nPaste a {label} API key. It goes through a sealed form that only your \
+         node can read.",
+        display(name)
+    );
+    if !console.is_empty() {
+        out.push_str(&format!(" Get one at {console}."));
+    }
+    out
+}
+
 /// Confirm removing runtime `a` (A6); `primaries`: bots whose primary it is.
 pub fn remove_text(a: &Account, primaries: usize) -> String {
     let mut out = vec![format!("Remove {}?", display(&a.name))];
@@ -706,6 +737,22 @@ pub fn alert_text(a: &Value, r: &Routing, me: Option<&str>, c: &Clock) -> String
             }
             format!("{head}.\nNothing moves yet.")
         }
+        (Some(LOGIN_OK), _) if a["provider"].is_string() => {
+            let id = a["provider"].as_str().unwrap_or_default();
+            let model = crate::provider::get(id).map_or("", |p| p.default_model);
+            let head = format!("{n} is ready with {} ({model}).", provider_label(id));
+            match r.used(name, harness) {
+                true => head,
+                false => format!(
+                    "{head}\nNot used yet. To use it, tell me (e.g. \"run research tasks on \
+                     {n}\"); Routing shows the result."
+                ),
+            }
+        }
+        (Some(LOGIN_FAILED), _) if a["provider"].is_string() => format!(
+            "{n}: the {} key didn't work.{said}\nNothing was added.",
+            provider_label(a["provider"].as_str().unwrap_or_default())
+        ),
         (Some(LOGIN_OK), _) => match r.used(name, harness) {
             true => format!(
                 "{n} is ready for all bots and tasks. It shares the {} work.",
@@ -892,13 +939,14 @@ mod tests {
     fn nouns_come_from_the_rows() {
         // The empty state and A3 name tools from the harness rows; runtime
         // is the noun, never "account".
-        assert_eq!(tools(), "Claude or Codex");
+        assert_eq!(tools(), "Claude, Codex or OpenCode");
         assert_eq!(add_text(), "Add a runtime\nWhich one?");
         // Claude takes the Anthropic-shaped provider rows: one step for them.
         assert_eq!(other_provider("claude-code"), Some("Other provider…"));
         // Codex takes no row; a table harness picks its providers directly.
         assert_eq!(other_provider("codex"), None);
         assert_eq!(other_provider("keys-test"), None);
+        assert_eq!(other_provider("opencode"), None);
         assert_eq!(other_provider("nope"), None);
     }
 }

@@ -173,8 +173,14 @@ impl crate::core::Axe for State {
         let open = self.forms.claim_close(form, &at)?;
         Some(form::buttons(&open, self.cfg.forms.page()))
     }
-    fn runtime_login(&self, bot: &str, runtime: &str, method: &str) -> Result<String> {
-        runtime_login(self, bot, runtime, method, None)
+    fn runtime_login(
+        &self,
+        bot: &str,
+        runtime: &str,
+        method: &str,
+        provider: Option<&str>,
+    ) -> Result<String> {
+        runtime_login(self, bot, runtime, method, provider)
     }
     fn runtime_add(&self, actor: &db::Actor, harness: &str, bot: Option<&str>) -> Result<String> {
         let v = runtime_add(self, actor, harness, bot)?;

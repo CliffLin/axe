@@ -36,6 +36,8 @@ pub(super) struct BotRun {
     harness: String,
     /// The provider login the run used ([`super::run_provider`]).
     provider: Option<&'static str>,
+    /// Its `provider/model`, when its log does not say ([`super::run_model`]).
+    model: Option<String>,
 }
 
 /// A claimed bot run waiting for its voice messages' transcripts
@@ -457,6 +459,13 @@ impl Dispatcher {
         let started_at = super::now_unix();
         let (login, unset) = rt.env();
         env.extend(login);
+        // The harness's bot variables, as its bot arguments, unless the
+        // agent sets its own bot arguments (`runtime_config::bot_args`).
+        if agent.bot_args.is_none() {
+            for (k, v) in crate::harness::get(&rt.harness).map_or(&[][..], |h| h.bot_env) {
+                env.push((k, render(v, &vars)));
+            }
+        }
         // Sealed form values for this bot: the folder, and the env ones.
         let secrets = crate::sealed::secrets_dir(
             &self.cfg.run_root(),
@@ -511,6 +520,7 @@ impl Dispatcher {
             started_at,
             harness: rt.harness.clone(),
             provider: super::run_provider(&rt, with.as_ref()),
+            model: super::run_model(&rt, with.as_ref()),
         });
         Ok(())
     }
@@ -613,6 +623,7 @@ impl Dispatcher {
                 &run.log_path,
                 &crate::usage::transcript_logins(&self.runtimes.runtimes),
             )
+            .with_model(run.model.as_deref())
             .on_provider(self.priced_provider(&run.agent, run.provider));
         // A failed exit caused by quota, credit, login or provider is not the bot's failure.
         let outage = (reason == "exit" && code != Some(0))

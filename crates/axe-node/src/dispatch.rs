@@ -95,6 +95,8 @@ struct Run {
     /// The provider login the run used, on a runtime whose logins
     /// accumulate ([`run_provider`]).
     provider: Option<&'static str>,
+    /// The `provider/model` it runs, when its log does not say ([`run_model`]).
+    model: Option<String>,
 }
 
 /// The provider login a run of `with` on runtime `rt` uses, when its
@@ -106,6 +108,20 @@ pub(crate) fn run_provider(rt: &runtime::Runtime, with: Option<&Use>) -> Option<
     with.and_then(|u| u.provider())
         .map(|p| p.id)
         .or_else(|| rt.providers().first().copied())
+}
+
+/// The `provider/model` a run of `with` on runtime `rt` runs, on a runtime
+/// whose logins accumulate (its CLI's log does not name it): the entry's
+/// model, else the runtime's config default, its first provider's default
+/// model (`harness::ConfigFile`). Recorded with the run's usage
+/// ([`crate::usage::Parsed::with_model`]).
+pub(crate) fn run_model(rt: &runtime::Runtime, with: Option<&Use>) -> Option<String> {
+    crate::harness::get(&rt.harness).filter(|h| h.accumulates())?;
+    if let Some(m) = with.and_then(|u| u.model.clone()) {
+        return Some(m);
+    }
+    let p = crate::provider::get(rt.providers().first()?)?;
+    Some(format!("{}/{}", p.id, p.default_model))
 }
 
 impl Dispatcher {
@@ -833,8 +849,8 @@ impl Dispatcher {
         let removed = self.runtimes.tick(now_unix());
         self.alerts.extend(removed);
         let logins = std::mem::take(&mut *self.store.logins.lock().unwrap());
-        for name in logins {
-            self.runtimes.check_now(&name);
+        for (name, provider) in logins {
+            self.runtimes.check_login(&name, provider.as_deref());
         }
         let checked = self.runtimes.probe();
         self.alerts.extend(checked);
@@ -844,7 +860,11 @@ impl Dispatcher {
             // The runtime (or its provider login) recovered before the card
             // went out: no card. A removed runtime's card always goes out.
             let rt = self.runtimes.get(&a.runtime);
-            let current = match &a.provider {
+            // A login check's card answers the owner's login: about the
+            // runtime's state, even when it names the provider whose new
+            // key it checked (a failed one is gone).
+            let check = matches!(a.class.as_str(), runtime::LOGIN_OK | runtime::LOGIN_FAILED);
+            let current = match a.provider.as_ref().filter(|_| !check) {
                 Some(p) => rt
                     .and_then(|r| r.health.providers.get(p))
                     .map(|s| match s.as_str() {
@@ -1745,6 +1765,7 @@ impl Dispatcher {
             started_at,
             harness: rt.harness.clone(),
             provider: run_provider(&rt, with),
+            model: run_model(&rt, with),
         });
         Ok(())
     }
@@ -1818,6 +1839,7 @@ impl Dispatcher {
                 &run.log_path,
                 &crate::usage::transcript_logins(&self.runtimes.runtimes),
             )
+            .with_model(run.model.as_deref())
             .on_provider(self.priced_provider(&run.pick.agent, run.provider));
         // Only a plain non-zero exit is classified; stops, drains and aborts keep their path.
         let failure = (code.is_some_and(|c| c != 0) && block_note.starts_with("session exited"))

@@ -83,7 +83,12 @@ cost is estimated from the table's OpenAI Standard API prices
 subscription plan bills. A model with no figure and no table row keeps its
 tokens at $0; a Codex run whose transcript is gone does so under the model
 `codex`. `axe usage backfill` reads Codex transcripts from the node's
-runtimes.
+runtimes. An OpenCode run's tokens and cost are the sum of its
+`step_finish` lines in `opencode run --format json` (its own model calls
+only; the server adds the session's previous run, `Parsed::per_run`), its
+output tokens include its reasoning, and its model is the one the node ran
+it with (`provider/model`: the rule's, else the runtime's default), since
+the log does not name it (`usage::parse_opencode`, `Parsed::with_model`).
 
 Cost covers the whole install by default: the dashboard's Cost view and a
 bot's Telegram `/cost` (last 7 days) total every bot run and task run. Their

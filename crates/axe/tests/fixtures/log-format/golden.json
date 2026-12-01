@@ -704,5 +704,192 @@
       "turns": null,
       "unknown": "no_result"
     }
+  },
+  "opencode/opencode-401.jsonl": {
+    "activity": "error: Authentication Fails, Your api key: ****abcd is invalid",
+    "failure": {
+      "class": "auth_invalid",
+      "message": "auth_invalid: Authentication Fails, Your api key: ****abcd is invalid",
+      "retry_at": null,
+      "status": 401
+    },
+    "lines": [
+      null,
+      "error: Authentication Fails, Your api key: ****abcd is invalid"
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_result"
+    }
+  },
+  "opencode/opencode-402.jsonl": {
+    "activity": "error: Insufficient Balance",
+    "failure": {
+      "class": "out_of_credit",
+      "message": "out_of_credit: Insufficient Balance",
+      "retry_at": null,
+      "status": 402
+    },
+    "lines": [
+      null,
+      "error: Insufficient Balance"
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_result"
+    }
+  },
+  "opencode/opencode-429.jsonl": {
+    "activity": "error: Rate Limit Reached",
+    "failure": {
+      "class": "provider_unavailable",
+      "message": "provider_unavailable: Rate Limit Reached",
+      "retry_at": null,
+      "status": 429
+    },
+    "lines": [
+      null,
+      "retrying: Rate Limit Reached",
+      "retrying: Rate Limit Reached",
+      "retrying: Rate Limit Reached",
+      "retrying: Rate Limit Reached",
+      "retrying: Rate Limit Reached",
+      "retrying: Rate Limit Reached",
+      "retrying: Rate Limit Reached",
+      "retrying: Rate Limit Reached",
+      "retrying: Rate Limit Reached",
+      "retrying: Rate Limit Reached",
+      "error: Rate Limit Reached"
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_result"
+    }
+  },
+  "opencode/opencode-openrouter.jsonl": {
+    "activity": "says: Hello from the mock.",
+    "failure": null,
+    "lines": [
+      null,
+      "says: Hello from the mock.",
+      null
+    ],
+    "usage": {
+      "cache_start": "warm",
+      "context_tokens": 1200,
+      "models": {
+        "opencode": {
+          "cache_read": 1024,
+          "cache_write": 0,
+          "cost": 0.000039672,
+          "input": 176,
+          "output": 30,
+          "thinking": 0
+        }
+      },
+      "per_run": true,
+      "session_id": "ses_ffffffff-2222-4333-8444-555555555555",
+      "turns": 1,
+      "unknown": null
+    }
+  },
+  "opencode/opencode-reasoning.jsonl": {
+    "activity": "says: Hello from the mock.",
+    "failure": null,
+    "lines": [
+      null,
+      "bash: echo hello-from-tool",
+      null,
+      null,
+      "says: Hello from the mock.",
+      null
+    ],
+    "usage": {
+      "cache_start": "warm",
+      "context_tokens": 1200,
+      "models": {
+        "opencode": {
+          "cache_read": 2048,
+          "cache_write": 0,
+          "cost": 0.000094944,
+          "input": 352,
+          "output": 60,
+          "thinking": 20
+        }
+      },
+      "per_run": true,
+      "session_id": "ses_14141414-2222-4333-8444-555555555555",
+      "turns": 2,
+      "unknown": null
+    }
+  },
+  "opencode/opencode-resume.jsonl": {
+    "activity": "says: Hello from the mock.",
+    "failure": null,
+    "lines": [
+      null,
+      "says: Hello from the mock.",
+      null
+    ],
+    "usage": {
+      "cache_start": "warm",
+      "context_tokens": 1200,
+      "models": {
+        "opencode": {
+          "cache_read": 1024,
+          "cache_write": 0,
+          "cost": 0.000047472,
+          "input": 176,
+          "output": 30,
+          "thinking": 0
+        }
+      },
+      "per_run": true,
+      "session_id": "ses_aaaaaaaa-2222-4333-8444-555555555555",
+      "turns": 1,
+      "unknown": null
+    }
+  },
+  "opencode/opencode-tool.jsonl": {
+    "activity": "says: Hello from the mock.",
+    "failure": null,
+    "lines": [
+      null,
+      "bash: echo hello-from-tool",
+      null,
+      null,
+      "says: Hello from the mock.",
+      null
+    ],
+    "usage": {
+      "cache_start": "warm",
+      "context_tokens": 1200,
+      "models": {
+        "opencode": {
+          "cache_read": 2048,
+          "cache_write": 0,
+          "cost": 0.000094944,
+          "input": 352,
+          "output": 60,
+          "thinking": 0
+        }
+      },
+      "per_run": true,
+      "session_id": "ses_aaaaaaaa-2222-4333-8444-555555555555",
+      "turns": 2,
+      "unknown": null
+    }
   }
 }
