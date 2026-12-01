@@ -6,7 +6,8 @@
 //! model, 402 as `out_of_credit`, and no cost for a `costBasis` other than
 //! `list` (`deepseek-ok`), and the OpenCode logs (`opencode/`, written by
 //! OpenCode 2.4.3 against a local provider mock answering 200, 401, 402 and
-//! 429). `AXE_GOLDEN_WRITE=1` rewrites it.
+//! 429, plus `opencode-live-*`: the real DeepSeek and OpenRouter 401 for a
+//! wrong key, captured on hlab). `AXE_GOLDEN_WRITE=1` rewrites it.
 use std::path::{Path, PathBuf};
 
 use axe::activity;
