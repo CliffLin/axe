@@ -1369,7 +1369,10 @@ pub struct Desk {
     logins: std::sync::Arc<Mutex<std::collections::BTreeSet<String>>>,
     /// The stdin of each web login waiting for the code its page shows
     /// (`claude auth login`), by runtime; a `code` login form writes there.
-    codes: std::sync::Arc<Mutex<BTreeMap<String, std::process::ChildStdin>>>,
+    codes: std::sync::Arc<Mutex<BTreeMap<String, crate::runtime::CodeInput>>>,
+    /// How long a web login may run once its code was passed
+    /// ([`crate::runtime::DEVICE_CODE_WAIT`]).
+    code_wait: std::time::Duration,
     /// Where a reply key form writes the owner's [`ReplyKey`].
     reply_key: PathBuf,
     /// Runtimes just logged in, for the node to check at once.
@@ -1430,6 +1433,7 @@ impl Desk {
             cfg: None,
             logins: Default::default(),
             codes: Default::default(),
+            code_wait: crate::runtime::DEVICE_CODE_WAIT,
             logged_in: Default::default(),
             runtime_jobs: None,
             runtimes: Default::default(),
@@ -1586,34 +1590,33 @@ impl Desk {
             }
         };
         let code = login.code.is_some();
-        if let Some(stdin) = login.code {
-            guard.insert(name.to_string(), stdin);
+        if let Some(input) = login.code {
+            guard.insert(name.to_string(), input);
         }
         Ok(json!({"output": login.output, "code": code}))
     }
 
     /// Passes the code the login page showed to runtime `runtime`'s waiting
     /// web login ([`crate::runtime::DeviceLogin::code`]). Its outcome comes
-    /// when the CLI exits: the login is checked and a card follows.
+    /// when the CLI exits, or is stopped [`crate::runtime::DEVICE_CODE_WAIT`]
+    /// later: the login is checked and a card follows.
     fn relay_code(&self, runtime: &str, code: &str) -> Result<Value> {
-        use std::io::Write as _;
         let code = code.trim();
         if code.is_empty() || code.contains(['\n', '\r', '\0']) {
             bail!("the code must be one line");
         }
         let mut codes = self.codes.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(mut stdin) = codes.remove(runtime) else {
+        let Some(mut input) = codes.remove(runtime) else {
             bail!(
                 "no web sign-in of runtime {runtime} is waiting for a code; start it again from \
                  /runtimes"
             );
         };
-        stdin
-            .write_all(format!("{code}\n").as_bytes())
-            .and_then(|_| stdin.flush())
+        input
+            .pass(code, self.code_wait)
             .with_context(|| format!("runtime {runtime}: pass the code to the login"))?;
         // Kept open until the CLI exits: it may still be reading.
-        codes.insert(runtime.to_string(), stdin);
+        codes.insert(runtime.to_string(), input);
         Ok(
             json!({"target": format!("runtime {runtime} login (code)"), "runtime": runtime,
                   "note": "the code was passed to the login; a runtime card follows with the \
@@ -2269,6 +2272,82 @@ mod tests {
             1001,
         );
         assert!(e["error"].as_str().unwrap().contains("node config"), "{e}");
+    }
+
+    /// A code login that never ends after its code (the CLI asks again)
+    /// is stopped: the node checks it (a card follows) and a new login of
+    /// the runtime can start (task 2384).
+    #[test]
+    fn a_code_login_that_hangs_after_its_code_is_stopped_and_can_start_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let claude = dir.join("fake-claude");
+        std::fs::write(&claude, crate::runtime::FAKE_CLAUDE_LOGIN).unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let home = dir.join("claude-home");
+        std::fs::create_dir_all(dir.join("runtimes/claude-1")).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::write(
+            dir.join("runtimes/claude-1/runtime.toml"),
+            format!(
+                "harness = \"claude-code\"\nlogin_dir = \"{}\"\n",
+                home.display()
+            ),
+        )
+        .unwrap();
+        let cfg = crate::config::Config::parse(&format!(
+            "[runtimes]\ndir = \"{}\"\n[agents.claude]\ncmd = [\"{}\"]\nharness = \"claude-code\"\n",
+            dir.join("runtimes").display(),
+            claude.display()
+        ))
+        .unwrap();
+        let reg = crate::runtime::Registry::load(&cfg).unwrap();
+        let logged_in: std::sync::Arc<Mutex<Vec<String>>> = Default::default();
+        let mut d = desk(dir)
+            .with_config(cfg)
+            .with_logged_in(std::sync::Arc::clone(&logged_in))
+            .with_runtimes(std::sync::Arc::new(Mutex::new(Some((
+                true,
+                reg.runtimes.clone(),
+            )))));
+        d.code_wait = std::time::Duration::from_millis(500);
+        let start = || d.handle(&json!({"kind": "runtime_login", "runtime": "claude-1"}), 0);
+        let checked = || {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < end {
+                if let Some(r) = logged_in.lock().unwrap().pop() {
+                    return Some(r);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            None
+        };
+        let v = start();
+        assert_eq!(v["code"], true, "{v}");
+        let e = start();
+        assert!(
+            e["error"].as_str().unwrap().contains("already in progress"),
+            "{e}"
+        );
+        // A code without its `#state`: the CLI asks again and never ends.
+        let v = d.relay_code("claude-1", "partial-code").unwrap();
+        assert!(v["note"].as_str().unwrap().contains("card follows"), "{v}");
+        assert_eq!(
+            checked().as_deref(),
+            Some("claude-1"),
+            "the login is checked"
+        );
+        assert!(!home.join(".credentials.json").exists());
+        assert!(
+            d.relay_code("claude-1", "late#code").is_err(),
+            "nothing waits"
+        );
+        // A new login starts, and a good code logs in.
+        let v = start();
+        assert_eq!(v["code"], true, "{v}");
+        d.relay_code("claude-1", "good#state").unwrap();
+        assert_eq!(checked().as_deref(), Some("claude-1"));
+        assert!(home.join(".credentials.json").exists());
     }
 
     #[test]

@@ -49,13 +49,39 @@ pub const ADD_LOGIN_WAIT: i64 = crate::sealed::MAX_TTL + 600;
 /// may wait for the owner before it is stopped: the longest sealed form.
 pub const DEVICE_LOGIN_MAX: Duration = Duration::from_secs(crate::sealed::MAX_TTL as u64);
 
+/// Longest a web login may run once a code was passed to it: the CLI
+/// trades a good code in seconds, but asks again for one it cannot use
+/// (`claude auth login` on a code without its `#state`), and nobody answers.
+pub const DEVICE_CODE_WAIT: Duration = Duration::from_secs(120);
+
 /// A web login in progress ([`Runtime::device_login`]).
 pub struct DeviceLogin {
     /// What the CLI printed first: the URL, and Codex's one-time code.
     pub output: String,
-    /// The CLI's stdin when it waits for the code the page shows (Claude):
-    /// the code goes there, followed by a newline.
-    pub code: Option<std::process::ChildStdin>,
+    /// Where the code the page shows goes when the CLI waits for it (Claude).
+    pub code: Option<CodeInput>,
+}
+
+/// The stdin of a web login waiting for a code, and when that login is
+/// stopped.
+pub struct CodeInput {
+    stdin: std::process::ChildStdin,
+    deadline: std::sync::Arc<std::sync::Mutex<Instant>>,
+}
+
+impl CodeInput {
+    /// Writes `code` and a newline to the login, which then has `wait`
+    /// ([`DEVICE_CODE_WAIT`]) to end before it is stopped and fails.
+    pub fn pass(&mut self, code: &str, wait: Duration) -> std::io::Result<()> {
+        use std::io::Write as _;
+        let r = self
+            .stdin
+            .write_all(format!("{code}\n").as_bytes())
+            .and_then(|_| self.stdin.flush());
+        let mut d = self.deadline.lock().unwrap_or_else(|e| e.into_inner());
+        *d = (*d).min(Instant::now() + wait);
+        r
+    }
 }
 
 /// How long a runtime stays limited when the quota reset time is unknown.
@@ -466,20 +492,23 @@ impl Runtime {
             .filter_map(|(_, v, _)| *v)
             .collect();
         let printed = !lines.is_empty();
+        let deadline =
+            std::sync::Arc::new(std::sync::Mutex::new(Instant::now() + DEVICE_LOGIN_MAX));
+        let end = std::sync::Arc::clone(&deadline);
         std::thread::spawn(move || {
             // Drain the rest so the CLI never blocks on a full pipe.
             let drain = std::thread::spawn(move || for _ in rx {});
-            let end = Instant::now() + DEVICE_LOGIN_MAX;
-            let ok = loop {
+            let (ok, stopped) = loop {
+                let end = *end.lock().unwrap_or_else(|e| e.into_inner());
                 match child.try_wait() {
-                    Ok(Some(s)) => break s.success(),
+                    Ok(Some(s)) => break (s.success(), false),
                     Ok(None) if printed && Instant::now() < end => {
                         std::thread::sleep(Duration::from_millis(200))
                     }
                     _ => {
                         let _ = child.kill();
                         let _ = child.wait();
-                        break false;
+                        break (false, printed);
                     }
                 }
             };
@@ -491,7 +520,11 @@ impl Runtime {
             }
             eprintln!(
                 "axe node: runtime {name}: device login {}",
-                if ok { "succeeded" } else { "failed" }
+                match (ok, stopped) {
+                    (true, _) => "succeeded",
+                    (false, true) => "failed: stopped, it did not end in time",
+                    (false, false) => "failed",
+                }
             );
             done(ok);
         });
@@ -500,7 +533,9 @@ impl Runtime {
         }
         Ok(DeviceLogin {
             output: lines.join("\n"),
-            code: code.filter(|_| reads_code),
+            code: code
+                .filter(|_| reads_code)
+                .map(|stdin| CodeInput { stdin, deadline }),
         })
     }
 
@@ -1497,6 +1532,27 @@ pub fn with_uses(
     }
 }
 
+/// Fake `claude auth login`: prints the sign-in URL and the paste
+/// prompt (no newline), reads the code from stdin (asking again while it
+/// has no `#`) and, for `good#state`, saves a login in its config
+/// directory.
+#[cfg(test)]
+pub(crate) const FAKE_CLAUDE_LOGIN: &str = r#"#!/bin/sh
+[ "$1 $2 $3" = "auth login --claudeai" ] || exit 3
+[ "$BROWSER" = /bin/false ] || exit 4
+echo "Opening browser to sign in..."
+echo "If the browser didn't open, visit: https://claude.ai/oauth/authorize?code=true&state=x"
+printf 'Paste code here if prompted > '
+read code
+while [ "${code#*#}" = "$code" ]; do
+  printf "That doesn't look like the full code. Paste code here if prompted > "
+  read code || exit 1
+done
+[ "$code" = "good#state" ] || { echo "Couldn't log in: That code wasn't accepted"; exit 1; }
+echo '{}' > "$CLAUDE_CONFIG_DIR/.credentials.json"
+echo "Login successful."
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1650,29 +1706,13 @@ exit 2
         assert!(rx.recv_timeout(Duration::from_secs(10)).unwrap());
     }
 
-    /// Fake `claude auth login`: prints the sign-in URL and the paste
-    /// prompt (no newline), reads the code from stdin and, for `good#state`,
-    /// saves a login in its config directory.
-    const FAKE_CLAUDE_LOGIN: &str = r#"#!/bin/sh
-[ "$1 $2 $3" = "auth login --claudeai" ] || exit 3
-[ "$BROWSER" = /bin/false ] || exit 4
-echo "Opening browser to sign in..."
-echo "If the browser didn't open, visit: https://claude.ai/oauth/authorize?code=true&state=x"
-printf 'Paste code here if prompted > '
-read code
-[ "$code" = "good#state" ] || { echo "Couldn't log in: That code wasn't accepted"; exit 1; }
-echo '{}' > "$CLAUDE_CONFIG_DIR/.credentials.json"
-echo "Login successful."
-"#;
-
     #[test]
     fn a_claude_web_login_relays_its_link_and_takes_the_code_on_stdin() {
-        use std::io::Write as _;
         const OAT: &str = "sk-ant-oat01-dummy123xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         let claude = dir.join("fake-claude");
-        std::fs::write(&claude, FAKE_CLAUDE_LOGIN).unwrap();
+        std::fs::write(&claude, super::FAKE_CLAUDE_LOGIN).unwrap();
         std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
         let home = dir.join("claude-home");
         std::fs::create_dir_all(dir.join("runtimes/claude-2")).unwrap();
@@ -1707,8 +1747,8 @@ echo "Login successful."
                 "Opening browser to sign in...\nIf the browser didn't open, visit: \
                  https://claude.ai/oauth/authorize?code=true&state=x"
             );
-            let mut stdin = l.code.take().expect("Claude reads the code on stdin");
-            writeln!(stdin, "{code}").unwrap();
+            let mut input = l.code.take().expect("Claude reads the code on stdin");
+            input.pass(code, DEVICE_CODE_WAIT).unwrap();
             rx.recv_timeout(Duration::from_secs(10)).unwrap()
         };
         assert!(!login("bad#code"), "a refused code fails the login");
