@@ -1696,6 +1696,7 @@ impl Dispatcher {
         let started_at = now_unix();
         let (login, unset) = rt.env();
         env.extend(login);
+        env.extend(crate::runtime::tier_env(with));
         // Sealed form values for this task: the folder, and the env ones.
         let secrets = crate::sealed::secrets_dir(
             &self.cfg.run_root(),

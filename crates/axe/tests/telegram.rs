@@ -5032,6 +5032,139 @@ fn opencode_sets_up_from_telegram_with_a_provider_key() {
         .contains("opencode-1 (opencode): ok"));
 }
 
+/// Claude on another provider from Telegram (store doc
+/// harvis/research/20261201-claude-code-providers.md, C1): Log in Claude,
+/// Other provider…, DeepSeek, paste its key in O1's sealed form; the key is
+/// checked with DeepSeek's key check and becomes the runtime's one login.
+#[test]
+fn claude_logs_in_to_another_provider_from_telegram() {
+    const GOOD: &str = "good-deepseek-key-0123456789";
+    let dir = tempfile::tempdir().unwrap();
+    let reg = dir.path().join("runtimes");
+    std::fs::create_dir_all(&reg).unwrap();
+    let rig = Rig::with(&format!(
+        "{}[runtimes]\ndir = \"{}\"\n",
+        extra_bots(dir.path()),
+        reg.display()
+    ));
+    rig.srv().ok(&["bot", "pause", "cos"]);
+    rig.add_bot("aux");
+    let base = key_mock(GOOD);
+    let _disp = rig
+        .srv()
+        .dispatcher(&[], &[(axe::runtime::KEY_CHECK_BASE_ENV, base.as_str())]);
+    wait_for("the empty runtime report", 30, || {
+        rig.srv().get("/api/runtimes")["report_age_seconds"].is_number()
+    });
+    let press_on = |update: i64, tg: i64, data: &str| {
+        rig.stub.push_to(AUX_TOKEN, press(update, tg, data));
+        rig.stub.wait_confirmed(update);
+    };
+    rig.stub
+        .push_to(AUX_TOKEN, text_msg(100, 200, OWNER, OWNER, "/runtimes"));
+    wait_for("the /runtimes reply", 20, || !rig.sent_to(OWNER).is_empty());
+    let list = rig.sent_to(OWNER).pop().unwrap();
+    assert_eq!(
+        keyboard_of(&list)[0][0],
+        ("Log in Claude".to_string(), "rtadd:claude-code".to_string())
+    );
+    wait_for("the list recorded", 20, || rig.messages().len() == 1);
+    let list_tg = rig.messages().last().unwrap().3;
+
+    press_on(101, list_tg, "rtadd:claude-code");
+    let methods = edit_of(&rig, list_tg, 1);
+    assert_eq!(
+        keyboard_of(&methods)[2],
+        [("Other provider…".to_string(), "rtprov:claude-1".to_string())]
+    );
+    wait_for("claude-1 reported", 20, || {
+        rig.srv()
+            .ok(&["runtimes", "list"])
+            .contains("claude-1 (claude-code)")
+    });
+    press_on(102, list_tg, "rtprov:claude-1");
+    let pick = edit_of(&rig, list_tg, 2);
+    assert!(
+        pick["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Log in Claude 1 with another provider\n"),
+        "{pick}"
+    );
+    assert_eq!(
+        keyboard_of(&pick),
+        kb(&[
+            &[
+                ("DeepSeek", "rtkey:claude-1:deepseek"),
+                ("OpenRouter", "rtkey:claude-1:openrouter")
+            ],
+            &[("Back", "rtlogin:claude-1")]
+        ])
+    );
+    press_on(103, list_tg, "rtkey:claude-1:deepseek");
+    let key = edit_of(&rig, list_tg, 3);
+    assert!(
+        key["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Claude 1 · DeepSeek\nPaste a DeepSeek API key."),
+        "{key}"
+    );
+    press_on(104, list_tg, "rtlogin:claude-1:api_key:deepseek");
+    let mut link = None;
+    wait_for("the sealed form", 20, || {
+        link = rig
+            .sent_to(OWNER)
+            .into_iter()
+            .find(|p| p["reply_markup"]["keyboard"].is_array())
+            .map(|p| {
+                p["reply_markup"]["keyboard"][0][0]["web_app"]["url"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            });
+        link.is_some()
+    });
+    let spec = form_spec(&json!({ "link": link.unwrap() }));
+    assert_eq!(
+        spec.target,
+        axe::sealed::Target::Runtime {
+            runtime: "claude-1".into(),
+            login: "api_key".into(),
+            provider: Some("deepseek".into()),
+        }
+    );
+    assert_eq!(spec.fields.len(), 1);
+    assert_eq!(spec.fields[0].label, "DeepSeek API key");
+    let sealed = axe::sealed::seal(&spec, &json!({"secret": GOOD})).unwrap();
+    rig.stub.push_to(
+        AUX_TOKEN,
+        json!({"update_id": 105, "message": {
+        "message_id": 805, "date": 0, "from": user(OWNER),
+        "chat": {"id": OWNER, "type": "private"},
+        "web_app_data": {"data": sealed.text(), "button_text": "Open sealed form"}}}),
+    );
+    rig.stub.wait_confirmed(105);
+    wait_for("the ready card", 30, || {
+        rig.sent_to(OWNER).into_iter().any(|p| {
+            p["text"]
+                .as_str()
+                .is_some_and(|t| t.starts_with("Claude 1 is ready with DeepSeek (deepseek-flash)."))
+        })
+    });
+    // Its one login: the DeepSeek key, no Anthropic credential.
+    let login: Vec<String> = std::fs::read_dir(reg.join("claude-1/login"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(login, ["DEEPSEEK_API_KEY"]);
+    wait_for("the runtime working", 20, || {
+        rig.srv()
+            .ok(&["runtimes", "list"])
+            .contains("claude-1 (claude-code): ok")
+    });
+}
+
 #[test]
 fn runtimes_log_in_from_telegram_through_a_sealed_form() {
     const TOKEN_4411: &str = "sk-ant-oat01-dummy4411xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
@@ -5118,6 +5251,7 @@ fn runtimes_log_in_from_telegram_through_a_sealed_form() {
                 ("Paste token", "rtlogin:claude-1:token"),
                 ("Paste API key", "rtlogin:claude-1:api_key")
             ],
+            &[("Other provider…", "rtprov:claude-1")],
             &[("Cancel", "rtx:claude-1")]
         ])
     );
@@ -5258,6 +5392,7 @@ fn runtimes_log_in_from_telegram_through_a_sealed_form() {
                 ("Paste token", "rtlogin:claude-2:token"),
                 ("Paste API key", "rtlogin:claude-2:api_key")
             ],
+            &[("Other provider…", "rtprov:claude-2")],
             &[("Cancel", "rtx:claude-2")]
         ])
     );

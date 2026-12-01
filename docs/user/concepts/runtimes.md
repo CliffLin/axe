@@ -65,7 +65,12 @@ replaces the last login like any other, and the run gets
 `ANTHROPIC_BASE_URL`, the key as `ANTHROPIC_AUTH_TOKEN` (a bearer), the row's
 model per tier (`ANTHROPIC_DEFAULT_*_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL`) and
 an empty `ANTHROPIC_API_KEY`, never an Anthropic credential
-(`Runtime::env`). A harness that takes the provider table keeps one key per
+(`Runtime::env`). A rule's model that is none of the row's tier models
+(`claude-code:openrouter/deepseek/deepseek-v4-flash`) takes every tier, so
+Claude Code's background and subagent calls stay on it
+(`runtime::tier_env`). From Telegram this login is *Other provider…*
+under Claude's login methods (see
+[runtimes from Telegram](../guides/runtimes-from-telegram.md)). A harness that takes the provider table keeps one key per
 provider: a new key replaces only its own provider's. Each key's last check
 is kept per provider in `state.json` (`providers`) and reported with the
 runtime (ids and states only).

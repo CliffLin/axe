@@ -356,6 +356,14 @@ pub fn login_text(name: &str, harness: &str) -> String {
 /// accumulate: its first (`first`), or one more from its screen.
 pub fn provider_text(name: &str, harness: &str, first: bool) -> String {
     let tool = tool_name(harness);
+    if crate::harness::get(harness).is_some_and(|h| !h.accumulates()) {
+        return format!(
+            "Log in {} with another provider\n{tool} runs on that provider's models instead of \
+             its own. Pick one; its key replaces this runtime's login. You pay the provider per \
+             use.",
+            display(name)
+        );
+    }
     match first {
         true => format!(
             "Set up {}\n{tool} runs models from many providers. Pick the first; you can add \

@@ -339,17 +339,22 @@ fn add_screen() -> Screen {
 
 /// Pick a provider for runtime `name` of `harness` (O-a): one button per
 /// provider it does not hold yet (`held`), then Cancel (a runtime that
-/// never logged in is dropped) or Back.
+/// never logged in is dropped) or Back. A harness with one login (Claude's
+/// `Other provider…`) lists every row it takes and goes Back to its login
+/// methods: a provider key replaces its login.
 fn provider_screen(name: &str, harness: &str, held: &[String], first: bool) -> Screen {
     let h = crate::harness::get(harness);
+    let single = h.is_some_and(|h| !h.accumulates());
     let buttons: Vec<(String, String)> = crate::provider::of_harness(harness)
-        .filter(|p| h.is_some_and(|h| h.takes_provider(p)) && !held.iter().any(|x| x == p.id))
+        .filter(|p| h.is_some_and(|h| h.takes_provider(p)))
+        .filter(|p| single || !held.iter().any(|x| x == p.id))
         .map(|p| button(p.label, format!("{KEY_BUTTON}{name}:{}", p.id)))
         .collect();
     let mut rows: Vec<Vec<(String, String)>> = buttons.chunks(3).map(<[_]>::to_vec).collect();
-    rows.push(vec![match first {
-        true => button("Cancel", format!("{LOGIN_CANCEL}{name}")),
-        false => button("Back", format!("{ACCOUNT_BUTTON}{name}")),
+    rows.push(vec![match (single, first) {
+        (true, _) => button("Back", format!("{LOGIN_BUTTON}{name}")),
+        (false, true) => button("Cancel", format!("{LOGIN_CANCEL}{name}")),
+        (false, false) => button("Back", format!("{ACCOUNT_BUTTON}{name}")),
     }]);
     (
         crate::runtime_views::provider_text(name, harness, first),
@@ -392,7 +397,8 @@ fn method_label(method: &str, label: &str) -> String {
     }
 }
 
-/// Log in runtime `name` of `harness` (A4): its methods, then Cancel.
+/// Log in runtime `name` of `harness` (A4): its methods, `Other provider…`
+/// when it takes a provider-table row's key (C1), then Cancel.
 fn login_screen(name: &str, harness: &str) -> Screen {
     let methods: Vec<(String, String)> = crate::runtime::login_methods(harness)
         .iter()
@@ -403,6 +409,9 @@ fn login_screen(name: &str, harness: &str) -> Screen {
         Some((first, rest)) if methods.len() > 2 => vec![vec![first.clone()], rest.to_vec()],
         _ => vec![methods],
     };
+    if let Some(label) = crate::runtime_views::other_provider(harness) {
+        rows.push(vec![button(label, format!("{PROVIDER_BUTTON}{name}"))]);
+    }
     rows.push(vec![button("Cancel", format!("{LOGIN_CANCEL}{name}"))]);
     (crate::runtime_views::login_text(name, harness), fit(rows))
 }
@@ -4214,6 +4223,7 @@ mod tests {
                 [
                     vec!["Sign in on web"],
                     vec!["Paste token", "Paste API key"],
+                    vec!["Other provider…"],
                     vec!["Cancel"]
                 ]
             );
@@ -4223,6 +4233,7 @@ mod tests {
                     "rtlogin:claude-2:device",
                     "rtlogin:claude-2:token",
                     "rtlogin:claude-2:api_key",
+                    "rtprov:claude-2",
                     "rtx:claude-2"
                 ]
             );
@@ -4471,6 +4482,64 @@ mod tests {
                 "Claude 2 was not added: no login came within 70 minutes.\nNothing was added; \
                  add it again from Runtimes."
             );
+        }
+
+        /// Claude on another provider (store doc
+        /// harvis/research/20261201-claude-code-providers.md, C1): `Other
+        /// provider…` lists the rows with an Anthropic-Messages endpoint,
+        /// each through O1's key screen and sealed form; Back returns to the
+        /// login methods, and a held provider is still offered (its key
+        /// replaces the one login).
+        #[test]
+        fn claude_other_provider_step_reuses_provider_screens() {
+            for held in [vec![], vec!["deepseek".to_string()]] {
+                let s = provider_screen("claude-2", "claude-code", &held, true);
+                assert_eq!(
+                    check(&s),
+                    "Log in Claude 2 with another provider\nClaude runs on that provider's \
+                     models instead of its own. Pick one; its key replaces this runtime's login. \
+                     You pay the provider per use."
+                );
+                assert_eq!(labels(&s.1), [vec!["DeepSeek", "OpenRouter"], vec!["Back"]]);
+                assert_eq!(
+                    data(&s.1),
+                    [
+                        "rtkey:claude-2:deepseek",
+                        "rtkey:claude-2:openrouter",
+                        "rtlogin:claude-2"
+                    ]
+                );
+            }
+            assert_eq!(
+                RuntimePress::parse("rtlogin:claude-2"),
+                Some(RuntimePress::Menu("claude-2"))
+            );
+            assert_eq!(
+                RuntimePress::parse("rtprov:claude-2"),
+                Some(RuntimePress::Providers("claude-2"))
+            );
+            let s = key_screen("claude-2", "openrouter");
+            assert_eq!(
+                check(&s),
+                "Claude 2 · OpenRouter\nPaste a OpenRouter API key. It goes through a sealed \
+                 form that only your node can read. Get one at openrouter.ai/keys."
+            );
+            assert_eq!(
+                data(&s.1),
+                ["rtlogin:claude-2:api_key:openrouter", "rtx:claude-2"]
+            );
+            assert_eq!(
+                RuntimePress::parse("rtlogin:claude-2:api_key:openrouter"),
+                Some(RuntimePress::Login(
+                    "claude-2",
+                    "api_key",
+                    Some("openrouter")
+                ))
+            );
+            // Codex takes no provider row: no Other provider….
+            assert!(!labels(&login_screen("codex-2", "codex").1)
+                .concat()
+                .contains(&"Other provider…"));
         }
 
         /// OpenCode (store doc harvis/research/20261201-open-harness-runtimes.md,
