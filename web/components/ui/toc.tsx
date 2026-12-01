@@ -22,7 +22,7 @@ import {
   type RefObject,
 } from "react";
 import { activeHeading, TOC_LEVELS, type TocEntry, type TocHeading } from "../../lib/doc-toc";
-import { motionMs } from "../../lib/motion";
+import { motionMs, scrollBehavior } from "../../lib/motion";
 import { dockFocus, dockLayout } from "../../lib/toc-dock";
 import { useTocPinned } from "../../lib/toc-pin";
 import { cx } from "./cx";
@@ -31,7 +31,8 @@ import styles from "./toc.module.css";
 type TocProps = {
   entries: TocEntry[];
   active: string;
-  // Jump to a heading without following the link (a frame, a scroll box).
+  // Jump to a heading without following the link (a frame, a scroll box),
+  // smoothly unless the reader prefers reduced motion (lib/motion.ts).
   onJump?: (id: string) => void;
 };
 
@@ -47,10 +48,22 @@ function TocList({ entries, active, onJump, follow = false }: TocProps & { follo
     if (l.top < r.top) rail.scrollTop -= r.top - l.top;
     else if (l.bottom > r.bottom) rail.scrollTop += l.bottom - r.bottom;
   }, [active, follow]);
+  // A plain click scrolls smoothly to the heading (instant with reduced
+  // motion), below any sticky header by its scroll-margin-top, and puts it
+  // in the URL as following the link would.
   const click = (e: MouseEvent<HTMLAnchorElement>, id: string) => {
-    if (!onJump || e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+    if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+    if (onJump) {
+      e.preventDefault();
+      onJump(id);
+      return;
+    }
+    const heading = document.getElementById(id);
+    if (!heading) return;
     e.preventDefault();
-    onJump(id);
+    const a = e.currentTarget;
+    if (location.hash !== a.hash) history.pushState(history.state, "", a.href);
+    heading.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
   };
   return (
     <nav aria-label="Contents">
