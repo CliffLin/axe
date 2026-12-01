@@ -47,15 +47,24 @@ or needs_login, or its weekly quota reaching 80%, sends the owner one card
 login and always healthy.
 
 **Providers.** A provider is who serves and bills the model; the provider
-table holds one row each (`provider.rs`: `deepseek`, `openrouter`), with the
-variable the key is read from, the key's format, a free key check (`GET`
-with the key as a bearer: 200 is a working key, 401 a wrong one), and the
-harnesses that can use it; `axe runtimes add --help`, `axe runtimes login
+table holds one row each (`provider.rs`: `deepseek`, `openrouter`, `openai`,
+`anthropic`, `google`, and `other`), with the variable the key is read
+from, the key's format, a free key check (`GET` with the key as a bearer,
+or in a header such as Gemini's `x-goog-api-key`: 200 is a working key, 401
+or 403 a wrong one, and 400 for Gemini), its model list (the model pick
+after a login, see
+[runtimes from Telegram](../guides/runtimes-from-telegram.md)), and the
+harnesses that can use it. `other` (*Other…*) is any OpenAI-compatible
+server the owner names by its base URL, kept beside the key
+(`<name>/login/OTHER_BASE_URL`); its key check and model list are
+`<base>/models` (`<base>/v1/models` on Claude Code's Anthropic-compatible
+URL). `openai`, `anthropic` and `google` are for OpenCode and Pi; Claude
+takes an Anthropic key as its own API key login; `axe runtimes add --help`, `axe runtimes login
 --help` and `axe rule add --help` list the harnesses and providers from
 these rows. A harness row says which providers it takes
 (`Harness::providers`): Claude takes Anthropic by its own logins, or the key
-of one row with an Anthropic-Messages endpoint (`anthropic_url`); Codex takes
-OpenAI only. `axe runtimes login <runtime> --method api_key --provider <id>
+of one row with an Anthropic-Messages endpoint (`anthropic_url`) or of
+`other`; Codex takes OpenAI only. `axe runtimes login <runtime> --method api_key --provider <id>
 --bot <b>` sends the owner a sealed form for that provider's key
 (`sealed::Target::Runtime` carries the `provider`; a harness that does not
 take it is refused before the form is sent, and again by the node). The key is
@@ -65,7 +74,8 @@ replaces the last login like any other, and the run gets
 `ANTHROPIC_BASE_URL`, the key as `ANTHROPIC_AUTH_TOKEN` (a bearer), the row's
 model per tier (`ANTHROPIC_DEFAULT_*_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL`) and
 an empty `ANTHROPIC_API_KEY`, never an Anthropic credential
-(`Runtime::env`). A rule's model that is none of the row's tier models
+(`Runtime::env`); a model the owner picked that is not the row's default
+(or any `other` model) takes every tier. A rule's model that is none of the row's tier models
 (`claude-code:openrouter/deepseek/deepseek-v4-flash`) takes every tier, so
 Claude Code's background and subagent calls stay on it
 (`runtime::tier_env`). From Telegram this login is *Other provider…*
@@ -79,13 +89,16 @@ runtime (ids and states only).
 verified on 2.4.3: `Harness::package`) as `opencode run --standalone
 --format json --auto --title axe -s ses_<session> <prompt>`: a private
 server per run, and `-s` creates the session on the first run and resumes it
-after. It takes the provider table (`deepseek`, `openrouter`): one key per
-provider, each checked by its key check, which is also the probe. A runtime
+after. It takes the provider table (`deepseek`, `openrouter`, `openai`,
+`anthropic`, `google`, `other`): one key per provider, each checked by its key check, which is also the probe. A runtime
 keeps everything OpenCode writes under its own login directory through the
 four XDG variables (`config`, `data`, `state`, `cache` under
 `<dir>/<name>/home`), shares nothing with `~/.config/opencode`, and axe
 writes its `config/opencode/opencode.json` (`harness::ConfigFile`): the
-first held provider's default model (`deepseek/deepseek-flash`) and
+first held provider's model (the owner's pick, else the row's default:
+`deepseek/deepseek-flash`), each held model declared under its provider
+(OpenCode refuses a model its catalog does not list yet), `other` as an
+`@ai-sdk/openai-compatible` provider on its base URL, and
 `"update": "disable"`, never a key; it is rewritten when a key is added or
 dropped and when the node loads the registry. Keys reach OpenCode as
 environment variables (`DEEPSEEK_API_KEY`), where its built-in providers read
@@ -102,12 +115,14 @@ verified on 1.7.0: `Harness::package`) as `pi --mode json -p --no-approve
 session on the first run and resumes it after, `--no-approve` ignores
 Pi files in the run folder, and `--offline` skips Pi's startup update check
 and catalog refresh. It takes the same provider table as OpenCode
-(`deepseek`, `openrouter`), one key per provider, with the same setup. A
+(every row), one key per provider, with the same setup. A
 runtime points `PI_CODING_AGENT_DIR` at `<dir>/<name>/home/agent`, shares
 nothing with `~/.pi`, and axe writes its `agent/settings.json`
 (`harness::ConfigFile`): the first held provider as `defaultProvider` and
-its default model as `defaultModel`, never a key. Keys reach Pi as
-environment variables (`DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`). A bot's
+its model as `defaultModel`, and `agent/models.json` with `other` as an
+`openai-completions` provider on its base URL, never a key. Keys reach Pi as
+environment variables (`DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`,
+`GEMINI_API_KEY`, ...). A bot's
 system prompt goes in as `--append-system-prompt <file>` on every run
 (`Harness::bot_args`), a rule's model as `--model provider/model` and its
 effort as `--thinking <level>`. Pi exits 0 even when the provider fails, so
@@ -134,4 +149,6 @@ both (`harness.rs`). An entry naming no provider (`claude-code`,
 Claude and Codex picks are as before. A runtime picked by a pin, a bot's
 primary or backup, a resumed session or failover gets the rule's first entry
 for its harness that it serves, else its own default model, never a model
-it has no login for (`RuntimeConfig::with`).
+it has no login for (`RuntimeConfig::with`). A runtime's own default on a
+provider is the model the owner picked after its key login, else the
+row's default (`Runtime::model_of`).

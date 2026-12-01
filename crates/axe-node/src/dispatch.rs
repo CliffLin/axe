@@ -112,8 +112,8 @@ pub(crate) fn run_provider(rt: &runtime::Runtime, with: Option<&Use>) -> Option<
 
 /// The `provider/model` a run of `with` on runtime `rt` runs, on a runtime
 /// whose logins accumulate (its CLI's log does not name it): the entry's
-/// model, else the runtime's config default, its first provider's default
-/// model (`harness::ConfigFile`). Recorded with the run's usage
+/// model, else the runtime's config default, its model on its first
+/// provider (`harness::ConfigFile`, `Runtime::model_of`). Recorded with the run's usage
 /// ([`crate::usage::Parsed::with_model`]).
 pub(crate) fn run_model(rt: &runtime::Runtime, with: Option<&Use>) -> Option<String> {
     crate::harness::get(&rt.harness).filter(|h| h.accumulates())?;
@@ -121,7 +121,7 @@ pub(crate) fn run_model(rt: &runtime::Runtime, with: Option<&Use>) -> Option<Str
         return Some(m);
     }
     let p = crate::provider::get(rt.providers().first()?)?;
-    Some(format!("{}/{}", p.id, p.default_model))
+    Some(format!("{}/{}", p.id, rt.model_of(p.id)))
 }
 
 impl Dispatcher {
@@ -751,12 +751,12 @@ impl Dispatcher {
             .min_by_key(|(r, _)| (self.in_use(&r.name), r.name.clone()))?;
         let rts: Vec<&runtime::Runtime> = down.iter().map(|(r, _)| *r).collect();
         let states = down_states(&rts, Some(down), now);
-        // A runtime holding several providers' keys runs that provider's
-        // default model; any other runs its own default.
+        // A runtime holding several providers' keys runs its model on that
+        // provider; any other runs its own default.
         let table = crate::harness::get(&rt.harness).is_some_and(|h| h.accumulates());
         let with = provider.filter(|_| table).map(|p| Use {
             harness: rt.harness.clone(),
-            model: Some(format!("{}/{}", p.id, p.default_model)),
+            model: Some(format!("{}/{}", p.id, rt.model_of(p.id))),
             effort: None,
         });
         Some(Pick {
@@ -813,6 +813,15 @@ impl Dispatcher {
                     .runtimes
                     .create(&self.cfg, q["harness"].as_str().unwrap_or(""))
                     .map(|name| json!({"runtime": name})),
+                // The owner's model pick after a provider login.
+                Some("runtime_model") => {
+                    let name = q["runtime"].as_str().unwrap_or("");
+                    let id = q["provider"].as_str().unwrap_or("");
+                    let model = q["model"].as_str().unwrap_or("");
+                    self.runtimes
+                        .set_model(name, id, model)
+                        .map(|()| json!({"runtime": name, "provider": id, "model": model}))
+                }
                 Some("runtime_remove") => {
                     let name = q["runtime"].as_str().unwrap_or("");
                     let live = self.in_use(name);

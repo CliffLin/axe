@@ -192,6 +192,15 @@ impl crate::core::Axe for State {
     fn runtime_remove(&self, runtime: &str) -> Result<String> {
         runtime_remove(self, runtime)
     }
+    fn runtime_model(&self, runtime: &str, provider: &str, model: &str) -> Result<()> {
+        runtime_job(
+            self,
+            json!({"kind": "runtime_model", "runtime": runtime, "provider": provider,
+                   "model": model}),
+        )?;
+        eprintln!("axe server: runtime {runtime}: {provider} model set to {model}");
+        Ok(())
+    }
     fn runtime_check(&self, runtime: &str) -> Result<()> {
         runtime_job(self, json!({"kind": "runtime_check", "runtime": runtime}))?;
         eprintln!("axe server: runtime {runtime}: check requested");
@@ -304,8 +313,8 @@ fn node_admission_job(st: &State, job: serde_json::Value) -> Result<serde_json::
     Ok(v)
 }
 
-/// Has the node apply a registry change (`runtime_add`, `runtime_remove`)
-/// or check a login (`runtime_check`).
+/// Has the node apply a registry change (`runtime_add`, `runtime_remove`,
+/// `runtime_model`) or check a login (`runtime_check`).
 fn runtime_job(st: &State, job: serde_json::Value) -> Result<serde_json::Value> {
     let v = relay_job(st, job, None, FORM_RELAY_TIMEOUT).map_err(anyhow::Error::msg)?;
     if let Some(e) = v["error"].as_str() {
@@ -1998,6 +2007,13 @@ struct RuntimeAddBody {
     who: Who,
 }
 
+/// A runtime's default model on one provider (`/runtimes` model pick).
+#[derive(Deserialize)]
+struct RuntimeModelBody {
+    provider: String,
+    model: String,
+}
+
 #[derive(Deserialize)]
 struct RuntimeLoginBody {
     method: String,
@@ -2903,6 +2919,15 @@ fn route(st: &State, req: &Request) -> Result<Response> {
         ("POST", ["api", "runtimes", name, "check"]) => {
             runtime_job(st, json!({"kind": "runtime_check", "runtime": name}))?;
             ok(200, &json!({"runtime": name, "checking": true}))
+        }
+        // Sets a runtime's default model on one provider (the model pick).
+        ("POST", ["api", "runtimes", name, "model"]) => {
+            let b: RuntimeModelBody = req.json()?;
+            crate::core::Axe::runtime_model(st, name, &b.provider, &b.model)?;
+            ok(
+                200,
+                &json!({"runtime": name, "provider": b.provider, "model": b.model}),
+            )
         }
         ("DELETE", ["api", "runtimes", name]) => {
             let note = runtime_remove(st, name)?;
@@ -4489,6 +4514,16 @@ fn runtime_login(
         }
         let label = format!("{} API key", p.label);
         login_form(st, bot, runtime, &harness, method, Some(p), &label)?;
+        if p.custom {
+            let api = match crate::harness::get(&harness).is_some_and(|h| h.accumulates()) {
+                true => "OpenAI-compatible",
+                false => "Anthropic-compatible",
+            };
+            return Ok(format!(
+                "Sealed form sent for runtime {runtime}: tap \"Open sealed form\", then give the \
+                 server's {api} base URL and its API key."
+            ));
+        }
         return Ok(format!(
             "Sealed form sent for runtime {runtime}: tap \"Open sealed form\" and paste your {} \
              API key (get one at {}).",
@@ -4568,16 +4603,36 @@ fn login_form(
             login: login.into(),
             provider: provider.map(|p| p.id.to_string()),
         },
-        fields: vec![crate::sealed::Field {
-            name: "secret".into(),
-            label: label.to_string(),
-            kind: crate::sealed::Kind::Secret,
-            required: true,
-            max: None,
-            choices: vec![],
-            env: None,
-            check,
-        }],
+        fields: {
+            let mut f = vec![crate::sealed::Field {
+                name: "secret".into(),
+                label: label.to_string(),
+                kind: crate::sealed::Kind::Secret,
+                required: true,
+                max: None,
+                choices: vec![],
+                env: None,
+                check,
+            }];
+            // `Other…`: the server's base URL first (checked again by the
+            // node, `provider::check_base_url`).
+            if provider.is_some_and(|p| p.custom) {
+                f.insert(
+                    0,
+                    crate::sealed::Field {
+                        name: "base_url".into(),
+                        label: "Base URL (https://…)".into(),
+                        kind: crate::sealed::Kind::Text,
+                        required: true,
+                        max: Some(512),
+                        choices: vec![],
+                        env: None,
+                        check: None,
+                    },
+                );
+            }
+            f
+        },
         ttl: None,
         from: "/runtimes".into(),
     };
