@@ -78,7 +78,12 @@ card says it was removed (`telegram::runtime_cards`,
   stdin kept open, relays the claude.ai link, and the code the page shows
   comes back in a sealed form and goes to that stdin (`Runtime::device_login`,
   `sealed::Desk::relay_code`); a passing login removes a stored token or API
-  key, which would hide it. Or *Paste token* (a `claude setup-token` token) or *Paste API key* arrives in a
+  key, which would hide it. A login still running two minutes after its code
+  (the CLI asks again for a code it cannot use, such as one missing its
+  `#...` part) is stopped and fails, with a card, and a new sign-in can start
+  (`runtime::DEVICE_CODE_WAIT`); one that never gets a code is stopped after
+  an hour (`runtime::DEVICE_LOGIN_MAX`). While a sign-in waits, another of
+  the same account is refused. Or *Paste token* (a `claude setup-token` token) or *Paste API key* arrives in a
   sealed form (see [Sealed forms and messages](../concepts/sealed-forms.md)). It is kept as `<name>/login/CLAUDE_CODE_OAUTH_TOKEN`
   or `ANTHROPIC_API_KEY` (0600) and set in the runtime's environment, where it
   takes precedence over the login directory.
