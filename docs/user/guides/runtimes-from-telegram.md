@@ -110,6 +110,17 @@ on the others.
   sealed form (see [Sealed forms and messages](../concepts/sealed-forms.md)). It is kept as `<name>/login/CLAUDE_CODE_OAUTH_TOKEN`
   or `ANTHROPIC_API_KEY` (0600) and set in the runtime's environment, where it
   takes precedence over the login directory.
+  Or *Other provider…* (shown while a provider-table row has an
+  Anthropic-Messages endpoint, `runtime_views::other_provider`): one button
+  per such row (DeepSeek, OpenRouter), then OpenCode's key screen and sealed
+  form for that provider's key (`telegram::provider_screen`,
+  `telegram::key_screen`); *Back* returns to the login methods. The key
+  replaces the runtime's login like any other, Claude Code reaches the
+  provider with it as a bearer token (see
+  [Runtimes](../concepts/runtimes.md), Providers), and the card says "Claude 2
+  is ready with DeepSeek (deepseek-flash)." A rule names the provider to use
+  it (`claude-code:deepseek/deepseek-flash`); bare Claude rules keep to
+  Anthropic logins.
 - **Codex.** *Paste API key*: the key arrives in a sealed form and goes to `codex login
   --with-api-key` on stdin. Or *Device code*: `codex login --device-auth` runs on the
   node, and its link and code are relayed to the owner.

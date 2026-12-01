@@ -459,6 +459,7 @@ impl Dispatcher {
         let started_at = super::now_unix();
         let (login, unset) = rt.env();
         env.extend(login);
+        env.extend(crate::runtime::tier_env(with.as_ref()));
         // The harness's bot variables, as its bot arguments, unless the
         // agent sets its own bot arguments (`runtime_config::bot_args`).
         if agent.bot_args.is_none() {

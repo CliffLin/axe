@@ -362,6 +362,42 @@ fn anthropic_env(p: &crate::provider::Provider, key: String) -> LoginEnv {
     (set, vec!["CLAUDE_CODE_OAUTH_TOKEN"])
 }
 
+/// Claude Code's tier variables for a run of `with` on a provider's
+/// Anthropic-Messages endpoint whose model is none of the row's tier models
+/// (`claude-code:openrouter/deepseek/deepseek-v4-flash`): every tier on that
+/// model, so background and subagent calls stay on the model the rule
+/// picked instead of the row's defaults (OpenRouter's are Claude models).
+/// Empty otherwise; set after [`Runtime::env`], which it overrides.
+pub fn tier_env(with: Option<&crate::rule::Use>) -> Vec<(&'static str, String)> {
+    let Some(u) = with else { return vec![] };
+    let (Some(h), Some(p), Some(model)) =
+        (crate::harness::get(&u.harness), u.provider(), u.cli_model())
+    else {
+        return vec![];
+    };
+    if h.accumulates() || p.anthropic_url.is_none() {
+        return vec![];
+    }
+    let bare = |m: &str| m.trim_end_matches("[1m]").to_string();
+    if let Some(m) = &p.claude_models {
+        if [m.opus, m.sonnet, m.haiku, m.subagent]
+            .iter()
+            .any(|t| bare(t) == bare(&model))
+        {
+            return vec![];
+        }
+    }
+    [
+        "ANTHROPIC_DEFAULT_OPUS_MODEL",
+        "ANTHROPIC_DEFAULT_SONNET_MODEL",
+        "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+        "CLAUDE_CODE_SUBAGENT_MODEL",
+    ]
+    .into_iter()
+    .map(|v| (v, model.clone()))
+    .collect()
+}
+
 /// How each harness can be logged in ([`crate::harness::Harness::logins`]).
 pub fn login_methods(
     harness: &str,
@@ -2590,6 +2626,30 @@ exit 2
     /// logins accumulate (a new key replaces only its own provider's), each
     /// reaches the CLI under its own variable, the login directory is the
     /// row's variables, and each key's check sets that provider's health.
+    #[test]
+    fn a_provider_model_off_the_rows_tiers_takes_every_claude_tier() {
+        let u = |m: &str| crate::rule::Use {
+            harness: "claude-code".into(),
+            model: Some(m.into()),
+            effort: None,
+        };
+        let env = tier_env(Some(&u("openrouter/deepseek/deepseek-v4-flash")));
+        assert_eq!(env.len(), 4);
+        assert!(env.iter().all(|(_, v)| v == "deepseek/deepseek-v4-flash"));
+        assert!(env.contains(&(
+            "CLAUDE_CODE_SUBAGENT_MODEL",
+            "deepseek/deepseek-v4-flash".into()
+        )));
+        // A row tier model keeps the row's mapping ([1m] included).
+        assert!(tier_env(Some(&u("deepseek/deepseek-flash"))).is_empty());
+        // No provider, another harness, or no rule: nothing.
+        assert!(tier_env(Some(&u("opus"))).is_empty());
+        let mut oc = u("openrouter/deepseek/deepseek-v4-flash");
+        oc.harness = "opencode".into();
+        assert!(tier_env(Some(&oc)).is_empty());
+        assert!(tier_env(None).is_empty());
+    }
+
     #[test]
     fn provider_table_logins_accumulate_with_per_provider_health() {
         let tmp = tempfile::tempdir().unwrap();
