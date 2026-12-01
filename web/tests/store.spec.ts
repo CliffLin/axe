@@ -939,8 +939,18 @@ test("the doc page shows its metadata and contents beside the body", async ({ pa
   expect(smooth.to).toBe(smooth.from);
   await expect(page).toHaveURL(/#section-5$/);
   const heading = page.getByRole("heading", { name: "Section 5" });
-  await expect.poll(async () => (await heading.boundingBox())!.y).toBeLessThan(120);
+  // Settled: the window stops moving with the heading below the header.
+  const settled = () =>
+    page.evaluate(
+      () =>
+        new Promise<boolean>((done) => {
+          const y = scrollY;
+          setTimeout(() => done(scrollY === y), 200);
+        }),
+    );
+  await expect.poll(settled).toBe(true);
   expect((await heading.boundingBox())!.y).toBeGreaterThanOrEqual(0);
+  expect((await heading.boundingBox())!.y).toBeLessThan(120);
   await expect(toc.getByRole("link", { name: "Section 5" })).toHaveAttribute("aria-current", "location");
   // With reduced motion it lands at once.
   await page.emulateMedia({ reducedMotion: "reduce" });
