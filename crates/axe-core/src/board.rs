@@ -1158,7 +1158,7 @@ fn link_of(conn: &Connection, r: &str, links: &Links) -> Result<(Option<String>,
             )
         }
         "doc" => (
-            web.map(|w| format!("{w}/doc?path={}", crate::channel::pct_encode(rest))),
+            web.map(|w| crate::doc::page_url(w, rest)),
             Some("doc".into()),
         ),
         "blob" => ((links.blob)(rest), Some("file".into())),

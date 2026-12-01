@@ -1812,6 +1812,16 @@ fn store_stats(st: &State) -> Result<Response> {
     ok(200, &v)
 }
 
+/// A doc reply with its share link (`url`, the full page,
+/// [`doc::page_url`]) when the server knows its web address (`[blobs]
+/// public_url`).
+fn doc_url(st: &State, mut v: serde_json::Value, path: &str) -> serde_json::Value {
+    if let Some(w) = st.blobs.public_url.as_deref() {
+        v["url"] = doc::page_url(w, path).into();
+    }
+    v
+}
+
 /// `/api/docs` routes (the token was checked: doc reads are private too).
 fn doc_route(st: &State, req: &Request, path: &[&str]) -> Result<Response> {
     let docs = st
@@ -1825,7 +1835,8 @@ fn doc_route(st: &State, req: &Request, path: &[&str]) -> Result<Response> {
     match (req.method.as_str(), path) {
         ("GET", ["api", "docs"]) => ok(200, &docs.list(req.query("prefix"))?),
         ("GET", ["api", "docs", "file"]) => {
-            ok(200, &docs.get(need("path")?, req.query("version"))?)
+            let got = docs.get(need("path")?, req.query("version"))?;
+            ok(200, &doc_url(st, serde_json::to_value(&got)?, &got.path))
         }
         ("GET", ["api", "docs", "log"]) => ok(200, &docs.log(need("path")?)?),
         ("GET", ["api", "docs", "diff"]) => ok(
@@ -1861,7 +1872,10 @@ fn doc_route(st: &State, req: &Request, path: &[&str]) -> Result<Response> {
             };
             let actor = b.who.actor().name;
             let w = docs.put(&b.path, &body, b.base.as_deref(), &actor, &b.message)?;
-            ok(if w.changed { 201 } else { 200 }, &w)
+            ok(
+                if w.changed { 201 } else { 200 },
+                &doc_url(st, serde_json::to_value(&w)?, &w.path),
+            )
         }
         ("POST", ["api", "docs", verb @ ("attach" | "detach")]) => {
             #[derive(Deserialize)]
