@@ -5251,6 +5251,7 @@ fn runtimes_log_in_from_telegram_through_a_sealed_form() {
                 ("Paste token", "rtlogin:claude-1:token"),
                 ("Paste API key", "rtlogin:claude-1:api_key")
             ],
+            &[("Other provider…", "rtprov:claude-1")],
             &[("Cancel", "rtx:claude-1")]
         ])
     );
@@ -5391,6 +5392,7 @@ fn runtimes_log_in_from_telegram_through_a_sealed_form() {
                 ("Paste token", "rtlogin:claude-2:token"),
                 ("Paste API key", "rtlogin:claude-2:api_key")
             ],
+            &[("Other provider…", "rtprov:claude-2")],
             &[("Cancel", "rtx:claude-2")]
         ])
     );
