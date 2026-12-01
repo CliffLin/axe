@@ -19,6 +19,7 @@ import {
   type NodeSeries,
 } from "../../lib/node";
 import { getJson } from "../../lib/store";
+import { runtimeRows, type RuntimesView } from "../../lib/runtimes";
 import { timeZone } from "../../lib/local-time";
 import { Alert, EmptyState, Panel, PanelHead, Select, Skeleton, Table, Td, Th, cx } from "../ui";
 import { TimeChart } from "./node-chart";
@@ -59,6 +60,77 @@ function useNodeSeries(base: string, range: NodeRange) {
     };
   }, [base, range]);
   return state;
+}
+
+function useRuntimes(base: string) {
+  const [state, setState] = useState<{ data?: RuntimesView; error?: string } | null>(null);
+  useEffect(() => {
+    const c = new AbortController();
+    const load = () =>
+      getJson<RuntimesView>(`${base}/api/runtimes`, { signal: c.signal })
+        .then((data) => setState({ data }))
+        .catch((e) => {
+          if (!c.signal.aborted) setState((s) => ({ data: s?.data, error: String(e) }));
+        });
+    void load();
+    const timer = setInterval(load, REFRESH_MS);
+    return () => {
+      c.abort();
+      clearInterval(timer);
+    };
+  }, [base]);
+  return state;
+}
+
+/**
+ * The node's runtimes, read only: state and the one meter each line shows
+ * (share of the week, or the week's spend for a runtime billed per use).
+ * Runtimes are set up and changed from Telegram (/runtimes).
+ */
+function Runtimes({ base }: { base: string }) {
+  const state = useRuntimes(base);
+  const v = state?.data;
+  const rows = v ? runtimeRows(v) : [];
+  const meta = v?.stale
+    ? v.report_age_seconds === null || v.report_age_seconds === undefined
+      ? "no report yet"
+      : `reported ${age(v.report_age_seconds)} ago`
+    : "live";
+  return (
+    <Panel aria-label="Runtimes">
+      <PanelHead label="Runtimes" meta={meta} />
+      {state?.error && !v ? (
+        <Alert>Could not load runtimes: {state.error}</Alert>
+      ) : !v ? (
+        <Skeleton label="Loading runtimes…" lines={2} />
+      ) : rows.length === 0 ? (
+        <EmptyState>No runtime reported.</EmptyState>
+      ) : (
+        <Table>
+          <thead>
+            <tr>
+              <Th>Runtime</Th>
+              <Th>Tool</Th>
+              <Th>State</Th>
+              <Th>This week</Th>
+              <Th numeric>Running</Th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.name}>
+                <Td primary>{r.name}</Td>
+                <Td>{r.tool}</Td>
+                <Td>{r.attention ? <strong>{r.state}</strong> : r.state}</Td>
+                <Td>{r.meter}</Td>
+                <Td numeric>{r.running}</Td>
+              </tr>
+            ))}
+          </tbody>
+        </Table>
+      )}
+    </Panel>
+  );
 }
 
 /** The server, the node binary and the CLI on the node host (`node_metrics.rs`). */
@@ -308,6 +380,7 @@ export function Node({
           </Panel>
         </div>
       )}
+      <Runtimes base={base} />
     </div>
   );
 }

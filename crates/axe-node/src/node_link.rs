@@ -430,6 +430,7 @@ impl Store {
                                     | "runtime_login"
                                     | "runtime_add"
                                     | "runtime_remove"
+                                    | "runtime_check"
                             )
                         ) {
                             match &desk {

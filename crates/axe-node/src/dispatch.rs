@@ -92,6 +92,20 @@ struct Run {
     started_at: i64,
     /// The runtime's harness, whose parser reads the log.
     harness: String,
+    /// The provider login the run used, on a runtime whose logins
+    /// accumulate ([`run_provider`]).
+    provider: Option<&'static str>,
+}
+
+/// The provider login a run of `with` on runtime `rt` uses, when its
+/// logins accumulate: the model's provider, else the runtime's first (its
+/// config default). `None` on any other runtime: its one login is the
+/// runtime's.
+pub(crate) fn run_provider(rt: &runtime::Runtime, with: Option<&Use>) -> Option<&'static str> {
+    crate::harness::get(&rt.harness).filter(|h| h.accumulates())?;
+    with.and_then(|u| u.provider())
+        .map(|p| p.id)
+        .or_else(|| rt.providers().first().copied())
 }
 
 /// Progress of a bounded drain, from the first tick that saw SIGUSR1.
@@ -808,15 +822,19 @@ impl Dispatcher {
         let mut i = 0;
         while i < self.alerts.len() {
             let a = self.alerts[i].clone();
-            // The runtime recovered before the card went out: no card. A
-            // removed runtime's card always goes out.
-            if a.state != runtime::REMOVED
-                && self
-                    .runtimes
-                    .get(&a.runtime)
-                    .map(|r| r.health.state.as_str())
-                    != Some(a.state.as_str())
-            {
+            // The runtime (or its provider login) recovered before the card
+            // went out: no card. A removed runtime's card always goes out.
+            let rt = self.runtimes.get(&a.runtime);
+            let current = match &a.provider {
+                Some(p) => rt
+                    .and_then(|r| r.health.providers.get(p))
+                    .map(|s| match s.as_str() {
+                        crate::failure::OUT_OF_CREDIT => runtime::LIMITED,
+                        s => s,
+                    }),
+                None => rt.map(|r| r.health.state.as_str()),
+            };
+            if a.state != runtime::REMOVED && current != Some(a.state.as_str()) {
                 self.alerts.remove(i);
                 continue;
             }
@@ -830,13 +848,17 @@ impl Dispatcher {
                         "axe node: runtime {} turned {}: card {v}",
                         a.runtime, a.state
                     );
-                    // A login check's card, and a nearly-out card, is no
-                    // state episode of its own.
+                    // A login check's card, a nearly-out card and a
+                    // provider login's card are no runtime state episode of
+                    // their own.
                     if !matches!(
                         a.class.as_str(),
                         runtime::LOGIN_OK | runtime::LOGIN_FAILED | runtime::NEARLY_OUT
-                    ) {
-                        self.runtimes.alerted(&a.runtime, &a.state);
+                    ) && !a.credit_check()
+                        && a.provider.is_none()
+                    {
+                        let episode = runtime::alert_episode(&a.class, &a.state);
+                        self.runtimes.alerted(&a.runtime, episode);
                     }
                     self.alerts.remove(i);
                     self.alert_failed = false;
@@ -853,16 +875,23 @@ impl Dispatcher {
     }
 
     /// Records what a finished run of runtime `name` said about its login:
-    /// the latest quota, and a failure class that marks the runtime.
+    /// the latest quota (from the harness's quota source), and a failure
+    /// class that marks the runtime, or `provider`'s login on it.
     /// `started_at`: when the run read the runtime's login (Unix seconds).
     fn note_runtime(
         &mut self,
         name: &str,
+        provider: Option<&str>,
         failure: Option<&crate::failure::Failure>,
         log: &std::path::Path,
         started_at: i64,
     ) {
-        if let Some(q) = runtime::quota_from_log(log) {
+        let quota = self
+            .runtimes
+            .get(name)
+            .and_then(|r| crate::harness::get(&r.harness))
+            .and_then(|h| h.quota.read(log));
+        if let Some(q) = quota {
             // Nearly out: one card per runtime per quota window.
             if let Some(alert) = self.runtimes.set_quota(name, q) {
                 self.alerts.push(alert);
@@ -872,7 +901,10 @@ impl Dispatcher {
             return;
         };
         let backoff = crate::failure::api_backoff_seconds(1);
-        if let Some(alert) = self.runtimes.mark(name, f, backoff, now_unix(), started_at) {
+        if let Some(alert) =
+            self.runtimes
+                .mark_run(name, provider, f, backoff, now_unix(), started_at)
+        {
             self.alerts.push(alert);
         }
         if self.runtimes.managed {
@@ -1693,6 +1725,7 @@ impl Dispatcher {
             drain_aborting: false,
             started_at,
             harness: rt.harness.clone(),
+            provider: run_provider(&rt, with),
         });
         Ok(())
     }
@@ -1771,6 +1804,7 @@ impl Dispatcher {
             .flatten();
         self.note_runtime(
             &run.pick.agent.clone(),
+            run.provider,
             failure.as_ref(),
             &run.log_path,
             run.started_at,

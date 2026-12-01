@@ -80,9 +80,30 @@ export function nodeSeries(range: string, now: number) {
   };
 }
 
-/** The desk plus `GET /api/node/metrics`; returns the ranges requested. */
+/**
+ * `GET /api/runtimes`: a Claude subscription (its week), a Claude runtime
+ * on an API key that ran out of credit (its spend), a working key runtime,
+ * and Codex (no meter).
+ */
+export const runtimesView = {
+  managed: true,
+  stale: false,
+  report_age_seconds: 4,
+  runtimes: [
+    { name: "claude-1", harness: "claude-code", state: "ok", healthy: true, in_use: 2, meter: "window",
+      out_of_credit: false, quota: { window: "seven_day", utilization: 0.2, resets_at: 1796533200 } },
+    { name: "claude-2", harness: "claude-code", state: "ok", healthy: true, in_use: 1, meter: "spend",
+      out_of_credit: false, spend_7d: 1.837, providers: [{ id: "deepseek", state: "ok" }] },
+    { name: "claude-3", harness: "claude-code", state: "limited", healthy: false, until: null, in_use: 0,
+      meter: "spend", out_of_credit: true, spend_7d: 12 },
+    { name: "codex-1", harness: "codex", state: "ok", healthy: true, in_use: 0, meter: "none", out_of_credit: false },
+  ],
+};
+
+/** The desk plus `GET /api/node/metrics` and `GET /api/runtimes`; returns the ranges requested. */
 export async function mockNode(page: Page, empty = false) {
   await mockDesk(page);
+  await page.route("http://axe.test/api/runtimes", (route: Route) => route.fulfill({ json: runtimesView }));
   const ranges: string[] = [];
   await page.route("http://axe.test/api/node/metrics**", (route: Route) => {
     const range = new URL(route.request().url()).searchParams.get("range") || "1h";

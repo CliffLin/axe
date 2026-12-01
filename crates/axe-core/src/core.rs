@@ -79,6 +79,11 @@ pub trait Axe: Send + Sync + 'static {
     fn runtime_remove(&self, _runtime: &str) -> Result<String> {
         anyhow::bail!("runtime changes need an axe server")
     }
+    /// Checks node runtime `runtime`'s login now
+    /// (`runtime::Registry::check_now`); the outcome comes back as a card.
+    fn runtime_check(&self, _runtime: &str) -> Result<()> {
+        anyhow::bail!("runtime checks need an axe server")
+    }
 
     // Queries.
 

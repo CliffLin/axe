@@ -704,3 +704,31 @@ fn rename_keeps_id_cost_trajectory_and_links() {
     // The dropped goal kept its own history under its new name.
     assert_eq!(goal::get(&c, "h-dropped").unwrap().state, "dropped");
 }
+
+/// Runtime meter (harness G5): a runtime billed per use shows `$ this
+/// week`, the spend of every task and bot run that ended on it in the last
+/// 7 days. Older runs and runs with unknown usage add nothing.
+#[test]
+fn runtime_spend_sums_the_last_seven_days_per_runtime() {
+    let (_dir, mut c) = setup();
+    let t = now();
+    let id = task(&mut c, None).unwrap();
+    task_run(&c, 1, id, t - DAY, 1.25);
+    task_run(&c, 2, id, t - 8 * DAY, 100.0);
+    bot_run(&c, 3, 1, t - 2 * DAY, 0.5, &[]);
+    c.execute(
+        "INSERT INTO runs (id, task_id, project, agent, mode, session_id, claim, started_at,
+           ended_at, log_path)
+         VALUES (4, ?1, 'p', 'claude-2', 'fresh', 's', 'c', ?2, ?2, 'x')",
+        params![id, ts(t - DAY)],
+    )
+    .unwrap();
+    c.execute("UPDATE runs SET agent='claude-2' WHERE id=1", [])
+        .unwrap();
+    c.execute("UPDATE bot_runs SET agent='claude-2' WHERE id=3", [])
+        .unwrap();
+    let spend = usage::runtime_spend(&c, t - 7 * DAY).unwrap();
+    assert!((spend["claude-2"] - 1.75).abs() < 1e-9, "{spend:?}");
+    assert_eq!(spend.get("claude"), None, "run 2 is older than a week");
+    assert!(usage::runtime_spend(&c, t).unwrap().is_empty());
+}

@@ -23,6 +23,57 @@ pub enum Providers {
     Table,
 }
 
+/// Where a harness's quota window comes from, if it reports one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuotaSource {
+    /// Claude Code's `rate_limit_event` lines in a run's log
+    /// ([`crate::runtime::quota_from_log`]).
+    RateLimitEvent,
+    /// The CLI reports no quota window.
+    None,
+}
+
+impl QuotaSource {
+    /// The latest quota report in the run log at `log`.
+    pub fn read(&self, log: &std::path::Path) -> Option<serde_json::Value> {
+        match self {
+            QuotaSource::RateLimitEvent => crate::runtime::quota_from_log(log),
+            QuotaSource::None => None,
+        }
+    }
+}
+
+/// The one number a runtime's line shows (store doc
+/// harvis/research/20261201-open-harness-runtimes.md, section 4.2): the
+/// share of a subscription's week, the week's spend of a runtime billed
+/// per use, or nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Meter {
+    /// `20% of week`, from the quota window ([`QuotaSource`]).
+    Window,
+    /// `$1.84 this week`, from axe's own cost records.
+    Spend,
+    None,
+}
+
+impl Meter {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Meter::Window => "window",
+            Meter::Spend => "spend",
+            Meter::None => "none",
+        }
+    }
+
+    /// A reported meter (`window`, `spend`, `none`).
+    pub fn parse(s: &str) -> Option<Meter> {
+        [Meter::Window, Meter::Spend, Meter::None]
+            .into_iter()
+            .find(|m| m.as_str() == s)
+    }
+}
+
 /// An API shape a provider-table row serves ([`crate::provider::Provider`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Endpoint {
@@ -61,6 +112,13 @@ pub struct Harness {
     pub default_login: &'static str,
     /// Who serves its models, and so how its logins add up.
     pub providers: Providers,
+    /// Where its quota window comes from.
+    pub quota: QuotaSource,
+    /// The meter of a runtime on the harness's own subscription login (web
+    /// sign-in, setup token, device code). A runtime on an API key or a
+    /// provider key is billed per use: [`Meter::Spend`]
+    /// ([`Harness::meter_of`]).
+    pub meter: Meter,
     /// Exits 0 while logged in.
     pub probe: &'static [&'static str],
     /// How a runtime can be logged in from a sealed form or a relayed
@@ -130,6 +188,8 @@ pub const HARNESSES: &[Harness] = &[
         // Anthropic by its own logins, or one provider-table row through
         // the provider's Anthropic-Messages endpoint (`Runtime::env`).
         providers: Providers::Fixed("anthropic", Some(Endpoint::Anthropic)),
+        quota: QuotaSource::RateLimitEvent,
+        meter: Meter::Window,
         probe: &["claude", "auth", "status"],
         // `claude auth login` prints a claude.ai URL and reads the code the
         // page shows from stdin (relayed from a sealed form); Claude Code
@@ -211,6 +271,10 @@ pub const HARNESSES: &[Harness] = &[
         login_env: &[("CODEX_HOME", "")],
         default_login: "~/.codex",
         providers: Providers::Fixed("openai", None),
+        // Codex reports no window; its API key login goes through the CLI's
+        // own login, so axe cannot tell it from a device code login.
+        quota: QuotaSource::None,
+        meter: Meter::None,
         probe: &["codex", "login", "status"],
         // `codex login --with-api-key` reads the key on stdin;
         // `codex login --device-auth` prints a URL and a code.
@@ -258,6 +322,16 @@ impl Harness {
     pub fn accumulates(&self) -> bool {
         self.providers == Providers::Table
     }
+
+    /// The meter of a runtime of this harness: a key login (an API key or
+    /// a provider key, `key`) or a provider-table harness is billed per use
+    /// ([`Meter::Spend`]); a subscription login has the row's meter.
+    pub fn meter_of(&self, key: bool) -> Meter {
+        match key || self.accumulates() {
+            true => Meter::Spend,
+            false => self.meter,
+        }
+    }
 }
 
 /// The harness named `name`.
@@ -285,6 +359,8 @@ const TEST_HARNESSES: &[Harness] = &[Harness {
     login_env: &[("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data")],
     default_login: "~/.keys-test",
     providers: Providers::Table,
+    quota: QuotaSource::None,
+    meter: Meter::Spend,
     probe: &[],
     logins: &[("api_key", None, "API key")],
     login_checks: &[],

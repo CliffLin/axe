@@ -118,7 +118,8 @@ const WEB_GROUP: &str = "A sign-in link goes only to my private chat: send /web 
 /// `rtlogin:<runtime>` its login methods, `rtlogin:<runtime>:<method>` start
 /// that login, `rtx:<runtime>` cancel a login (a new account that never
 /// logged in is dropped), `rtrm:<runtime>` confirm a removal (A6),
-/// `rtrm!:<runtime>` remove, `rtroute` the routing view (R1, read only) and
+/// `rtrm!:<runtime>` remove, `rtroute` the routing view (R1, read only),
+/// `rtcheck:<runtime>` check a login now (out of credit: after a top-up) and
 /// `rtdone` close a card. On a screen a press edits it in place; on a card it
 /// replies with the screen. Routing has no buttons of its own: the owner
 /// asks the bot in free text.
@@ -132,6 +133,7 @@ const REMOVE_BUTTON: &str = "rtrm:";
 const REMOVE_CONFIRM: &str = "rtrm!:";
 const ROUTING_BUTTON: &str = "rtroute";
 const DONE_BUTTON: &str = "rtdone";
+const CHECK_BUTTON: &str = "rtcheck:";
 /// Buttons of the retired mixed `/runtimes` row (primary, backup, no
 /// backup, cancel a removal): a press on an old message only gets a toast.
 const RETIRED_BUTTONS: &[&str] = &["rtpri:", "rtbak:", "rtbak-", "rtrm-"];
@@ -156,6 +158,8 @@ enum RuntimePress<'a> {
     CancelLogin(&'a str),
     Remove(&'a str),
     Confirm(&'a str),
+    /// Check a login now: a passing check ends out of credit.
+    Check(&'a str),
     Routing,
     Done,
     Retired,
@@ -175,6 +179,9 @@ impl<'a> RuntimePress<'a> {
         }
         if let Some(n) = data.strip_prefix(ACCOUNT_BUTTON) {
             return Some(RuntimePress::Account(n));
+        }
+        if let Some(n) = data.strip_prefix(CHECK_BUTTON) {
+            return Some(RuntimePress::Check(n));
         }
         if let Some(n) = data.strip_prefix(LOGIN_CANCEL) {
             return Some(RuntimePress::CancelLogin(n));
@@ -268,6 +275,13 @@ fn account_screen(r: &Routing, a: &Account, c: &Clock) -> Screen {
     if r.managed && can_login && a.state == crate::runtime::NEEDS_LOGIN {
         rows.push(vec![button("Log in", format!("{LOGIN_BUTTON}{}", a.name))]);
     }
+    let credit = a.out_of_credit
+        || a.providers
+            .iter()
+            .any(|(_, s)| s == crate::failure::OUT_OF_CREDIT);
+    if r.managed && credit {
+        rows.push(vec![button("Check", format!("{CHECK_BUTTON}{}", a.name))]);
+    }
     if r.managed {
         rows.push(vec![button(
             "Remove…",
@@ -341,8 +355,10 @@ fn routing_screen(r: &Routing, me: &str, c: &Clock) -> Screen {
 /// closes when the account works again (`flags.runtime_alert`) rather than
 /// a one-off outcome (`flags.runtime_ready`).
 fn card_buttons(a: &Value, r: &Routing) -> (Vec<(String, String)>, bool) {
+    use crate::failure::OUT_OF_CREDIT;
     use crate::runtime::{
-        ADD_REMOVED, DEGRADED, LIMITED, LOGIN_FAILED, LOGIN_OK, NEARLY_OUT, NEEDS_LOGIN, REMOVED,
+        ADD_REMOVED, CREDIT_FAILED, CREDIT_OK, DEGRADED, LIMITED, LOGIN_FAILED, LOGIN_OK,
+        NEARLY_OUT, NEEDS_LOGIN, REMOVED,
     };
     let name = a["runtime"].as_str().unwrap_or_default();
     let harness = a["harness"].as_str().unwrap_or_default();
@@ -363,6 +379,13 @@ fn card_buttons(a: &Value, r: &Routing) -> (Vec<(String, String)>, bool) {
             true,
         ),
         (Some(LOGIN_FAILED), _) => (vec![done()], false),
+        (Some(CREDIT_OK), _) => (vec![], false),
+        (Some(CREDIT_FAILED), _) => (vec![done()], false),
+        // Out of credit (402): the owner tops up, then checks (no end time).
+        (Some(OUT_OF_CREDIT), _) => (
+            vec![button("Check", format!("{CHECK_BUTTON}{name}")), runtimes()],
+            true,
+        ),
         (Some(ADD_REMOVED), _) => (vec![button("Add account", NEW_BUTTON), done()], false),
         (_, Some(NEEDS_LOGIN)) => (
             vec![
@@ -866,9 +889,17 @@ impl Gateway {
     /// state change, a nearly-out card), for a login started elsewhere (the
     /// CLI) or too long ago, and when that bot is gone.
     fn login_origin(&self, a: &Value) -> Option<(String, i64)> {
-        use crate::runtime::{ADD_REMOVED, LOGIN_FAILED, LOGIN_OK};
+        use crate::runtime::{ADD_REMOVED, CREDIT_FAILED, CREDIT_OK, LOGIN_FAILED, LOGIN_OK};
         let class = a["class"].as_str()?;
-        if ![LOGIN_OK, LOGIN_FAILED, ADD_REMOVED].contains(&class) {
+        if ![
+            LOGIN_OK,
+            LOGIN_FAILED,
+            ADD_REMOVED,
+            CREDIT_OK,
+            CREDIT_FAILED,
+        ]
+        .contains(&class)
+        {
             return None;
         }
         let runtime = a["runtime"].as_str()?;
@@ -1565,16 +1596,33 @@ impl Gateway {
             | RuntimePress::Menu(_)
             | RuntimePress::Add(_)
             | RuntimePress::New
+            | RuntimePress::Check(_)
             | RuntimePress::Retired => screen || card,
             _ => screen,
         };
         if !ours {
             return Ok(false);
         }
+        // A check answers with a toast; its outcome comes back as a card
+        // (a passing one closes the out-of-credit card in place).
+        let toast = match press {
+            RuntimePress::Retired => Some(RETIRED_TOAST.to_string()),
+            RuntimePress::Check(name) => Some(match store.runtime_check(name) {
+                Ok(()) => {
+                    self.login_started(name, &b.name(), chat);
+                    format!("Checking {}…", routing::display(name))
+                }
+                Err(e) => format!("The check did not start: {e:#}")
+                    .chars()
+                    .take(190)
+                    .collect(),
+            }),
+            _ => None,
+        };
         if let Some(qid) = query {
             let mut p = json!({"callback_query_id": qid});
-            if press == RuntimePress::Retired {
-                p["text"] = json!(RETIRED_TOAST);
+            if let Some(t) = &toast {
+                p["text"] = json!(t);
             }
             if let Err(e) = b.api.call("answerCallbackQuery", &p) {
                 eprintln!("telegram: bot {}: {e}", b.name());
@@ -1595,7 +1643,7 @@ impl Gateway {
             }
         };
         let next: Screen = match press {
-            RuntimePress::Retired => return Ok(true),
+            RuntimePress::Retired | RuntimePress::Check(_) => return Ok(true),
             RuntimePress::Done => {
                 store.claim_close(stored.id, &stored.text, "done")?;
                 self.clear_buttons(b, chat, tg_msg);
@@ -2017,6 +2065,10 @@ impl Gateway {
                 }
             }
         }
+        // A passing check after a top-up: the closed cards say it all.
+        if a["class"] == crate::runtime::CREDIT_OK {
+            return Ok(json!({"sent": false, "reason": "its out-of-credit cards closed"}));
+        }
         let r = store.routing()?;
         let clock = Clock::new(&store.bot_timezone(&name).unwrap_or_default(), now());
         let text = crate::runtime_views::alert_text(a, &r, Some(&name), &clock);
@@ -2040,6 +2092,10 @@ impl Gateway {
         }
         if let (true, Some(w)) = (nearly, window) {
             store.set_flag(id, "$.nearly_out", json!(w))?;
+        }
+        // A provider login's card closes with that login, not the runtime.
+        if let (true, Some(p)) = (state_card, a["provider"].as_str()) {
+            store.set_flag(id, "$.provider", json!(p))?;
         }
         Ok(json!({"sent": true, "bot": name, "id": id}))
     }
@@ -3103,6 +3159,16 @@ fn runtime_cards(b: &TgBot, store: &dyn Axe) -> Result<()> {
             continue;
         };
         let listed = list.iter().find(|r| r["name"] == name.as_str());
+        if let (Some(p), Some(r)) = (m.flags["provider"].as_str(), listed) {
+            let out = r["providers"].as_array().is_some_and(|l| {
+                l.iter()
+                    .any(|x| x["id"] == p && x["state"] == crate::failure::OUT_OF_CREDIT)
+            });
+            if !out {
+                close_runtime_card(b, store, &m, &name, Closed::Ok)?;
+            }
+            continue;
+        }
         if let (Some(w), Some(r)) = (m.flags["nearly_out"].as_i64(), listed) {
             let reported = r["quota"]["resets_at"].as_i64().unwrap_or(w);
             if now() >= w || reported > w {
@@ -4276,6 +4342,114 @@ mod tests {
                 check(&s),
                 "Claude 2 was not added: no login came within 70 minutes.\nNothing was added; \
                  add it again from Runtimes."
+            );
+        }
+
+        /// One meter slot per line (store doc
+        /// harvis/research/20261201-open-harness-runtimes.md, section 4.2):
+        /// a Claude subscription shows its week as before, a key runtime
+        /// its spend, Codex nothing; out of credit (402) is a state with a
+        /// Check button and no end time.
+        #[test]
+        fn meters_and_out_of_credit() {
+            let c = clock();
+            let mut key = rt("claude-2", "ok", Some(0.5), 1);
+            key["meter"] = json!("spend");
+            key["spend_7d"] = json!(1.837);
+            let mut broke = rt("claude-3", "limited", None, 0);
+            broke["meter"] = json!("spend");
+            broke["until"] = Value::Null;
+            broke["out_of_credit"] = json!(true);
+            broke["spend_7d"] = json!(12.0);
+            let r = routing(
+                vec![
+                    rt("claude-1", "ok", Some(0.2), 2),
+                    key,
+                    rt("codex-1", "ok", None, 0),
+                    broke,
+                ],
+                &[bot("tn-cos", "claude-3", None, "active")],
+                &[],
+            );
+            let s = accounts_screen(&r, &c);
+            assert_eq!(
+                check(&s),
+                "Runtimes\n! Claude 3 is out of credit.\n\
+                 Claude 1   working · 20% of week · 2 running\n\
+                 Claude 2   working · $1.84 this week · 1 running\n\
+                 Codex 1    working · idle\n\
+                 Claude 3   out of credit"
+            );
+            assert_eq!(labels(&s.1)[0], ["Claude 1", "Claude 2", "Codex 1"]);
+            assert_eq!(labels(&s.1)[1], ["Claude 3 !"]);
+            // A2: the spend, and Check while out of credit.
+            let s = account_screen(&r, r.account("claude-3").unwrap(), &c);
+            assert_eq!(
+                check(&s),
+                "Claude 3 · Claude\n\
+                 Out of credit. $12.00 spent this week. Top up, then tap Check.\n\
+                 Running now: 0"
+            );
+            assert_eq!(labels(&s.1), [vec!["Check"], vec!["Remove…"], vec!["Back"]]);
+            assert_eq!(data(&s.1)[0], "rtcheck:claude-3");
+            let s = account_screen(&r, r.account("claude-2").unwrap(), &c);
+            assert_eq!(
+                check(&s),
+                "Claude 2 · Claude\nWorking. $1.84 spent this week.\nRunning now: 1"
+            );
+            assert_eq!(labels(&s.1), [vec!["Remove…"], vec!["Back"]]);
+            // The subscription's detail is unchanged.
+            assert_eq!(
+                check(&account_screen(&r, r.account("claude-1").unwrap(), &c))
+                    .lines()
+                    .nth(1),
+                Some("Working. 20% of week used, resets Sun 05:00.")
+            );
+            // The card: sent on the first 402, Check and Runtimes, a state
+            // card (it closes when the runtime works again).
+            let a = json!({"runtime": "claude-3", "harness": "claude-code", "state": "limited",
+                "class": "out_of_credit", "message": "Insufficient Balance", "until": null});
+            let text = crate::runtime_views::alert_text(&a, &r, Some("tn-cos"), &c);
+            assert_eq!(
+                text,
+                "Claude 3 is out of credit. Top up, then tap Check.\n\
+                 Meanwhile: tn-cos waits (no backup)."
+            );
+            let (buttons, state_card) = card_buttons(&a, &r);
+            assert!(state_card);
+            assert_eq!(
+                buttons,
+                [
+                    button("Check", "rtcheck:claude-3"),
+                    button("Runtimes", "runtimes")
+                ]
+            );
+            // One provider's login on a runtime that holds several.
+            let mut p = a.clone();
+            p["provider"] = json!("deepseek");
+            assert_eq!(
+                crate::runtime_views::alert_text(&p, &r, Some("tn-cos"), &c),
+                "Claude 3: DeepSeek is out of credit. Top up, then tap Check."
+            );
+            // A check that fails says so; one that passes sends nothing new
+            // (the card closes: "Claude 3 works again.").
+            let f = json!({"runtime": "claude-3", "harness": "claude-code", "state": "limited",
+                "class": "credit_failed", "message": "401 invalid key"});
+            assert_eq!(
+                crate::runtime_views::alert_text(&f, &r, Some("tn-cos"), &c),
+                "Claude 3 is still out of credit: the check didn't pass.\n\
+                 The check said: 401 invalid key"
+            );
+            assert_eq!(
+                card_buttons(&f, &r),
+                (vec![button("Done", "rtdone")], false)
+            );
+            let ok = json!({"runtime": "claude-3", "harness": "claude-code", "state": "ok",
+                "class": "credit_ok", "message": ""});
+            assert_eq!(card_buttons(&ok, &r), (vec![], false));
+            assert_eq!(
+                RuntimePress::parse("rtcheck:claude-3"),
+                Some(RuntimePress::Check("claude-3"))
             );
         }
 

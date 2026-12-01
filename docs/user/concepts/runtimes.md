@@ -24,16 +24,22 @@ harness's defaults, and the run's rule reads `rule:N (...) failover (...)`
 (`Dispatcher::failover` in `dispatch.rs`); a task pin (`--agent`) never fails
 over. A stored session resumes on its own
 runtime while it is healthy; sessions recorded before runtimes resolve to the
-runtime on the default login. Quota, login and provider failures
+runtime on the default login. Quota, credit, login and provider failures
 (`failure.rs`) mark the runtime limited, needs_login or degraded
-(`<name>/state.json`); a needs_login runtime is probed with `claude auth
+(`<name>/state.json`); out of credit (HTTP 402) is limited with no end time
+and lasts until a login check passes (*Check* on its card), and on a
+runtime that holds several provider keys it marks only that provider's
+login (`Registry::mark_run`); a needs_login runtime is probed with `claude auth
 status` / `codex login status` until it passes; a runtime on a provider
 key is probed with that provider's free key check instead (see Providers). A runtime with no
 `state.json` yet (never checked) needs its login probe to pass before it
 takes a run (no card); one that never passed a login and never failed a run
 shows as "not logged in". The node reports each
-runtime's state, last failure and quota with its admission report, never a
-login directory or credential: `axe runtimes list`, `GET /api/runtimes` and the
+runtime's state, last failure, quota and meter with its admission report,
+never a login directory or credential: the meter (`harness::Meter`) is the
+week's share for a subscription login, the last 7 days' spend
+(`spend_7d`, added by the server from its cost records) for an API key or
+provider key, or none (Codex); `axe runtimes list`, `GET /api/runtimes` and the
 Telegram owner command `/runtimes` show them, and a runtime turning limited
 or needs_login, or its weekly quota reaching 80%, sends the owner one card
 (`[telegram] ops_bot`, default the first bot; see
