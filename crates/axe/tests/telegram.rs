@@ -4186,7 +4186,10 @@ fn runtime_cards_close_once_the_runtime_is_ok() {
     let v = alert("claude-1", "claude-code", "ok", "login_ok");
     assert_eq!(v["sent"], true, "{v}");
     let ok = rig.sent_to(OWNER).pop().unwrap();
-    assert_eq!(ok["text"], "Claude 1 is ready. It shares the Claude work.");
+    assert_eq!(
+        ok["text"],
+        "Claude 1 is ready for all bots and tasks. It shares the Claude work."
+    );
     assert_eq!(
         keyboard_of(&ok),
         kb(&[&[("Routing →", "rtroute"), ("Done", "rtdone")]])
@@ -4839,10 +4842,23 @@ fn runtimes_log_in_from_telegram_through_a_sealed_form() {
     // The stored login is checked at once, not at the next periodic probe:
     // the runtime is ok and the owner gets its card.
     wait_for("the login check card", 20, || {
-        rig.sent_to(OWNER)
-            .iter()
-            .any(|p| p["text"] == "Claude 1 is ready. It shares the Claude work.")
+        rig.sent_to(OWNER).iter().any(|p| {
+            p["text"] == "Claude 1 is ready for all bots and tasks. It shares the Claude work."
+        })
     });
+    // It comes from aux, where the login started, not from the ops bot cos.
+    let senders = |text: &str| -> Vec<String> {
+        rig.stub
+            .calls("sendMessage")
+            .into_iter()
+            .filter(|c| c.params["text"] == text && c.params["chat_id"] == OWNER)
+            .map(|c| c.token)
+            .collect()
+    };
+    assert_eq!(
+        senders("Claude 1 is ready for all bots and tasks. It shares the Claude work."),
+        vec![AUX_TOKEN.to_string()]
+    );
     let state: Value =
         serde_json::from_slice(&std::fs::read(reg.join("claude-1/state.json")).unwrap()).unwrap();
     assert_eq!(
@@ -4981,6 +4997,44 @@ fn runtimes_log_in_from_telegram_through_a_sealed_form() {
         .starts_with("Claude 1 · Claude\nWorking."));
     assert!(reg.join("claude-1").exists());
     assert!(rig.message_wakes().is_empty(), "no bot was woken");
+
+    // With a login of claude-1 started in aux, a card no login started (the
+    // account needs a login) still goes through the ops bot cos; that
+    // login's own result goes to aux.
+    let sent = rig.sent_to(OWNER).len();
+    press_on(124, list2_tg, "rtlogin:claude-1:token");
+    wait_for("the second form", 20, || rig.sent_to(OWNER).len() > sent);
+    let alert = |class: &str, state: &str| {
+        post(
+            &rig,
+            "/api/dispatcher/runtime-alert",
+            json!({"runtime":"claude-1","harness":"claude-code","state":state,
+                   "class":class,"message":"","until":null}),
+        )
+    };
+    let v = alert("auth_invalid", "needs_login");
+    assert_eq!(
+        (&v["sent"], &v["bot"]),
+        (&json!(true), &json!("cos")),
+        "{v}"
+    );
+    assert_eq!(
+        senders("Claude 1 needs a new login.\nMeanwhile: tasks wait."),
+        vec![TG_TOKEN.to_string()]
+    );
+    let v = alert("login_failed", "needs_login");
+    assert_eq!(
+        (&v["sent"], &v["bot"]),
+        (&json!(true), &json!("aux")),
+        "{v}"
+    );
+    // Taken once: the next result, with no login started, is the ops bot's.
+    let v = alert("login_failed", "needs_login");
+    assert_eq!(
+        (&v["sent"], &v["bot"]),
+        (&json!(true), &json!("cos")),
+        "{v}"
+    );
 
     // Runtime login forms come only from the owner's Telegram.
     let r = ureq::post(&format!("{}/api/forms", rig.srv().url))
@@ -5791,9 +5845,9 @@ fn runtimes_log_in_first_and_routing_is_view_only() {
     rig.stub.wait_confirmed(104);
     // The login result (A5): aux runs on it, so it is in use at once.
     wait_for("the login check card", 30, || {
-        rig.sent_to(OWNER)
-            .iter()
-            .any(|p| p["text"] == "Claude 1 is ready. It shares the Claude work.")
+        rig.sent_to(OWNER).iter().any(|p| {
+            p["text"] == "Claude 1 is ready for all bots and tasks. It shares the Claude work."
+        })
     });
     assert!(reg.join("claude-1/home/.credentials.json").is_file());
     wait_for("claude-1 ok", 20, || {
@@ -5853,7 +5907,7 @@ fn runtimes_log_in_first_and_routing_is_view_only() {
     wait_for("the codex card", 30, || {
         rig.sent_to(OWNER).iter().any(|p| {
             p["text"]
-                == "Codex 1 is ready.\nNot used yet. To use it, tell me (e.g. \"give cos \
+                == "Codex 1 is ready for all bots and tasks.\nNot used yet. To use it, tell me (e.g. \"give aux \
                     Codex 1 as backup\"); Routing shows the result."
         })
     });

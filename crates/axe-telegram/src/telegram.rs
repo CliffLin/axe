@@ -633,7 +633,24 @@ pub struct Gateway {
     bots: HashMap<String, Arc<TgBot>>,
     /// The bot that sends runtime cards (`telegram.ops_bot`).
     ops: Option<String>,
+    /// Logins the owner started from a bot's chat (Add account, or a login
+    /// method), by runtime. That login's result card goes there instead of
+    /// through the ops bot ([`Gateway::runtime_alert`]).
+    logins: Mutex<HashMap<String, Login>>,
 }
+
+/// Where a login started: the bot and chat of the press, and when.
+#[derive(Debug, Clone)]
+struct Login {
+    bot: String,
+    chat: i64,
+    at: i64,
+}
+
+/// How long a started login keeps its chat: the longest a result can take
+/// (an Add with no login is dropped after `runtime::ADD_LOGIN_WAIT`), plus
+/// slack for the node's report.
+const LOGIN_CHAT_TTL: i64 = crate::runtime::ADD_LOGIN_WAIT + 600;
 
 /// How often the retro send checks whether a bot's slot came.
 const RETRO_TICK: Duration = Duration::from_secs(10);
@@ -824,7 +841,47 @@ impl Gateway {
             poll_timeout: cfg.poll_timeout,
             bots,
             ops,
+            logins: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Notes that the owner started a login of `runtime` in bot `bot`'s
+    /// `chat`, so its result card goes there.
+    fn login_started(&self, runtime: &str, bot: &str, chat: i64) {
+        let at = now();
+        let mut l = self.logins.lock().unwrap_or_else(|e| e.into_inner());
+        l.retain(|_, s| at - s.at < LOGIN_CHAT_TTL);
+        l.insert(
+            runtime.to_string(),
+            Login {
+                bot: bot.to_string(),
+                chat,
+                at,
+            },
+        );
+    }
+
+    /// The bot and chat that started the login alert `a` reports on, taken
+    /// (a result goes there once). None for an alert no login started (a
+    /// state change, a nearly-out card), for a login started elsewhere (the
+    /// CLI) or too long ago, and when that bot is gone.
+    fn login_origin(&self, a: &Value) -> Option<(String, i64)> {
+        use crate::runtime::{ADD_REMOVED, LOGIN_FAILED, LOGIN_OK};
+        let class = a["class"].as_str()?;
+        if ![LOGIN_OK, LOGIN_FAILED, ADD_REMOVED].contains(&class) {
+            return None;
+        }
+        let runtime = a["runtime"].as_str()?;
+        let s = self
+            .logins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(runtime)?;
+        if now() - s.at >= LOGIN_CHAT_TTL {
+            return None;
+        }
+        let b = self.bot(&s.bot).ok()?;
+        Some((b.name(), s.chat))
     }
 
     /// The Telegram bot that talks for axe bot `name`; also found by its
@@ -1550,7 +1607,10 @@ impl Gateway {
             RuntimePress::New => add_screen(),
             // A bot with no runtime yet starts on its first login (the action).
             RuntimePress::Add(harness) => match store.runtime_add(actor, harness, Some(&me)) {
-                Ok(name) => login_screen(&name, harness),
+                Ok(name) => {
+                    self.login_started(&name, &me, chat);
+                    login_screen(&name, harness)
+                }
                 Err(e) => {
                     let (text, rows) = accounts_screen(&r, &clock);
                     let p = routing::provider(harness);
@@ -1564,12 +1624,16 @@ impl Gateway {
                 login_screen(name, &harness)
             }
             RuntimePress::Login(name, method) => {
-                let text = store.runtime_login(&me, name, method).unwrap_or_else(|e| {
-                    format!(
+                let text = match store.runtime_login(&me, name, method) {
+                    Ok(text) => {
+                        self.login_started(name, &me, chat);
+                        text
+                    }
+                    Err(e) => format!(
                         "The login of {} did not start: {e:#}",
                         routing::display(name)
-                    )
-                });
+                    ),
+                };
                 (text, vec![vec![button("Back", RUNTIMES_BUTTON)]])
             }
             // A new account that never logged in is dropped; an account
@@ -1895,26 +1959,37 @@ impl Gateway {
 
     /// Sends the owner one card for a runtime alert (`runtime::Alert`) from
     /// the ops bot, in the owner's private chat when the bot may write there
-    /// (store doc section A7; a login check's outcome is A5). An alert of an
-    /// ok runtime (a login that works) closes that runtime's open cards
-    /// first ([`close_runtime_card`]). A nearly-out alert goes out once per
-    /// quota window: not while that window's card is open.
+    /// (store doc section A7; a login check's outcome is A5). The result of
+    /// a login the owner started from a bot's chat (`/runtimes` Add account
+    /// or a login method) goes to that chat, from that bot, instead. An
+    /// alert of an ok runtime (a login that works) closes that runtime's
+    /// open cards first, whichever bot sent them ([`close_runtime_card`]).
+    /// A nearly-out alert goes out once per quota window: not while that
+    /// window's card is open.
     pub fn runtime_alert(&self, store: &dyn Axe, a: &Value) -> Result<Value> {
-        let Some(name) = self
-            .ops
-            .as_deref()
-            .and_then(|o| self.bot(o).ok())
-            .map(|b| b.name())
-        else {
-            return Ok(json!({"sent": false, "reason": "no telegram bot to send runtime cards"}));
+        let (name, chat) = match self.login_origin(a) {
+            Some((name, chat)) => (name, Some(chat)),
+            None => {
+                let Some(name) = self
+                    .ops
+                    .as_deref()
+                    .and_then(|o| self.bot(o).ok())
+                    .map(|b| b.name())
+                else {
+                    return Ok(
+                        json!({"sent": false, "reason": "no telegram bot to send runtime cards"}),
+                    );
+                };
+                let chat = self
+                    .bot(&name)?
+                    .chats
+                    .contains(&self.owner)
+                    .then_some(self.owner);
+                (name, chat)
+            }
         };
         // The bot exists once it was created; until then the node retries.
         store.bot_id(&name)?;
-        let chat = self
-            .bot(&name)?
-            .chats
-            .contains(&self.owner)
-            .then_some(self.owner);
         let runtime = a["runtime"].as_str().unwrap_or_default();
         let nearly = a["class"] == crate::runtime::NEARLY_OUT;
         let window = a["quota"]["resets_at"].as_i64().or(a["until"].as_i64());
@@ -1930,10 +2005,15 @@ impl Gateway {
             }
         }
         if a["state"] == crate::runtime::OK && !nearly {
-            let b = self.bot(&name)?;
-            for m in store.open_runtime_cards(&name)? {
-                if card_runtime(&m).as_deref() == Some(runtime) {
-                    close_runtime_card(b, store, &m, runtime, Closed::Ok)?;
+            // A bot not created yet has no cards.
+            for b in self.bots.values() {
+                let Ok(open) = store.open_runtime_cards(&b.name()) else {
+                    continue;
+                };
+                for m in open {
+                    if card_runtime(&m).as_deref() == Some(runtime) {
+                        close_runtime_card(b, store, &m, runtime, Closed::Ok)?;
+                    }
                 }
             }
         }
@@ -4154,7 +4234,7 @@ mod tests {
             let s = card(&r, "claude-2", "login_ok", "ok", "");
             assert_eq!(
                 check(&s),
-                "Claude 2 is ready.\nNot used yet. To use it, tell me (e.g. \"give tn-cos \
+                "Claude 2 is ready for all bots and tasks.\nNot used yet. To use it, tell me (e.g. \"give tn-cos \
                  Claude 2 as backup\"); Routing shows the result."
             );
             assert_eq!(labels(&s.1), [vec!["Routing →", "Done"]]);
@@ -4169,7 +4249,7 @@ mod tests {
             );
             assert_eq!(
                 card(&used, "claude-2", "login_ok", "ok", "").0,
-                "Claude 2 is ready. It shares the Claude work."
+                "Claude 2 is ready for all bots and tasks. It shares the Claude work."
             );
             let s = card(&r, "claude-2", "login_failed", "removed", "invalid token");
             assert_eq!(

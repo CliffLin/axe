@@ -606,7 +606,10 @@ pub fn alert_text(a: &Value, r: &Routing, me: Option<&str>, c: &Clock) -> String
             format!("{head}.\nNothing moves yet.")
         }
         (Some(LOGIN_OK), _) => match r.used(name, harness) {
-            true => format!("{n} is ready. It shares the {} work.", provider(harness)),
+            true => format!(
+                "{n} is ready for all bots and tasks. It shares the {} work.",
+                provider(harness)
+            ),
             false => {
                 let example = r
                     .bots
@@ -616,7 +619,7 @@ pub fn alert_text(a: &Value, r: &Routing, me: Option<&str>, c: &Clock) -> String
                     .map(|b| format!(" (e.g. \"give {} {n} as backup\")", b.name))
                     .unwrap_or_default();
                 format!(
-                    "{n} is ready.\nNot used yet. To use it, tell me{example}; Routing shows \
+                    "{n} is ready for all bots and tasks.\nNot used yet. To use it, tell me{example}; Routing shows \
                      the result."
                 )
             }

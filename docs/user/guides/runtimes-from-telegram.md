@@ -57,7 +57,8 @@ replies with the result (the bot protocol's "Routing (free text)",
 and Backup buttons only answer that they are retired.
 
 **Cards.** The ops bot (`[telegram] ops_bot`, default the first bot) sends
-you one card when an account needs a login or is out of quota, saying what
+you one card when an account needs a login or is out of quota (the result
+of a login you started goes to that chat instead; see below), saying what
 moved and what waits meanwhile, with *Log in*, *Routing →* (when something
 waits) and *Runtimes* (`Gateway::runtime_alert`, `runtime_views::alert_text`).
 A weekly quota at or above 80% (`routing::NEARLY_OUT`) sends one *nearly out*
@@ -86,7 +87,11 @@ card says it was removed (`telegram::runtime_cards`,
   node, and its link and code are relayed to the owner.
 
 A login made this way is checked at once (`runtime::Registry::check_now`)
-and the outcome comes as a card: ready (and whether anything uses the
-account yet), or what the check said (`runtime_views::alert_text`). An
+and the outcome comes as a card: ready for all bots and tasks (and whether
+anything uses the account yet), or what the check said
+(`runtime_views::alert_text`). That card, and the one saying an added
+account got no login in time, comes in the chat you started the login from,
+from that bot, not from the ops bot (`Gateway::login_started`, kept in
+memory: after a server restart it falls back to the ops bot). An
 account that needs a login is also rechecked every few minutes
 (`runtime::PROBE_EVERY`).
