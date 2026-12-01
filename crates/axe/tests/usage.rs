@@ -1,4 +1,5 @@
 mod common;
+use axe::log_format::LogFormat;
 use axe::usage::{self, CostQuery, IngestItem, Parsed, Totals};
 use axe::{db, remote};
 use common::Server;
@@ -77,6 +78,7 @@ fn known(session: &str, models: &[(&str, Totals)]) -> Parsed {
         turns: Some(3),
         context_tokens: Some(60_000),
         cache_start: Some("warm".into()),
+        ..Default::default()
     }
 }
 
@@ -542,7 +544,7 @@ fn parse_takes_the_last_cumulative_result_and_sums_turns() {
             result_line("s", 2.5, 90, 2),
         ],
     );
-    let u = usage::parse_log(&p, &[]);
+    let u = LogFormat::Claude.usage(&p, &[]);
     assert_eq!(u.unknown, None);
     assert_eq!(u.session_id.as_deref(), Some("s"));
     assert_eq!(u.turns, Some(9));
@@ -555,12 +557,12 @@ fn parse_takes_the_last_cumulative_result_and_sums_turns() {
 #[test]
 fn logs_without_a_usable_result_are_unknown() {
     let d = tempfile::tempdir().unwrap();
-    let missing = usage::parse_log(&d.path().join("nope.log"), &[]);
+    let missing = LogFormat::Claude.usage(&d.path().join("nope.log"), &[]);
     assert_eq!(missing.unknown.as_deref(), Some(usage::LOG_MISSING));
     let killed = d.path().join("killed.log");
     write(&killed, &[assistant_line(1, 1, false)]);
     assert_eq!(
-        usage::parse_log(&killed, &[]).unknown.as_deref(),
+        LogFormat::Claude.usage(&killed, &[]).unknown.as_deref(),
         Some(usage::NO_RESULT)
     );
     let bare = d.path().join("bare.log");
@@ -569,10 +571,10 @@ fn logs_without_a_usable_result_are_unknown() {
         &[json!({"type":"result","session_id":"s","total_cost_usd":0.1}).to_string()],
     );
     assert_eq!(
-        usage::parse_log(&bare, &[]).unknown.as_deref(),
+        LogFormat::Claude.usage(&bare, &[]).unknown.as_deref(),
         Some(usage::NO_MODEL_USAGE)
     );
-    let directory = usage::parse_log(d.path(), &[]);
+    let directory = LogFormat::Claude.usage(d.path(), &[]);
     assert_eq!(directory.unknown.as_deref(), Some(usage::UNREADABLE));
 }
 
@@ -602,7 +604,7 @@ fn codex_log(name: &str) -> std::path::PathBuf {
 #[test]
 fn a_codex_run_records_its_tokens_and_prices_the_transcripts_model() {
     let login = codex_login();
-    let u = usage::parse_log(&codex_log("run-1983.log"), &[login.path().to_path_buf()]);
+    let u = LogFormat::Codex.usage(&codex_log("run-1983.log"), &[login.path().to_path_buf()]);
     assert_eq!(u.unknown, None);
     assert_eq!(
         u.session_id.as_deref(),
@@ -623,7 +625,7 @@ fn a_codex_run_records_its_tokens_and_prices_the_transcripts_model() {
 
 #[test]
 fn a_codex_run_without_its_transcript_keeps_tokens_unpriced() {
-    let u = usage::parse_log(&codex_log("run-1983.log"), &[]);
+    let u = LogFormat::Codex.usage(&codex_log("run-1983.log"), &[]);
     assert_eq!(u.unknown, None);
     let m = &u.models[usage::CODEX_UNKNOWN_MODEL];
     assert_eq!((m.input, m.output, m.cost), (17_483, 240, 0.0));
@@ -634,7 +636,7 @@ fn a_codex_run_without_its_transcript_keeps_tokens_unpriced() {
         &[json!({"type":"thread.started","thread_id":"t"}).to_string()],
     );
     assert_eq!(
-        usage::parse_log(&p, &[]).unknown.as_deref(),
+        LogFormat::Codex.usage(&p, &[]).unknown.as_deref(),
         Some(usage::NO_RESULT),
         "a run killed before its first turn ended"
     );
@@ -646,8 +648,8 @@ fn a_resumed_codex_thread_stores_the_delta_of_its_running_total() {
     let login = [dir.path().to_path_buf()];
     let (_d, c) = open();
     seed_runs(&c, 2);
-    let first = usage::parse_log(&codex_log("run-191-17.log"), &login);
-    let second = usage::parse_log(&codex_log("run-191-18.log"), &login);
+    let first = LogFormat::Codex.usage(&codex_log("run-191-17.log"), &login);
+    let second = LogFormat::Codex.usage(&codex_log("run-191-18.log"), &login);
     assert_eq!(first.session_id, second.session_id);
     record(&c, 2, &second);
     record(&c, 1, &first);

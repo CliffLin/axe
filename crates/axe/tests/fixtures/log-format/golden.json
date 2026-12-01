@@ -1,0 +1,708 @@
+{
+  "claude-provider/deepseek-401.jsonl": {
+    "activity": "result: Not logged in · Please run /login",
+    "failure": {
+      "class": "auth_invalid",
+      "message": "auth_invalid: Not logged in · Please run /login",
+      "retry_at": null,
+      "status": 401
+    },
+    "lines": [
+      "session started",
+      "says: Not logged in · Please run /login",
+      "result: Not logged in · Please run /login"
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_model_usage"
+    }
+  },
+  "claude-provider/deepseek-402.jsonl": {
+    "activity": "result: API Error: 402 Insufficient balance",
+    "failure": {
+      "class": "out_of_credit",
+      "message": "out_of_credit: API Error: 402 Insufficient balance",
+      "retry_at": null,
+      "status": 402
+    },
+    "lines": [
+      "session started",
+      "says: API Error: 402 Insufficient balance",
+      "result: API Error: 402 Insufficient balance"
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_model_usage"
+    }
+  },
+  "claude-provider/deepseek-ok.jsonl": {
+    "activity": "result: Done.",
+    "failure": null,
+    "lines": [
+      "session started",
+      "says: Done.",
+      "result: Done."
+    ],
+    "usage": {
+      "cache_start": "warm",
+      "context_tokens": 6200,
+      "cost_basis": {
+        "deepseek-flash": "unknown"
+      },
+      "models": {
+        "deepseek-flash": {
+          "cache_read": 5000,
+          "cache_write": 200,
+          "cost": 0.012,
+          "input": 1000,
+          "output": 300,
+          "thinking": 0
+        }
+      },
+      "session_id": "0a6f3c2e-5b1d-4e8a-9c7f-2d4b6e8a0c11",
+      "turns": 1,
+      "unknown": null
+    }
+  },
+  "claude-stream.jsonl": {
+    "activity": "result: The directory contains `claude.err`, `claude.jsonl`, and `note.txt`, and `note.txt` contains \"hello\".",
+    "failure": null,
+    "lines": [
+      "session started",
+      "Bash: ls",
+      null,
+      "Read: /work/fixture/note.txt",
+      null,
+      null,
+      null,
+      null,
+      "says: The directory contains `claude.err`, `claude.jsonl`, and `note.txt`, and `note.txt` contains \"hello\".",
+      "result: The directory contains `claude.err`, `claude.jsonl`, and `note.txt`, and `note.txt` contains \"hello\"."
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_model_usage"
+    }
+  },
+  "codex-exec.jsonl": {
+    "activity": "says: `note.txt` contains “hello”.",
+    "failure": null,
+    "lines": [
+      null,
+      null,
+      "says: I’ll run `ls`, then read `note.txt`.",
+      "exec: ls",
+      "exec: ls",
+      "exec: cat note.txt",
+      "exec: cat note.txt",
+      "says: `note.txt` contains “hello”.",
+      null
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {
+        "codex": {
+          "cache_read": 31104,
+          "cache_write": 0,
+          "cost": 0.0,
+          "input": 7047,
+          "output": 77,
+          "thinking": 0
+        }
+      },
+      "session_id": "01a17c24-b1ab-7622-8715-8ae199e96027",
+      "turns": 1,
+      "unknown": null
+    }
+  },
+  "codex-usage/run-191-17.log": {
+    "activity": "says: [scrubbed]",
+    "failure": null,
+    "lines": [
+      null,
+      null,
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "edit: [scrubbed]",
+      "edit: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "edit: [scrubbed]",
+      "edit: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "edit: [scrubbed]",
+      "edit: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "edit: [scrubbed]",
+      "edit: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      null
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {
+        "gpt-6-astra": {
+          "cache_read": 72118656,
+          "cache_write": 0,
+          "cost": 93.012126,
+          "input": 1520417,
+          "output": 113786,
+          "thinking": 21386
+        }
+      },
+      "session_id": "01a1aa1d-ba31-7d30-871e-b5beae29d7e3",
+      "turns": 1,
+      "unknown": null
+    }
+  },
+  "codex-usage/run-191-18.log": {
+    "activity": "says: [scrubbed]",
+    "failure": null,
+    "lines": [
+      null,
+      null,
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "says: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "says: [scrubbed]",
+      "says: [scrubbed]",
+      "says: [scrubbed]",
+      "says: [scrubbed]",
+      "says: [scrubbed]",
+      "says: [scrubbed]",
+      "says: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      null
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {
+        "gpt-6-astra": {
+          "cache_read": 76169472,
+          "cache_write": 0,
+          "cost": 98.308712,
+          "input": 1610609,
+          "output": 120663,
+          "thinking": 22182
+        }
+      },
+      "session_id": "01a1aa1d-ba31-7d30-871e-b5beae29d7e3",
+      "turns": 1,
+      "unknown": null
+    }
+  },
+  "codex-usage/run-1983.log": {
+    "activity": "says: [scrubbed]",
+    "failure": null,
+    "lines": [
+      null,
+      null,
+      null,
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "exec: [scrubbed]",
+      "says: [scrubbed]",
+      null
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {
+        "gpt-6-astra": {
+          "cache_read": 65024,
+          "cache_write": 0,
+          "cost": 0.251854,
+          "input": 17483,
+          "output": 240,
+          "thinking": 8
+        }
+      },
+      "session_id": "01a21cee-3b5b-7d03-8507-2a1336b1fb0e",
+      "turns": 1,
+      "unknown": null
+    }
+  },
+  "failures/claude-auth-expired.jsonl": {
+    "activity": "result: Failed to authenticate. API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"OAuth t…",
+    "failure": {
+      "class": "auth_invalid",
+      "message": "auth_invalid: Failed to authenticate. API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"OAuth token has expired.\"}}",
+      "retry_at": null,
+      "status": 401
+    },
+    "lines": [
+      "session started",
+      null,
+      null,
+      "result: Failed to authenticate. API Error: 401 {\"type\":\"error\",\"error\":{\"type\":\"authentication_error\",\"message\":\"OAuth t…"
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_model_usage"
+    }
+  },
+  "failures/claude-auth-recovered.jsonl": {
+    "activity": "result: Done.",
+    "failure": null,
+    "lines": [
+      "session started",
+      null,
+      "result: Done."
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_model_usage"
+    }
+  },
+  "failures/claude-connection-failed.jsonl": {
+    "activity": "result: API Error: Can't reach the API server — check your internet or DNS (EAI_AGAIN)",
+    "failure": {
+      "class": "provider_unavailable",
+      "message": "provider_unavailable: API Error: Can't reach the API server — check your internet or DNS (EAI_AGAIN)",
+      "retry_at": null,
+      "status": null
+    },
+    "lines": [
+      "session started",
+      null,
+      "says: API Error: Can't reach the API server — check your internet or DNS (EAI_AGAIN)",
+      "result: API Error: Can't reach the API server — check your internet or DNS (EAI_AGAIN)"
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_model_usage"
+    }
+  },
+  "failures/claude-not-logged-in.jsonl": {
+    "activity": "result: Not logged in · Please run /login",
+    "failure": {
+      "class": "auth_invalid",
+      "message": "auth_invalid: Not logged in · Please run /login",
+      "retry_at": null,
+      "status": null
+    },
+    "lines": [
+      "session started",
+      "says: Not logged in · Please run /login",
+      "result: Not logged in · Please run /login"
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_model_usage"
+    }
+  },
+  "failures/claude-rate-limited.jsonl": {
+    "activity": "result: API Error: 429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Rate limited\"}}",
+    "failure": {
+      "class": "provider_unavailable",
+      "message": "provider_unavailable: API Error: 429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Rate limited\"}}",
+      "retry_at": null,
+      "status": 429
+    },
+    "lines": [
+      "session started",
+      null,
+      "result: API Error: 429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\",\"message\":\"Rate limited\"}}"
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_model_usage"
+    }
+  },
+  "failures/claude-task-error.jsonl": {
+    "activity": "result: error_during_execution",
+    "failure": null,
+    "lines": [
+      "result: error_during_execution"
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_model_usage"
+    }
+  },
+  "failures/claude-usage-limit.jsonl": {
+    "activity": "result: You've hit your limit · resets 5am (UTC)",
+    "failure": {
+      "class": "quota_exhausted",
+      "message": "quota_exhausted: You've hit your limit · resets 5am (UTC)",
+      "retry_at": 1793340000,
+      "status": 429
+    },
+    "lines": [
+      "session started",
+      null,
+      null,
+      "result: You've hit your limit · resets 5am (UTC)"
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_model_usage"
+    }
+  },
+  "failures/codex-at-capacity.jsonl": {
+    "activity": "turn failed: Selected model is at capacity. Please try a different model.",
+    "failure": {
+      "class": "provider_unavailable",
+      "message": "provider_unavailable: Selected model is at capacity. Please try a different model.",
+      "retry_at": null,
+      "status": null
+    },
+    "lines": [
+      null,
+      null,
+      "says: I’ll check the task log.",
+      "error: Selected model is at capacity. Please try a different model.",
+      "turn failed: Selected model is at capacity. Please try a different model."
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_result"
+    }
+  },
+  "failures/codex-auth-expired.jsonl": {
+    "activity": "turn failed: Your access token could not be refreshed because your refresh token has expired. Please log out and sign in…",
+    "failure": {
+      "class": "auth_invalid",
+      "message": "auth_invalid: Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.",
+      "retry_at": null,
+      "status": null
+    },
+    "lines": [
+      null,
+      null,
+      "says: I’ll check the task log.",
+      "error: Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again…",
+      "turn failed: Your access token could not be refreshed because your refresh token has expired. Please log out and sign in…"
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_result"
+    }
+  },
+  "failures/codex-recovered.jsonl": {
+    "activity": "error: Selected model is at capacity. Please try a different model.",
+    "failure": null,
+    "lines": [
+      null,
+      null,
+      "says: I’ll check the task log.",
+      "error: Selected model is at capacity. Please try a different model.",
+      null,
+      null
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {
+        "codex": {
+          "cache_read": 0,
+          "cache_write": 0,
+          "cost": 0.0,
+          "input": 1,
+          "output": 1,
+          "thinking": 0
+        }
+      },
+      "session_id": "00000000-0000-7000-8000-000000000001",
+      "turns": 1,
+      "unknown": null
+    }
+  },
+  "failures/codex-task-error.jsonl": {
+    "activity": "turn failed: Codex ran out of room in the model's context window. Start a new thread or clear earlier history before ret…",
+    "failure": null,
+    "lines": [
+      null,
+      null,
+      "says: I’ll check the task log.",
+      "error: Codex ran out of room in the model's context window. Start a new thread or clear earlier history before retrying.",
+      "turn failed: Codex ran out of room in the model's context window. Start a new thread or clear earlier history before ret…"
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_result"
+    }
+  },
+  "failures/codex-usage-limit.jsonl": {
+    "activity": "turn failed: You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/se…",
+    "failure": {
+      "class": "quota_exhausted",
+      "message": "quota_exhausted: You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings/usage to purchase more credits or try again at 3:15 PM.",
+      "retry_at": null,
+      "status": null
+    },
+    "lines": [
+      null,
+      null,
+      "says: I’ll check the task log.",
+      "error: You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/settings…",
+      "turn failed: You’ve hit your usage limit. Upgrade to Pro (https://chatgpt.com/explore/pro), visit https://chatgpt.com/se…"
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_result"
+    }
+  }
+}

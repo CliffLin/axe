@@ -16,6 +16,7 @@ use crate::activity;
 use crate::agent_proc::{self, kill_child, kill_tree, render};
 use crate::bot::{self, Claimed};
 use crate::config::SessionMode;
+use crate::log_format::LogFormat;
 use crate::runtime_config::RuntimeConfig;
 use crate::transcribe::{self, Transcript};
 
@@ -31,6 +32,8 @@ pub(super) struct BotRun {
     log_len: u64,
     /// Unix seconds when the run read its runtime's login.
     started_at: i64,
+    /// The runtime's harness, whose parser reads the log.
+    harness: String,
 }
 
 /// A claimed bot run waiting for its voice messages' transcripts
@@ -504,6 +507,7 @@ impl Dispatcher {
             activity: None,
             log_len: 0,
             started_at,
+            harness: rt.harness.clone(),
         });
         Ok(())
     }
@@ -569,7 +573,8 @@ impl Dispatcher {
             }
             run.log_len = len;
             crate::run_log::note_growth(&run.log_path, len);
-            if let Some(a) = activity::from_log(&run.log_path) {
+            let log = LogFormat::of(&run.harness, &run.log_path);
+            if let Some(a) = activity::from_log(log, &run.log_path) {
                 if run.activity.as_ref() != Some(&a) {
                     self.store.request::<serde_json::Value>(
                         "bot_activity",
@@ -599,13 +604,14 @@ impl Dispatcher {
                 run.session_id = agent_proc::parse_jsonl_session(&text, key).or(run.session_id);
             }
         }
-        let usage = crate::usage::parse_log(
+        let log = LogFormat::of(&run.harness, &run.log_path);
+        let usage = log.usage(
             &run.log_path,
-            &crate::usage::codex_logins(&self.runtimes.runtimes),
+            &crate::usage::transcript_logins(&self.runtimes.runtimes),
         );
-        // A failed exit caused by quota, login or provider is not the bot's failure.
+        // A failed exit caused by quota, credit, login or provider is not the bot's failure.
         let outage = (reason == "exit" && code != Some(0))
-            .then(|| crate::failure::classify(&run.log_path))
+            .then(|| log.failure(&run.log_path))
             .flatten();
         self.note_runtime(&run.agent, outage.as_ref(), &run.log_path, run.started_at);
         let (reason, note) = match &outage {

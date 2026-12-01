@@ -6,9 +6,9 @@
 // The core modules the node uses, at the root so `crate::db` and the like
 // read the same as in axe-core.
 use axe_core::{
-    activity, admission, blob, board, bot, client, config, db, doc, failure, harness, node_metrics,
-    remote, repo, routine, rule, runtime, runtime_config, sealed, service, trace, transcribe,
-    usage,
+    activity, admission, blob, board, bot, client, config, db, doc, failure, harness, log_format,
+    node_metrics, remote, repo, routine, rule, runtime, runtime_config, sealed, service, trace,
+    transcribe, usage,
 };
 
 pub mod agent_proc;

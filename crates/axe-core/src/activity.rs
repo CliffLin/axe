@@ -1,49 +1,62 @@
-//! Short "what is the agent doing" text from agent JSONL output
-//! (claude `--output-format stream-json`, codex `exec --json`).
+//! Short "what is the agent doing" text from agent JSONL output, read by the
+//! run's harness's parser (`LogFormat::activity`): claude
+//! `--output-format stream-json` or codex `exec --json`.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use serde_json::Value;
 
+use crate::log_format::LogFormat;
+
 /// Longest activity text stored on a run.
 pub const MAX_ACTIVITY: usize = 120;
 /// Bytes read from the end of a run log per tick.
 const TAIL_BYTES: u64 = 64 * 1024;
 
-/// Activity of the latest recognized JSONL item in `text`. Partial or non-JSON
+/// Activity of the latest item of `format` in `text`. Partial or non-JSON
 /// lines (a line still being written, stderr noise) are skipped.
-pub fn from_text(text: &str) -> Option<String> {
-    text.lines().rev().find_map(line_activity)
+pub fn from_text(format: LogFormat, text: &str) -> Option<String> {
+    text.lines().rev().find_map(|l| line_activity(format, l))
 }
 
 /// Reads the tail of a log file and returns its latest activity.
-pub fn from_log(path: &Path) -> Option<String> {
+pub fn from_log(format: LogFormat, path: &Path) -> Option<String> {
     let mut f = std::fs::File::open(path).ok()?;
     let len = f.metadata().ok()?.len();
     f.seek(SeekFrom::Start(len.saturating_sub(TAIL_BYTES)))
         .ok()?;
     let mut buf = Vec::new();
     f.read_to_end(&mut buf).ok()?;
-    from_text(&String::from_utf8_lossy(&buf))
+    from_text(format, &String::from_utf8_lossy(&buf))
 }
 
-/// Activity for one JSONL line, if it is a recognized item.
-pub fn line_activity(line: &str) -> Option<String> {
+/// Activity for one JSONL line, if it is an item of `format`.
+pub fn line_activity(format: LogFormat, line: &str) -> Option<String> {
     let line = line.trim();
     if !line.starts_with('{') {
         return None;
     }
     let v: Value = serde_json::from_str(line).ok()?;
-    let text = match v.get("type")?.as_str()? {
-        // claude stream-json
+    format.activity(&v).map(|t| clip(&t))
+}
+
+/// claude stream-json
+pub(crate) fn claude(v: &Value) -> Option<String> {
+    Some(match v.get("type")?.as_str()? {
         "assistant" => claude_message(&v["message"])?,
         "result" => match v["result"].as_str().filter(|r| !r.trim().is_empty()) {
             Some(r) => format!("result: {r}"),
             None => format!("result: {}", v["subtype"].as_str().unwrap_or("done")),
         },
         "system" if v["subtype"] == "init" => "session started".into(),
-        // codex exec --json
+        _ => return None,
+    })
+}
+
+/// codex exec --json
+pub(crate) fn codex(v: &Value) -> Option<String> {
+    Some(match v.get("type")?.as_str()? {
         "item.started" | "item.updated" | "item.completed" => codex_item(&v["item"])?,
         "turn.failed" => format!(
             "turn failed: {}",
@@ -51,8 +64,7 @@ pub fn line_activity(line: &str) -> Option<String> {
         ),
         "error" => format!("error: {}", v["message"].as_str().unwrap_or("")),
         _ => return None,
-    };
-    Some(clip(&text))
+    })
 }
 
 /// The last tool call or non-empty text block of a claude assistant message.

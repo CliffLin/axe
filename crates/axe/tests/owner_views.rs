@@ -71,6 +71,7 @@ fn known(session: String, cost: f64) -> Parsed {
         turns: Some(1),
         context_tokens: Some(1),
         cache_start: Some("warm".into()),
+        ..Default::default()
     }
 }
 

@@ -1,5 +1,6 @@
-//! Per-run token usage and estimated cost, read from `claude -p` stream-json logs
-//! and `codex exec --json` logs ([`parse_codex`]).
+//! Per-run token usage and estimated cost, read from a run's log by its
+//! harness's parser (`log_format::LogFormat::usage`): `claude -p` stream-json
+//! ([`parse_claude`]) or `codex exec --json` ([`parse_codex`]).
 //!
 //! `modelUsage` in a `result` event is a running total for the whole session, across
 //! resumes; the top-level `usage` covers only that one result and is not used. Each
@@ -76,6 +77,11 @@ pub struct Parsed {
     pub turns: Option<i64>,
     pub context_tokens: Option<i64>,
     pub cache_start: Option<String>,
+    /// How the CLI priced each model's cost, when it says: Claude Code's
+    /// `costBasis` (`list` for a model it knows the price of, `unknown` for
+    /// one it priced like its default). Sent to the server, not stored.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cost_basis: BTreeMap<String, String>,
 }
 
 impl Parsed {
@@ -91,43 +97,51 @@ fn count(v: &Value, key: &str) -> i64 {
     v[key].as_i64().unwrap_or(0)
 }
 
-/// Reads one finished log. Never fails: an unreadable log is an `unknown` result.
-/// `codex_logins` are the Codex login directories whose session transcripts may
-/// name the model of a Codex run.
-pub fn parse_log(path: &Path, codex_logins: &[PathBuf]) -> Parsed {
+/// Calls `on` with each JSON line of the log at `path` that holds one of
+/// `needles` (most lines hold none; they skip the JSON parse). `on` returns
+/// whether the log holds usage so far: a read error after that ends the
+/// scan, before it the log is [`UNREADABLE`]. `Err` is the unknown reason.
+fn scan(
+    path: &Path,
+    needles: &[&str],
+    mut on: impl FnMut(Value) -> bool,
+) -> Result<(), &'static str> {
     let file = match File::open(path) {
         Ok(f) => f,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Parsed::unknown(LOG_MISSING),
-        Err(_) => return Parsed::unknown(UNREADABLE),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Err(LOG_MISSING),
+        Err(_) => return Err(UNREADABLE),
     };
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
-    let mut parsed = Parsed::default();
-    let mut results = 0;
-    let mut turns = 0;
-    let mut first: Option<Value> = None;
-    let mut last: Option<Value> = None;
-    let mut codex = Codex::default();
+    let mut found = false;
     loop {
         line.clear();
         match reader.read_until(b'\n', &mut line) {
-            Ok(0) => break,
+            Ok(0) => return Ok(()),
             Ok(_) => {}
-            Err(_) if results > 0 || codex.usage.is_some() => break,
-            Err(_) => return Parsed::unknown(UNREADABLE),
+            Err(_) if found => return Ok(()),
+            Err(_) => return Err(UNREADABLE),
         }
-        // Most lines are none of these kinds; skip the JSON parse for them.
         let text = String::from_utf8_lossy(&line);
-        if !text.contains("\"result\"")
-            && !text.contains("\"assistant\"")
-            && !text.contains("\"thread.started\"")
-            && !text.contains("\"turn.completed\"")
-        {
+        if !needles.iter().any(|n| text.contains(n)) {
             continue;
         }
         let Ok(v) = serde_json::from_str::<Value>(&text) else {
             continue;
         };
+        found |= on(v);
+    }
+}
+
+/// Reads one finished `claude -p` stream-json log. Never fails: an
+/// unreadable log is an `unknown` result.
+pub fn parse_claude(path: &Path) -> Parsed {
+    let mut parsed = Parsed::default();
+    let mut results = 0;
+    let mut turns = 0;
+    let mut first: Option<Value> = None;
+    let mut last: Option<Value> = None;
+    let scanned = scan(path, &["\"result\"", "\"assistant\""], |v| {
         match v["type"].as_str() {
             Some("assistant") if v["parent_tool_use_id"].is_null() => {
                 let usage = &v["message"]["usage"];
@@ -141,39 +155,36 @@ pub fn parse_log(path: &Path, codex_logins: &[PathBuf]) -> Parsed {
             Some("result") => {
                 results += 1;
                 turns += count(&v, "num_turns");
-                let Some(models) = v["modelUsage"].as_object().filter(|m| !m.is_empty()) else {
-                    continue;
-                };
-                parsed.session_id = v["session_id"].as_str().map(str::to_owned);
-                parsed.models = models
-                    .iter()
-                    .map(|(name, m)| {
-                        let totals = Totals {
-                            input: count(m, "inputTokens"),
-                            output: count(m, "outputTokens"),
-                            thinking: count(m, "thinkingTokens"),
-                            cache_read: count(m, "cacheReadInputTokens"),
-                            cache_write: count(m, "cacheCreationInputTokens"),
-                            cost: m["costUSD"].as_f64().unwrap_or(0.0),
-                        };
-                        (name.clone(), totals)
-                    })
-                    .collect();
-            }
-            Some("thread.started") => {
-                codex.thread = v["thread_id"].as_str().map(str::to_owned);
-            }
-            Some("turn.completed") => {
-                codex.turns += 1;
-                if v["usage"].is_object() {
-                    codex.usage = Some(v["usage"].clone());
+                if let Some(models) = v["modelUsage"].as_object().filter(|m| !m.is_empty()) {
+                    parsed.session_id = v["session_id"].as_str().map(str::to_owned);
+                    parsed.models = models
+                        .iter()
+                        .map(|(name, m)| {
+                            let totals = Totals {
+                                input: count(m, "inputTokens"),
+                                output: count(m, "outputTokens"),
+                                thinking: count(m, "thinkingTokens"),
+                                cache_read: count(m, "cacheReadInputTokens"),
+                                cache_write: count(m, "cacheCreationInputTokens"),
+                                cost: m["costUSD"].as_f64().unwrap_or(0.0),
+                            };
+                            (name.clone(), totals)
+                        })
+                        .collect();
+                    parsed.cost_basis = models
+                        .iter()
+                        .filter_map(|(name, m)| {
+                            Some((name.clone(), m["costBasis"].as_str()?.to_owned()))
+                        })
+                        .collect();
                 }
             }
             _ => {}
         }
-    }
-    if let Some(thread) = codex.thread {
-        return parse_codex(thread, codex.turns, codex.usage, codex_logins);
+        results > 0
+    });
+    if let Err(reason) = scanned {
+        return Parsed::unknown(reason);
     }
     if parsed.models.is_empty() || parsed.session_id.is_none() {
         return Parsed::unknown(if results == 0 {
@@ -198,26 +209,38 @@ pub fn parse_log(path: &Path, codex_logins: &[PathBuf]) -> Parsed {
     parsed
 }
 
-#[derive(Default)]
-struct Codex {
-    thread: Option<String>,
-    turns: i64,
-    usage: Option<Value>,
-}
-
 /// A Codex model whose transcript is gone (or never named it): its tokens are
 /// kept, its cost is not known.
 pub const CODEX_UNKNOWN_MODEL: &str = "codex";
 
-/// A `codex exec --json` run. Each `turn.completed` carries the thread's running
+/// Reads one finished `codex exec --json` log. Each `turn.completed` carries the thread's running
 /// total (codex-rs `exec/src/event_processor_with_jsonl_output.rs` fills it from
 /// `ThreadTokenUsage.total`), across resumes, like Claude's `modelUsage`: the
 /// last one is the run's total and the thread id is the session. Its
 /// `input_tokens` include the cached and cache-write tokens, and
 /// `output_tokens` include the reasoning tokens (`codex-api/src/common.rs`).
 /// The stream does not name the model; the thread's transcript does.
-fn parse_codex(thread: String, turns: i64, usage: Option<Value>, logins: &[PathBuf]) -> Parsed {
-    let Some(u) = usage else {
+pub fn parse_codex(path: &Path, logins: &[PathBuf]) -> Parsed {
+    let mut thread = None;
+    let mut turns = 0;
+    let mut usage = None;
+    let scanned = scan(path, &["\"thread.started\"", "\"turn.completed\""], |v| {
+        match v["type"].as_str() {
+            Some("thread.started") => thread = v["thread_id"].as_str().map(str::to_owned),
+            Some("turn.completed") => {
+                turns += 1;
+                if v["usage"].is_object() {
+                    usage = Some(v["usage"].clone());
+                }
+            }
+            _ => {}
+        }
+        usage.is_some()
+    });
+    if let Err(reason) = scanned {
+        return Parsed::unknown(reason);
+    }
+    let (Some(thread), Some(u)) = (thread, usage) else {
         return Parsed::unknown(NO_RESULT);
     };
     let cached = count(&u, "cached_input_tokens");
@@ -244,8 +267,7 @@ fn parse_codex(thread: String, turns: i64, usage: Option<Value>, logins: &[PathB
             totals,
         )]),
         turns: Some(turns),
-        context_tokens: None,
-        cache_start: None,
+        ..Default::default()
     }
 }
 
@@ -356,10 +378,15 @@ pub fn openai_price(model: &str) -> Option<Price> {
     )
 }
 
-/// The Codex login directories of the node's runtimes, for [`parse_log`].
-pub fn codex_logins(runtimes: &[crate::runtime::Runtime]) -> Vec<PathBuf> {
+/// The login directories of the node's runtimes whose harness names a run's
+/// model in its transcripts (`LogFormat::model_in_transcript`), for
+/// `LogFormat::usage`.
+pub fn transcript_logins(runtimes: &[crate::runtime::Runtime]) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
-    for rt in runtimes.iter().filter(|r| r.harness == "codex") {
+    for rt in runtimes {
+        if !crate::harness::get(&rt.harness).is_some_and(|h| h.log.model_in_transcript()) {
+            continue;
+        }
         if let Some(dir) = rt.login_root() {
             if !out.contains(&dir) {
                 out.push(dir);

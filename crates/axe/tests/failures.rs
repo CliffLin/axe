@@ -6,11 +6,21 @@
 //! `rate_limit_event`; Codex `CodexErr` messages).
 use std::path::Path;
 
-use axe::failure::{classify, Failure, AUTH_INVALID, PROVIDER_UNAVAILABLE, QUOTA_EXHAUSTED};
+use axe::failure::{Failure, AUTH_INVALID, OUT_OF_CREDIT, PROVIDER_UNAVAILABLE, QUOTA_EXHAUSTED};
+use axe::log_format::LogFormat;
 use axe::remote::{retry_wait, QUOTA_RETRY_SECONDS};
 
+/// A fixture under `tests/fixtures/`, read by its CLI's parser (the file
+/// name's `codex-` prefix, else Claude Code).
 fn fixture(name: &str) -> Option<Failure> {
-    classify(&Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/failures/{name}")))
+    let dir = if name.contains('/') { "" } else { "failures/" };
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/{dir}{name}"));
+    let format = if name.rsplit('/').next().unwrap().starts_with("codex-") {
+        LogFormat::Codex
+    } else {
+        LogFormat::Claude
+    };
+    format.failure(&p)
 }
 
 fn class(name: &str) -> Option<&'static str> {
@@ -55,7 +65,7 @@ fn an_auth_failed_message_counts_only_for_the_result_it_ended() {
     };
     let check = |lines: &[&str]| {
         std::fs::write(&p, lines.join("\n")).unwrap();
-        classify(&p).map(|f| f.class)
+        LogFormat::Claude.failure(&p).map(|f| f.class)
     };
     let (failed, done) = (result(true, "api_error"), result(false, "completed"));
     assert_eq!(check(&[message, &failed]), Some(AUTH_INVALID));
@@ -91,6 +101,20 @@ fn claude_unreachable_api_and_plain_rate_limit_are_provider_outages() {
     );
 }
 
+/// Real Claude Code 2.1.332 logs against a mock Anthropic-shaped provider
+/// (`ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, model `deepseek-flash`)
+/// answering 402 and 401: store doc
+/// harvis/research/20261201-claude-code-providers.md section 4, rows 7 and 8.
+#[test]
+fn claude_on_a_provider_402_is_out_of_credit_and_401_is_auth() {
+    let f = fixture("claude-provider/deepseek-402.jsonl").unwrap();
+    assert_eq!((f.class, f.status), (OUT_OF_CREDIT, Some(402)));
+    assert_eq!(f.message, "API Error: 402 Insufficient balance");
+    let f = fixture("claude-provider/deepseek-401.jsonl").unwrap();
+    assert_eq!((f.class, f.status), (AUTH_INVALID, Some(401)));
+    assert_eq!(fixture("claude-provider/deepseek-ok.jsonl"), None);
+}
+
 #[test]
 fn claude_other_errors_are_task_errors() {
     assert_eq!(class("claude-task-error.jsonl"), None);
@@ -117,7 +141,7 @@ fn codex_status_messages() {
         let p = dir.path().join("log");
         let line = serde_json::json!({"type":"turn.failed","error":{"message":msg}});
         std::fs::write(&p, format!("{{\"type\":\"turn.started\"}}\n{line}\n")).unwrap();
-        classify(&p).map(|f| f.class)
+        LogFormat::Codex.failure(&p).map(|f| f.class)
     };
     assert_eq!(
         check("Quota exceeded. Check your plan and billing details."),
@@ -139,7 +163,9 @@ fn codex_status_messages() {
         check("unexpected status 400 Bad Request: invalid model"),
         None
     );
-    assert_eq!(classify(&dir.path().join("missing")), None);
+    for format in [LogFormat::Claude, LogFormat::Codex] {
+        assert_eq!(format.failure(&dir.path().join("missing")), None);
+    }
 }
 
 #[test]

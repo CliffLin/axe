@@ -8,6 +8,7 @@ use axe::db::{self, Actor, NewTask};
 use axe::dispatch::{
     fresh_prompt, otel_resource_attributes, parse_jsonl_session, render, resume_prompt,
 };
+use axe::log_format::LogFormat;
 use common::{Server, TOKEN};
 use serde_json::Value;
 
@@ -703,10 +704,7 @@ fn server_dispatcher_tracks_live_runs_with_activity_and_otel() {
 workspace_root = "{ws}"
 log_dir = "{logs}"
 poll_seconds = 1
-[defaults]
-agents = ["rec"]
 [agents.rec]
-harness = "codex"
 cmd = {fresh}
 resume_cmd = {resume}
 session = "preset"
@@ -742,14 +740,29 @@ resource = {{ "service.namespace" = "orchid", "deployment.environment" = "prod-v
         ],
     );
     let id: i64 = srv
-        .ok(&["task", "add", "--project", "a", "--title", "live"])
+        .ok(&[
+            "task",
+            "add",
+            "--project",
+            "a",
+            "--title",
+            "live",
+            "--agent",
+            "rec",
+        ])
         .trim()
         .parse()
         .unwrap();
 
     let expected = [
-        ("fresh", axe::activity::from_text(CLAUDE_FIXTURE).unwrap()),
-        ("resume", axe::activity::from_text(CODEX_FIXTURE).unwrap()),
+        (
+            "fresh",
+            axe::activity::from_text(LogFormat::Claude, CLAUDE_FIXTURE).unwrap(),
+        ),
+        (
+            "resume",
+            axe::activity::from_text(LogFormat::Codex, CODEX_FIXTURE).unwrap(),
+        ),
     ];
     let mut session_id = None;
     for (nth, (mode, activity)) in expected.iter().enumerate() {
@@ -1038,10 +1051,7 @@ workspace_root = "{ws}"
 log_dir = "{logs}"
 [pool]
 total = 2
-[defaults]
-agents = ["outage"]
 [agents.outage]
-harness = "codex"
 cmd = ["sh", "-c", {outage}, "{{session_id}}", "{{prompt}}"]
 resume_cmd = ["sh", "-c", {outage}, "{{session_id}}", "{{prompt}}"]
 session = "preset"
@@ -1058,7 +1068,7 @@ session = "preset"
     .unwrap();
     let path = dir.path().join("t.db");
     let mut conn = db::open(&path).unwrap();
-    let id = add(&mut conn, "a");
+    let id = add_pinned(&mut conn, "a", Some("outage"));
     let real = add_pinned(&mut conn, "b", Some("bad_request"));
     run_dispatch_once(dir.path(), &path, &config);
 
@@ -1110,7 +1120,9 @@ fn api_outage_detection_reads_only_the_last_structured_result() {
     let check = |name: &str, text: &str| {
         let p = dir.path().join(name);
         std::fs::write(&p, text).unwrap();
-        axe::failure::classify(&p).map(|f| f.to_json())
+        axe::log_format::LogFormat::Claude
+            .failure(&p)
+            .map(|f| f.to_json())
     };
     let result = |status: &str, is_error: bool, reason: &str| {
         format!(
@@ -1167,7 +1179,10 @@ fn api_outage_detection_reads_only_the_last_structured_result() {
     )
     .unwrap();
     assert_eq!(auth["class"], "auth_invalid");
-    assert_eq!(axe::failure::classify(&dir.path().join("missing")), None);
+    assert_eq!(
+        axe::log_format::LogFormat::Claude.failure(&dir.path().join("missing")),
+        None
+    );
     let backoff: Vec<i64> = [0, 1, 2, 3, 5, 6, 40].map(api_backoff_seconds).into();
     assert_eq!(backoff, [60, 60, 120, 240, 960, 1800, 1800]);
 }
@@ -1207,17 +1222,13 @@ fn quota_and_auth_failures_retry_without_escalating_and_task_errors_escalate() {
         std::fs::create_dir_all(ws.join(project)).unwrap();
         cfg.push_str(&agent(name, fixture, session));
     }
-    // Project a runs on the default list; b and c pin their agents.
-    cfg = cfg.replace(
-        "[agents.claude_quota]\n",
-        "[agents.claude_quota]\nharness = \"codex\"\n",
-    );
-    cfg.push_str("[defaults]\nagents = [\"claude_quota\"]\n");
+    // Every task pins its agent: stub agents of no known harness, whose
+    // logs are read in their own format (`LogFormat::detect`).
     let config = dir.path().join("config.toml");
     std::fs::write(&config, cfg).unwrap();
     let path = dir.path().join("t.db");
     let mut conn = db::open(&path).unwrap();
-    let quota = add(&mut conn, "a");
+    let quota = add_pinned(&mut conn, "a", Some("claude_quota"));
     let auth = add_pinned(&mut conn, "b", Some("codex_auth"));
     let real = add_pinned(&mut conn, "c", Some("codex_error"));
     run_dispatch_once(dir.path(), &path, &config);
