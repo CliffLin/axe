@@ -63,6 +63,10 @@ pub struct Agent {
     /// when it runs `codex`, else none (only a task or bot pin selects it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    /// A harness row's built-in template ([`builtin_agent`]), not one the
+    /// file sets.
+    #[serde(skip)]
+    pub builtin: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1169,41 +1173,16 @@ fn default_session() -> String {
     "none".into()
 }
 
-fn builtin_claude() -> Agent {
+/// Harness `h`'s built-in agent template (`harness::Harness::agent`).
+pub fn builtin_agent(h: &crate::harness::Harness) -> Agent {
+    let own = |t: &[&str]| t.iter().map(|a| a.to_string()).collect::<Vec<_>>();
     Agent {
-        resume_cmd: Some(
-            [
-                "claude",
-                "-p",
-                "--output-format",
-                "stream-json",
-                "--verbose",
-                "--resume",
-                "{session_id}",
-                "--permission-mode",
-                "bypassPermissions",
-                "{prompt}",
-            ]
-            .map(String::from)
-            .to_vec(),
-        ),
-        cmd: [
-            "claude",
-            "-p",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--session-id",
-            "{session_id}",
-            "--permission-mode",
-            "bypassPermissions",
-            "{prompt}",
-        ]
-        .map(String::from)
-        .to_vec(),
-        session: "preset".into(),
+        resume_cmd: Some(own(h.resume)),
+        cmd: own(h.launch),
+        session: h.session.into(),
         bot_args: None,
         harness: None,
+        builtin: true,
     }
 }
 
@@ -1264,9 +1243,17 @@ impl Config {
 
     pub fn parse(s: &str) -> Result<Config> {
         let mut cfg: Config = toml::from_str(s)?;
-        cfg.agents
-            .entry(crate::harness::DEFAULT_AGENT.into())
-            .or_insert_with(builtin_claude);
+        // Each harness row's built-in agent, unless the file names that
+        // agent (it replaces it whole) or, but for the default agent that
+        // bots and unpinned tasks name, has its own agent of the harness.
+        for h in crate::harness::HARNESSES {
+            let own = cfg.agents.contains_key(h.agent)
+                || (h.agent != crate::harness::DEFAULT_AGENT
+                    && cfg.agents.values().any(|a| a.harness() == Some(h.name)));
+            if !own {
+                cfg.agents.insert(h.agent.into(), builtin_agent(h));
+            }
+        }
         cfg.validate()?;
         Ok(cfg)
     }
@@ -1575,7 +1562,8 @@ workspace_root = "~/workspace"
 #   axe task add --project demo --title "first task" --agent stub
 #   axe node --once
 # The built-in `claude` agent (unpinned tasks) needs the Claude Code CLI
-# installed and logged in on the node host.
+# installed and logged in on the node host; the built-in `codex` agent, the
+# Codex CLI. An [agents.claude] or [agents.codex] table replaces one.
 [agents.stub]
 cmd = ["sh", "-c", "axe task note \"$AXE_TASK\" \"stub agent ran in $PWD\" && axe task set \"$AXE_TASK\" --state done"]
 session = "none"

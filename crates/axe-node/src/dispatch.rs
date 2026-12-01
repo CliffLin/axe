@@ -2069,6 +2069,107 @@ mod tests {
         s.parse().unwrap()
     }
 
+    /// The argv a fresh, resumed and bot run of built-in agent `agent`
+    /// renders, as `spawn` and `bots::spawn_bot` build it (no rule model).
+    fn golden_argv(cfg: &Config, agent: &str) -> [Vec<String>; 4] {
+        let a = &cfg.agents[agent];
+        let vars: BTreeMap<&str, String> = BTreeMap::from([
+            ("session_id", "SID".to_string()),
+            ("prompt", "PROMPT".to_string()),
+            ("cwd", "/run/cwd".to_string()),
+            ("task_id", "7".to_string()),
+            ("project", "p".to_string()),
+            ("system_prompt_file", "/b/system.md".to_string()),
+            ("settings_file", "/b/settings.json".to_string()),
+            ("system_prompt_toml", "\"SYS\"".to_string()),
+            ("hooks_toml", "{HOOKS}".to_string()),
+        ]);
+        let r = |t: &[String]| t.iter().map(|x| render(x, &vars)).collect::<Vec<_>>();
+        let bot = runtime_config::bot_args(a.harness(), a).expect("bot args");
+        let resume = a.resume_cmd.as_ref().expect("resume");
+        [
+            r(&a.cmd),
+            r(resume),
+            r(&bots::splice_bot_args(&a.cmd, &bot)),
+            r(&bots::splice_bot_args(resume, &bot)),
+        ]
+    }
+
+    fn words(s: &str) -> Vec<String> {
+        s.split(' ').map(String::from).collect()
+    }
+
+    /// Golden command lines (task 2366): the harness rows' built-in agents
+    /// launch, resume and run bots exactly as the former built-in `claude`
+    /// template and hlab's `[agents.codex]` entry did.
+    #[test]
+    fn builtin_agents_render_todays_command_lines() {
+        let cfg = Config::parse("").unwrap();
+        let claude = "claude -p --output-format stream-json --verbose";
+        let perm = "--permission-mode bypassPermissions";
+        let cbot = "--system-prompt-snapshot off --append-system-prompt-file /b/system.md \
+                    --settings /b/settings.json";
+        assert_eq!(
+            golden_argv(&cfg, "claude"),
+            [
+                words(&format!("{claude} --session-id SID {perm} PROMPT")),
+                words(&format!("{claude} --resume SID {perm} PROMPT")),
+                words(&format!("{claude} --session-id SID {perm} {cbot} PROMPT")),
+                words(&format!("{claude} --resume SID {perm} {cbot} PROMPT")),
+            ]
+        );
+        let xbot = "--dangerously-bypass-hook-trust -c developer_instructions=\"SYS\" \
+                    -c hooks={HOOKS}";
+        let fresh = "codex exec --json --skip-git-repo-check --sandbox danger-full-access \
+                     -C /run/cwd";
+        let resume = "codex exec resume --json --skip-git-repo-check \
+                      -c sandbox_mode=\"danger-full-access\" SID";
+        assert_eq!(
+            golden_argv(&cfg, "codex"),
+            [
+                words(&format!("{fresh} PROMPT")),
+                words(&format!("{resume} PROMPT")),
+                words(&format!("{fresh} {xbot} PROMPT")),
+                words(&format!("{resume} {xbot} PROMPT")),
+            ]
+        );
+        for (agent, session) in [
+            ("claude", SessionMode::Preset),
+            ("codex", SessionMode::Jsonl("thread_id".into())),
+        ] {
+            let a = &cfg.agents[agent];
+            assert!(a.builtin, "{agent}");
+            assert_eq!(a.session_mode().unwrap(), session, "{agent}");
+        }
+
+        // hlab's node config before this change: the same command lines, so
+        // dropping its `[agents.codex]` entry changes no run.
+        let hlab = Config::parse(
+            r#"
+[agents.claude]
+cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--session-id", "{session_id}", "--permission-mode", "bypassPermissions", "{prompt}"]
+resume_cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--resume", "{session_id}", "--permission-mode", "bypassPermissions", "{prompt}"]
+session = "preset"
+bot_args = ["--system-prompt-snapshot", "off", "--append-system-prompt-file", "{system_prompt_file}", "--settings", "{settings_file}"]
+
+[agents.codex]
+cmd = ["codex", "exec", "--json", "--skip-git-repo-check", "--sandbox", "danger-full-access", "-C", "{cwd}", "{prompt}"]
+resume_cmd = ["codex", "exec", "resume", "--json", "--skip-git-repo-check", "-c", 'sandbox_mode="danger-full-access"', "{session_id}", "{prompt}"]
+session = "jsonl:thread_id"
+"#,
+        )
+        .unwrap();
+        for agent in ["claude", "codex"] {
+            assert!(!hlab.agents[agent].builtin, "{agent}: the file's entry");
+            assert_eq!(
+                golden_argv(&hlab, agent),
+                golden_argv(&cfg, agent),
+                "{agent}"
+            );
+            assert_eq!(hlab.agents[agent].session, cfg.agents[agent].session);
+        }
+    }
+
     #[test]
     fn legacy_task_dir_is_found_under_a_former_project_name() {
         let dir = tempfile::tempdir().unwrap();

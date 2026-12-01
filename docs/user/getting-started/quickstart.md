@@ -53,8 +53,10 @@ axe task log 1       # created, claimed, the stub's note, done
 
 Install [Claude Code](https://docs.anthropic.com/en/docs/claude-code) and run
 `claude` once to log in. This also creates `~/.claude`, which the next step
-links the skill into. Codex or any other command works too: add it as an
-`[agents.<name>]` table in the config ([Configuration](../reference/config.md)).
+links the skill into. Codex works too: a Codex runtime
+([Runtimes](../concepts/runtimes.md)) runs the built-in `codex` agent with no
+config entry. On a node without `[runtimes]`, Codex or any other command goes
+in an `[agents.<name>]` table ([Configuration](../reference/config.md)).
 
 ## 6. Give your agent the axe skill
 

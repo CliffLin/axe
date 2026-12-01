@@ -737,3 +737,34 @@ fn an_added_runtime_survives_a_restart_and_shares_the_work() {
         &format!("{d} fresh default default")
     );
 }
+
+/// Task 2366: Codex runs on its harness row's built-in agent, so a node
+/// config with no `[agents.codex]` still adds and loads Codex runtimes. A
+/// node without `[runtimes]` runs only the agents its file sets, plus
+/// `claude`, as before.
+#[test]
+fn codex_runtimes_need_no_agent_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let reg_dir = dir.path().join("runtimes");
+    std::fs::create_dir_all(&reg_dir).unwrap();
+    let q = serde_json::to_string(&reg_dir.display().to_string()).unwrap();
+    let cfg = axe::config::Config::parse(&format!("[runtimes]\ndir = {q}\n")).unwrap();
+    let mut reg = axe::runtime::Registry::load(&cfg).unwrap();
+    assert_eq!(reg.create(&cfg, "codex").unwrap(), "codex-1");
+    let toml = std::fs::read_to_string(reg_dir.join("codex-1/runtime.toml")).unwrap();
+    assert!(toml.contains("agent = \"codex\""), "{toml}");
+    let reg = axe::runtime::Registry::load(&cfg).unwrap();
+    let rt = reg.get("codex-1").unwrap();
+    assert_eq!((rt.harness.as_str(), rt.agent.as_str()), ("codex", "codex"));
+    assert_eq!(rt.program(&cfg).unwrap(), "codex");
+
+    // A runtime file naming no agent finds the built-in one too.
+    std::fs::create_dir_all(reg_dir.join("codex-9")).unwrap();
+    std::fs::write(reg_dir.join("codex-9/runtime.toml"), CODEX).unwrap();
+    let reg = axe::runtime::Registry::load(&cfg).unwrap();
+    assert_eq!(reg.get("codex-9").unwrap().agent, "codex");
+
+    let implicit = axe::runtime::Registry::load(&axe::config::Config::default()).unwrap();
+    assert!(implicit.get("claude").is_some());
+    assert!(implicit.get("codex").is_none(), "no implicit codex runtime");
+}
