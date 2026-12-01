@@ -1,0 +1,2 @@
+{"type":"step_start","timestamp":1796139079894,"sessionID":"ses_bbbbbbbb-2373-4333-8444-555555555555","part":{"id":"prt_2323b58d60010XkfFfKRAnJi9G","sessionID":"ses_bbbbbbbb-2373-4333-8444-555555555555","messageID":"msg_2323b57ba001hswSrFKmc4Ek3X","type":"step-start"}}
+{"type":"error","timestamp":1796139079914,"sessionID":"ses_bbbbbbbb-2373-4333-8444-555555555555","error":{"type":"provider.auth","message":"User not found.","status":401,"response":{"body":"{\"error\":{\"message\":\"User not found.\",\"code\":401}}"}}}

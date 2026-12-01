@@ -778,6 +778,48 @@
       "unknown": "no_result"
     }
   },
+  "opencode/opencode-live-deepseek-401.jsonl": {
+    "activity": "error: Authentication Fails, Your api key: ****0000 is invalid (request_id: 86777416-c6a0-4692-b47b-f4ab2d5d48c1)",
+    "failure": {
+      "class": "auth_invalid",
+      "message": "auth_invalid: Authentication Fails, Your api key: ****0000 is invalid (request_id: 86777416-c6a0-4692-b47b-f4ab2d5d48c1)",
+      "retry_at": null,
+      "status": 401
+    },
+    "lines": [
+      null,
+      "error: Authentication Fails, Your api key: ****0000 is invalid (request_id: 86777416-c6a0-4692-b47b-f4ab2d5d48c1)"
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_result"
+    }
+  },
+  "opencode/opencode-live-openrouter-401.jsonl": {
+    "activity": "error: User not found.",
+    "failure": {
+      "class": "auth_invalid",
+      "message": "auth_invalid: User not found.",
+      "retry_at": null,
+      "status": 401
+    },
+    "lines": [
+      null,
+      "error: User not found."
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_result"
+    }
+  },
   "opencode/opencode-openrouter.jsonl": {
     "activity": "says: Hello from the mock.",
     "failure": null,
