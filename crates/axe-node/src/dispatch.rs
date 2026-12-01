@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::log_format::LogFormat;
 use crate::node_link::Store;
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
@@ -89,6 +90,8 @@ struct Run {
     drain_aborting: bool,
     /// Unix seconds when the run read its runtime's login.
     started_at: i64,
+    /// The runtime's harness, whose parser reads the log.
+    harness: String,
 }
 
 /// Progress of a bounded drain, from the first tick that saw SIGUSR1.
@@ -1626,6 +1629,7 @@ impl Dispatcher {
             log_len: 0,
             drain_aborting: false,
             started_at,
+            harness: rt.harness.clone(),
         });
         Ok(())
     }
@@ -1693,13 +1697,14 @@ impl Dispatcher {
             session_id: id.clone(),
             resume_count: run.resume_count,
         });
-        let usage = crate::usage::parse_log(
+        let log = LogFormat::of(&run.harness, &run.log_path);
+        let usage = log.usage(
             &run.log_path,
-            &crate::usage::codex_logins(&self.runtimes.runtimes),
+            &crate::usage::transcript_logins(&self.runtimes.runtimes),
         );
         // Only a plain non-zero exit is classified; stops, drains and aborts keep their path.
         let failure = (code.is_some_and(|c| c != 0) && block_note.starts_with("session exited"))
-            .then(|| crate::failure::classify(&run.log_path))
+            .then(|| log.failure(&run.log_path))
             .flatten();
         self.note_runtime(
             &run.pick.agent.clone(),
@@ -1854,7 +1859,8 @@ fn refresh_activity(store: &Store, run: &mut Run) -> Result<()> {
     }
     run.log_len = len;
     crate::run_log::note_growth(&run.log_path, len);
-    if let Some(a) = activity::from_log(&run.log_path) {
+    let log = LogFormat::of(&run.harness, &run.log_path);
+    if let Some(a) = activity::from_log(log, &run.log_path) {
         if run.activity.as_ref() != Some(&a) {
             store
                 .request::<serde_json::Value>("activity", json!({"run":run.run_id,"activity":a}))?;

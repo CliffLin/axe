@@ -315,10 +315,8 @@ pub fn login_roots(cfg: &Config) -> Result<Vec<(String, PathBuf)>> {
 pub fn scan_sessions(roots: &[(String, PathBuf)]) -> Vec<Item> {
     let mut items = Vec::new();
     for (harness, dir) in roots {
-        match crate::harness::get(harness).map(|h| h.transcripts) {
-            Some(crate::harness::Transcripts::Claude) => items.extend(scan_claude(dir)),
-            Some(crate::harness::Transcripts::Codex) => items.extend(scan_codex(dir)),
-            None => {}
+        if let Some(h) = crate::harness::get(harness) {
+            items.extend(h.log.sessions(dir));
         }
     }
     items

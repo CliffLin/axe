@@ -1,9 +1,14 @@
 //! Golden logs: usage, failure class and activity of every fixture run log,
-//! compared with `fixtures/log-format/golden.json`. `AXE_GOLDEN_WRITE=1`
-//! rewrites the file.
+//! read by its harness row's parser (`harness::Harness::log`), compared with
+//! `fixtures/log-format/golden.json`. The file was written by the parsers
+//! before they moved behind `LogFormat` (one log sniffed for either CLI);
+//! the only changes since are the Claude provider deltas: `cost_basis` per
+//! model and 402 as `out_of_credit`. `AXE_GOLDEN_WRITE=1` rewrites it.
 use std::path::{Path, PathBuf};
 
-use axe::{activity, failure, usage};
+use axe::activity;
+use axe::harness;
+use axe::log_format::LogFormat;
 use serde_json::{json, Value};
 
 const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
@@ -41,13 +46,26 @@ fn codex_login() -> tempfile::TempDir {
     d
 }
 
-fn entry(path: &Path, logins: &[PathBuf]) -> Value {
+/// The harness whose CLI wrote fixture `name`.
+fn harness_of(name: &str) -> &'static harness::Harness {
+    let file = name.rsplit('/').next().unwrap();
+    harness::get(
+        if file.starts_with("codex-") || name.starts_with("codex-") {
+            "codex"
+        } else {
+            "claude-code"
+        },
+    )
+    .unwrap()
+}
+
+fn entry(format: LogFormat, path: &Path, logins: &[PathBuf]) -> Value {
     let text = std::fs::read_to_string(path).unwrap();
     json!({
-        "usage": usage::parse_log(path, logins),
-        "failure": failure::classify(path).map(|f| f.to_json()),
-        "activity": activity::from_text(&text),
-        "lines": text.lines().map(activity::line_activity).collect::<Vec<_>>(),
+        "usage": format.usage(path, logins),
+        "failure": format.failure(path).map(|f| f.to_json()),
+        "activity": activity::from_text(format, &text),
+        "lines": text.lines().map(|l| activity::line_activity(format, l)).collect::<Vec<_>>(),
     })
 }
 
@@ -58,7 +76,11 @@ fn fixture_logs_match_their_golden_output() {
     let got: serde_json::Map<String, Value> = logs()
         .into_iter()
         .map(|l| {
-            let v = entry(&Path::new(FIXTURES).join(&l), &logins);
+            let path = Path::new(FIXTURES).join(&l);
+            let format = harness_of(&l).log;
+            // A run of no known harness: the log's own format reads the same.
+            assert_eq!(LogFormat::detect(&path), format, "{l}");
+            let v = entry(format, &path, &logins);
             (l, v)
         })
         .collect();

@@ -23,7 +23,12 @@
   },
   "claude-provider/deepseek-402.jsonl": {
     "activity": "result: API Error: 402 Insufficient balance",
-    "failure": null,
+    "failure": {
+      "class": "out_of_credit",
+      "message": "out_of_credit: API Error: 402 Insufficient balance",
+      "retry_at": null,
+      "status": 402
+    },
     "lines": [
       "session started",
       "says: API Error: 402 Insufficient balance",
@@ -49,6 +54,9 @@
     "usage": {
       "cache_start": "warm",
       "context_tokens": 6200,
+      "cost_basis": {
+        "deepseek-flash": "unknown"
+      },
       "models": {
         "deepseek-flash": {
           "cache_read": 5000,

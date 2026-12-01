@@ -5741,6 +5741,7 @@ pub enum UsageCmd {
 }
 
 fn run_usage(client: &Client, command: &UsageCmd) -> Result<()> {
+    use crate::log_format::LogFormat;
     use crate::usage::{self, CatalogRun, IngestItem, Parsed};
     const BATCH: usize = 100;
     let UsageCmd::Backfill { log_dir, dry_run } = command;
@@ -5756,10 +5757,10 @@ fn run_usage(client: &Client, command: &UsageCmd) -> Result<()> {
     .canonicalize()
     .context("log directory")?;
     // Codex transcripts name the model of a Codex run; without them it is unpriced.
-    let codex_logins = cfg
+    let transcript_logins = cfg
         .ok()
         .and_then(|c| crate::runtime::Registry::load(&c).ok())
-        .map(|r| usage::codex_logins(&r.runtimes))
+        .map(|r| usage::transcript_logins(&r.runtimes))
         .unwrap_or_default();
     let catalog: Vec<CatalogRun> = client.get("/api/usage/catalog", &[])?;
     let items: Vec<IngestItem> = catalog
@@ -5770,7 +5771,10 @@ fn run_usage(client: &Client, command: &UsageCmd) -> Result<()> {
             } else {
                 // Paths come from the server; read only inside the local log directory.
                 match std::path::Path::new(&c.log_path).canonicalize() {
-                    Ok(p) if p.starts_with(&root) => usage::parse_log(&p, &codex_logins),
+                    // The catalog names no harness: the log's own format.
+                    Ok(p) if p.starts_with(&root) => {
+                        LogFormat::detect(&p).usage(&p, &transcript_logins)
+                    }
                     _ => Parsed::unknown(usage::LOG_MISSING),
                 }
             };

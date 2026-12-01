@@ -9,13 +9,7 @@ pub const DEFAULT_HARNESS: &str = "claude-code";
 /// harness's built-in agent (`claude`).
 pub const DEFAULT_AGENT: &str = "claude";
 
-/// Which session transcripts a harness keeps under its login directory
-/// (`retention::scan_sessions`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Transcripts {
-    Claude,
-    Codex,
-}
+use crate::log_format::LogFormat;
 
 #[derive(Debug)]
 pub struct Harness {
@@ -61,8 +55,9 @@ pub struct Harness {
     /// The model and effort arguments, with `{model}` / `{effort}`.
     pub model_args: &'static [&'static str],
     pub effort_args: &'static [&'static str],
-    /// Its transcripts, for retention.
-    pub transcripts: Transcripts,
+    /// How its CLI logs a run and keeps session transcripts: the parser of
+    /// a run's usage, failure, activity and retention.
+    pub log: LogFormat,
     /// Runs read mid-run task notes through a settings-file hook
     /// (`task_inbox`).
     pub inbox_hook: bool,
@@ -143,7 +138,7 @@ pub const HARNESSES: &[Harness] = &[
         ],
         model_args: &["--model", "{model}"],
         effort_args: &["--effort", "{effort}"],
-        transcripts: Transcripts::Claude,
+        log: LogFormat::Claude,
         inbox_hook: true,
     },
     Harness {
@@ -205,7 +200,7 @@ pub const HARNESSES: &[Harness] = &[
         ],
         model_args: &["-m", "{model}"],
         effort_args: &["-c", "model_reasoning_effort=\"{effort}\""],
-        transcripts: Transcripts::Codex,
+        log: LogFormat::Codex,
         inbox_hook: false,
     },
 ];

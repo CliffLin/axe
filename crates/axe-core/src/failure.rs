@@ -1,11 +1,14 @@
-//! Why an agent run failed, read from its log: Claude Code stream-json
-//! (`claude -p --output-format stream-json`) or Codex JSONL (`codex exec --json`).
+//! Why an agent run failed, read from its log by its harness's parser
+//! (`log_format::LogFormat::failure`): Claude Code stream-json
+//! (`claude -p --output-format stream-json`, [`claude`]) or Codex JSONL
+//! (`codex exec --json`, [`codex`]).
 //!
-//! Three classes are not the task's fault, so the node retries them later
-//! instead of escalating: an exhausted usage quota, an invalid login and an
-//! unavailable provider. Only the run's final outcome counts (a retried error the
-//! CLI recovered from is not a failure), and anything unrecognized is a task
-//! error (`None`), handled as before.
+//! Four classes are not the task's fault, so the node retries them later
+//! instead of escalating: an exhausted usage quota, an exhausted prepaid
+//! balance, an invalid login and an unavailable provider. Only the run's
+//! final outcome counts (a retried error the CLI recovered from is not a
+//! failure), and anything unrecognized is a task error (`None`), handled as
+//! before.
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -25,6 +28,10 @@ pub fn api_backoff_seconds(streak: i64) -> i64 {
 pub const QUOTA_EXHAUSTED: &str = "quota_exhausted";
 pub const AUTH_INVALID: &str = "auth_invalid";
 pub const PROVIDER_UNAVAILABLE: &str = "provider_unavailable";
+/// The provider refused for lack of prepaid credit (HTTP 402). The runtime
+/// keeps its health state (`runtime::Registry::mark`); the run is retried
+/// after the API backoff.
+pub const OUT_OF_CREDIT: &str = "out_of_credit";
 
 /// Longest message kept, class prefix included.
 const MAX_MESSAGE: usize = 200;
@@ -91,67 +98,80 @@ const CLAUDE_OUTAGE: &[&str] = &[
     "network_edge_blocked",
 ];
 
-/// Classifies the failure that ended the run logged at `path`.
-pub fn classify(path: &Path) -> Option<Failure> {
+/// Calls `on` with each line of the log at `path`, and its JSON when the
+/// line holds one of `needles` or `also` accepts it (the rest skip the
+/// parse). `None` when the log cannot be opened.
+fn scan(
+    path: &Path,
+    needles: &[&str],
+    also: impl Fn(&str) -> bool,
+    mut on: impl FnMut(&str, Option<Value>),
+) -> Option<()> {
     let reader = BufReader::new(File::open(path).ok()?);
+    for line in reader.split(b'\n') {
+        let Ok(line) = line else { break };
+        let text = String::from_utf8_lossy(&line);
+        // Cheap filter: only top-level event types we read; JSON nested in tool
+        // output is escaped and never matches.
+        if !needles.iter().any(|k| text.contains(k)) && !also(&text) {
+            on(&text, None);
+            continue;
+        }
+        on(&text, serde_json::from_str::<Value>(text.trim()).ok());
+    }
+    Some(())
+}
+
+/// Claude Code stream-json: the failure that ended the run logged at `path`.
+pub fn claude(path: &Path) -> Option<Failure> {
     let mut result = None;
     // The typed error of the latest assistant message since the last result.
     let mut message_error = None;
     let mut result_message_error = None;
     let mut rate_limit = None;
-    let mut codex_error = None;
-    for line in reader.split(b'\n') {
-        let Ok(line) = line else { break };
-        let text = String::from_utf8_lossy(&line);
-        // An assistant message is parsed only for its typed `error`; one without
-        // clears an earlier one (that turn went on).
-        let assistant = text.contains("\"type\":\"assistant\"");
-        let typed_error = assistant && text.contains("\"error\":\"");
-        if assistant && !typed_error {
-            message_error = None;
-        }
-        // Cheap filter: only top-level event types we read; JSON nested in tool
-        // output is escaped and never matches.
-        if ![
-            "\"type\":\"result\"",
-            "\"type\":\"rate_limit_event\"",
-            "\"type\":\"turn.",
-            "\"type\":\"error\"",
-        ]
-        .iter()
-        .any(|k| text.contains(k))
-            && !typed_error
-        {
-            continue;
-        }
-        let Ok(v) = serde_json::from_str::<Value>(text.trim()) else {
-            continue;
-        };
-        match v["type"].as_str() {
-            Some("result") => {
-                result = Some(v);
-                result_message_error = message_error.take();
+    // An assistant message is parsed only for its typed `error`.
+    let typed_error =
+        |text: &str| text.contains("\"type\":\"assistant\"") && text.contains("\"error\":\"");
+    scan(
+        path,
+        &["\"type\":\"result\"", "\"type\":\"rate_limit_event\""],
+        typed_error,
+        |text, v| {
+            // One without a typed error clears an earlier one (that turn went on).
+            if text.contains("\"type\":\"assistant\"") && !typed_error(text) {
+                message_error = None;
             }
-            Some("assistant") => message_error = v["error"].as_str().map(String::from),
-            Some("rate_limit_event") => rate_limit = Some(v["rate_limit_info"].clone()),
-            Some("turn.started" | "turn.completed") => codex_error = None,
-            Some("turn.failed") => codex_error = v["error"]["message"].as_str().map(String::from),
-            Some("error") => codex_error = v["message"].as_str().map(String::from),
-            _ => {}
-        }
-    }
-    match result {
-        Some(r) => claude(&r, result_message_error.as_deref(), rate_limit.as_ref()),
-        None => codex(codex_error.as_deref()?),
-    }
+            let Some(v) = v else { return };
+            match v["type"].as_str() {
+                Some("result") => {
+                    result = Some(v);
+                    result_message_error = message_error.take();
+                }
+                Some("assistant") => message_error = v["error"].as_str().map(String::from),
+                Some("rate_limit_event") => rate_limit = Some(v["rate_limit_info"].clone()),
+                _ => {}
+            }
+        },
+    )?;
+    claude_result(
+        &result?,
+        result_message_error.as_deref(),
+        rate_limit.as_ref(),
+    )
 }
 
 /// Claude Code: the last `result` must be an error. A quota shows as the typed
 /// `usage_limit_reached` or a latest `rate_limit_event` with status `rejected`
-/// (its `resetsAt` is the retry time); an expired login as 401 or a typed login
-/// kind (or an API error after an `authentication_failed` assistant message,
-/// e.g. "Not logged in"); an outage as a transient status or a typed network kind.
-fn claude(r: &Value, message_error: Option<&str>, rate_limit: Option<&Value>) -> Option<Failure> {
+/// (its `resetsAt` is the retry time); an exhausted prepaid balance as an API
+/// error with status 402 (an Anthropic-shaped provider's "insufficient
+/// balance"); an expired login as 401 or a typed login kind (or an API error
+/// after an `authentication_failed` assistant message, e.g. "Not logged
+/// in"); an outage as a transient status or a typed network kind.
+fn claude_result(
+    r: &Value,
+    message_error: Option<&str>,
+    rate_limit: Option<&Value>,
+) -> Option<Failure> {
     if r["is_error"] != true {
         return None;
     }
@@ -161,6 +181,8 @@ fn claude(r: &Value, message_error: Option<&str>, rate_limit: Option<&Value>) ->
     let rejected = rate_limit.filter(|l| l["status"] == "rejected");
     let class = if CLAUDE_QUOTA.contains(&kind) || rejected.is_some() {
         QUOTA_EXHAUSTED
+    } else if api_error && status == Some(402) {
+        OUT_OF_CREDIT
     } else if CLAUDE_AUTH.contains(&kind)
         || (api_error && (status == Some(401) || message_error == Some(CLAUDE_AUTH_MESSAGE)))
     {
@@ -183,10 +205,30 @@ fn claude(r: &Value, message_error: Option<&str>, rate_limit: Option<&Value>) ->
     })
 }
 
-/// Codex: the message of the last `turn.failed` or `error` event not followed
-/// by a new or completed turn. Codex reports these as text only; the phrases are
-/// its `CodexErr` messages (openai/codex `codex-rs/protocol/src/error.rs`).
-fn codex(message: &str) -> Option<Failure> {
+/// Codex JSONL: the message of the last `turn.failed` or `error` event not
+/// followed by a new or completed turn, in the run logged at `path`.
+pub fn codex(path: &Path) -> Option<Failure> {
+    let mut error = None;
+    scan(
+        path,
+        &["\"type\":\"turn.", "\"type\":\"error\""],
+        |_| false,
+        |_, v| {
+            let Some(v) = v else { return };
+            match v["type"].as_str() {
+                Some("turn.started" | "turn.completed") => error = None,
+                Some("turn.failed") => error = v["error"]["message"].as_str().map(String::from),
+                Some("error") => error = v["message"].as_str().map(String::from),
+                _ => {}
+            }
+        },
+    )?;
+    codex_message(&error?)
+}
+
+/// Codex reports failures as text only; the phrases are its `CodexErr`
+/// messages (openai/codex `codex-rs/protocol/src/error.rs`).
+fn codex_message(message: &str) -> Option<Failure> {
     let m = message.to_lowercase().replace('\u{2019}', "'");
     let has = |needles: &[&str]| needles.iter().any(|n| m.contains(n));
     let class = if has(&[
