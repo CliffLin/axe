@@ -225,7 +225,7 @@ cmd=["sh","-c","echo first; sleep 2; echo second"]
     s.ok(&["task", "add", "--project", "p", "--title", "test"]);
     std::thread::sleep(Duration::from_millis(150));
     assert_eq!(s.get("/api/tasks/1")["state"], "pending");
-    let mut d = s.dispatcher(&[], &[]);
+    let d = s.dispatcher(&[], &[]);
     wait(|| !s.get("/api/runs").as_array().unwrap().is_empty());
     wait(|| {
         s.get("/api/runs/1/log")["page"]["lines"]
@@ -239,8 +239,8 @@ cmd=["sh","-c","echo first; sleep 2; echo second"]
         .unwrap()
         .iter()
         .any(|l| l["text"] == "second"));
-    d.0.kill().unwrap();
-    d.0.wait().unwrap();
+    // Stopped, not killed: the node below must start without reconciling.
+    d.stop();
     wait(|| s.get("/api/runs/1/log")["retryable"] == true);
     let _d = s.dispatcher(&[], &[]);
     wait(|| s.get("/api/runs/1/log")["page"].is_object());

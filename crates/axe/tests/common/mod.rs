@@ -209,6 +209,20 @@ impl Worker {
             stderr,
         }
     }
+
+    /// Stops a node as `axe node` is stopped in service (SIGTERM) and waits
+    /// for it to exit, which leaves its journal resolved. Use this, not drop
+    /// (SIGKILL, a crash), before another node starts on the same server: a
+    /// kill that lands between a server operation and the journal write
+    /// after it makes the next node refuse to start until reconciled.
+    pub fn stop(self) -> Output {
+        unsafe {
+            libc::kill(self.0.id() as i32, libc::SIGTERM);
+        }
+        let out = self.wait();
+        assert!(out.status.success(), "node stop: {out:?}");
+        out
+    }
 }
 impl Drop for Worker {
     fn drop(&mut self) {

@@ -836,7 +836,9 @@ fn paused_for_missing_runtime_resumes_when_given_one() {
         rig.wakes().iter().filter(|w| w["run_id"].is_null()).count(),
         0
     );
-    drop(d);
+    // A graceful stop: the next node must not find this one's journal
+    // unresolved.
+    d.stop();
 
     // The owner's pause is not lifted by a runtime change.
     rig.db()
