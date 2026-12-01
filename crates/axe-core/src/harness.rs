@@ -176,38 +176,116 @@ pub enum ConfigFile {
     Pi,
 }
 
+/// A provider login a runtime holds, for its config file
+/// ([`ConfigFile::render`]): the provider, the runtime's model on it
+/// ([`crate::runtime::Runtime::model_of`]) and, for `Other…`, its base URL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Held {
+    pub id: &'static str,
+    pub model: String,
+    pub base_url: Option<String>,
+}
+
+impl Held {
+    /// A login of row `id` on its default model (tests, and a row the
+    /// owner picked no model for).
+    pub fn default_of(id: &'static str) -> Held {
+        Held {
+            id,
+            model: crate::provider::get(id)
+                .map_or("", |p| p.default_model)
+                .into(),
+            base_url: None,
+        }
+    }
+
+    fn custom(&self) -> bool {
+        crate::provider::get(self.id).is_some_and(|p| p.custom)
+    }
+}
+
 impl ConfigFile {
-    /// The file's path under a runtime's login directory and its content
-    /// for a runtime holding the logins of `providers` (provider-table
-    /// order); `None` for [`ConfigFile::None`].
-    pub fn render(&self, providers: &[&str]) -> Option<(&'static str, String)> {
+    /// The files (path under a runtime's login directory, content) for a
+    /// runtime holding the logins `held` (provider-table order); none for
+    /// [`ConfigFile::None`]. No secret goes in a file: keys stay in the
+    /// environment.
+    pub fn render(&self, held: &[Held]) -> Vec<(&'static str, String)> {
+        let first = held.iter().find(|h| !h.model.is_empty());
+        let pretty = |v: &serde_json::Value| serde_json::to_string_pretty(v).expect("json") + "\n";
         match self {
-            ConfigFile::None => None,
+            ConfigFile::None => vec![],
             ConfigFile::OpenCode => {
                 // https://opencode.ai/config.json (v2 `config.mdx`: "Models",
-                // "Updates"); no secret goes in the file.
+                // "Updates", "Providers"). Each held model is declared under
+                // its provider, so a model the provider lists but OpenCode's
+                // catalog does not know yet still runs (2.4.3 refuses an
+                // undeclared one: "Model unavailable"); `Other…` is an
+                // `@ai-sdk/openai-compatible` provider reading its key from
+                // `env` (verified on 2.4.3 against a local mock).
                 let mut v = serde_json::json!({
                     "$schema": "https://opencode.ai/config.json",
                     "update": "disable",
                 });
-                if let Some(p) = providers.first().and_then(|id| crate::provider::get(id)) {
-                    v["model"] = format!("{}/{}", p.id, p.default_model).into();
+                if let Some(h) = first {
+                    v["model"] = format!("{}/{}", h.id, h.model).into();
                 }
-                let text = serde_json::to_string_pretty(&v).expect("json") + "\n";
-                Some(("config/opencode/opencode.json", text))
+                let mut providers = serde_json::Map::new();
+                for h in held.iter().filter(|h| !h.model.is_empty()) {
+                    let mut models = serde_json::Map::new();
+                    models.insert(h.model.clone(), serde_json::json!({}));
+                    let mut p = serde_json::json!({"models": models});
+                    if h.custom() {
+                        let Some(url) = &h.base_url else { continue };
+                        let row = crate::provider::get(h.id).expect("row");
+                        p["npm"] = "@ai-sdk/openai-compatible".into();
+                        p["name"] = row.label.into();
+                        p["env"] = serde_json::json!([row.env]);
+                        p["options"] = serde_json::json!({"baseURL": url});
+                    }
+                    providers.insert(h.id.to_string(), p);
+                }
+                if !providers.is_empty() {
+                    v["provider"] = providers.into();
+                }
+                vec![("config/opencode/opencode.json", pretty(&v))]
             }
             ConfigFile::Pi => {
-                // Pi 1.7.0 `docs/settings.md` "Model and thinking"; no secret
-                // goes in the file.
+                // Pi 1.7.0 `docs/settings.md` "Model and thinking" and
+                // `docs/models.md` "Configure a compatible endpoint": Pi
+                // sends any model id to a built-in provider, and `Other…` is
+                // a `models.json` provider (`openai-completions`, `apiKey`
+                // from `$OTHER_API_KEY`; verified against a local mock).
                 let mut v = serde_json::json!({
                     "$schema": "https://pi.dev/schemas/settings.schema.json",
                 });
-                if let Some(p) = providers.first().and_then(|id| crate::provider::get(id)) {
-                    v["defaultProvider"] = p.id.into();
-                    v["defaultModel"] = p.default_model.into();
+                if let Some(h) = first {
+                    v["defaultProvider"] = h.id.into();
+                    v["defaultModel"] = h.model.clone().into();
                 }
-                let text = serde_json::to_string_pretty(&v).expect("json") + "\n";
-                Some(("agent/settings.json", text))
+                let mut providers = serde_json::Map::new();
+                for h in held.iter().filter(|h| h.custom() && !h.model.is_empty()) {
+                    let (Some(url), Some(row)) = (&h.base_url, crate::provider::get(h.id)) else {
+                        continue;
+                    };
+                    providers.insert(
+                        h.id.to_string(),
+                        serde_json::json!({
+                            "name": row.label,
+                            "baseUrl": url,
+                            "api": "openai-completions",
+                            "apiKey": format!("${}", row.env),
+                            "models": [{"id": h.model}],
+                        }),
+                    );
+                }
+                let models = serde_json::json!({
+                    "$schema": "https://pi.dev/schemas/models.schema.json",
+                    "providers": providers,
+                });
+                vec![
+                    ("agent/settings.json", pretty(&v)),
+                    ("agent/models.json", pretty(&models)),
+                ]
             }
         }
     }
@@ -522,7 +600,11 @@ impl Harness {
         p.tools.contains(&self.name)
             && match self.providers {
                 Providers::Table => true,
-                Providers::Fixed(_, Some(Endpoint::Anthropic)) => p.anthropic_url.is_some(),
+                // A row with an Anthropic-Messages endpoint, or `Other…` on
+                // an Anthropic-compatible URL the owner gives.
+                Providers::Fixed(_, Some(Endpoint::Anthropic)) => {
+                    p.anthropic_url.is_some() || p.custom
+                }
                 Providers::Fixed(_, None) => false,
             }
     }
@@ -713,46 +795,99 @@ mod tests {
         );
     }
 
-    /// OpenCode's config: the first provider's default model, no self
-    /// update (axe pins the version), never a key.
+    /// OpenCode's config: the first provider's model, each held model
+    /// declared under its provider, `Other…` as an OpenAI-compatible
+    /// provider, no self update (axe pins the version), never a key.
     #[test]
-    fn opencode_config_names_the_first_provider_default_model() {
+    fn opencode_config_names_the_first_provider_model() {
         let h = get("opencode").unwrap();
-        let (path, text) = h.config.render(&["deepseek", "openrouter"]).unwrap();
-        assert_eq!(path, "config/opencode/opencode.json");
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let d = Held::default_of;
+        let files = h.config.render(&[d("deepseek"), d("openrouter")]);
+        let [(path, text)] = &files[..] else {
+            panic!("{files:?}")
+        };
+        assert_eq!(*path, "config/opencode/opencode.json");
+        let v: serde_json::Value = serde_json::from_str(text).unwrap();
         assert_eq!(
             v,
             serde_json::json!({"$schema": "https://opencode.ai/config.json",
-                "update": "disable", "model": "deepseek/deepseek-flash"})
+                "update": "disable", "model": "deepseek/deepseek-flash",
+                "provider": {
+                    "deepseek": {"models": {"deepseek-flash": {}}},
+                    "openrouter": {"models": {"~anthropic/claude-sonnet-latest": {}}}}})
         );
-        let (_, text) = h.config.render(&["openrouter"]).unwrap();
-        assert!(
-            text.contains("\"openrouter/~anthropic/claude-sonnet-latest\""),
-            "{text}"
+        // The owner's pick, and `Other…` with its base URL.
+        let held = [
+            Held {
+                id: "openai",
+                model: "gpt-6.2-astra".into(),
+                base_url: None,
+            },
+            Held {
+                id: "other",
+                model: "qwen2.5-coder:7b".into(),
+                base_url: Some("http://localhost:11434/v1".into()),
+            },
+        ];
+        let v: serde_json::Value = serde_json::from_str(&h.config.render(&held)[0].1).unwrap();
+        assert_eq!(v["model"], "openai/gpt-6.2-astra");
+        assert_eq!(
+            v["provider"]["openai"],
+            serde_json::json!({"models": {"gpt-6.2-astra": {}}})
         );
-        let (_, text) = h.config.render(&[]).unwrap();
+        assert_eq!(
+            v["provider"]["other"],
+            serde_json::json!({"npm": "@ai-sdk/openai-compatible", "name": "Other",
+                "env": ["OTHER_API_KEY"], "options": {"baseURL": "http://localhost:11434/v1"},
+                "models": {"qwen2.5-coder:7b": {}}})
+        );
+        let text = &h.config.render(&[])[0].1;
         assert!(!text.contains("model"), "{text}");
-        assert_eq!(get("codex").unwrap().config.render(&["deepseek"]), None);
+        assert!(get("codex")
+            .unwrap()
+            .config
+            .render(&[d("deepseek")])
+            .is_empty());
         assert_eq!(h.package, Some(("@opencode/cli", "2.4.3")));
     }
 
-    /// Pi's settings: the first provider and its default model, never a
-    /// key, in its agent directory (`PI_CODING_AGENT_DIR`).
+    /// Pi's settings: the first provider and its model, never a key, in
+    /// its agent directory (`PI_CODING_AGENT_DIR`); `Other…` in its
+    /// `models.json`.
     #[test]
-    fn pi_settings_name_the_first_provider_and_its_default_model() {
+    fn pi_settings_name_the_first_provider_and_its_model() {
         let h = get("pi").unwrap();
         assert_eq!(h.login_env, &[("PI_CODING_AGENT_DIR", "agent")]);
-        let (path, text) = h.config.render(&["openrouter", "deepseek"]).unwrap();
-        assert_eq!(path, "agent/settings.json");
-        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let d = Held::default_of;
+        let files = h.config.render(&[d("openrouter"), d("deepseek")]);
+        assert_eq!(files[0].0, "agent/settings.json");
+        let v: serde_json::Value = serde_json::from_str(&files[0].1).unwrap();
         assert_eq!(
             v,
             serde_json::json!({"$schema": "https://pi.dev/schemas/settings.schema.json",
                 "defaultProvider": "openrouter",
                 "defaultModel": "~anthropic/claude-sonnet-latest"})
         );
-        let (_, text) = h.config.render(&[]).unwrap();
+        assert_eq!(files[1].0, "agent/models.json");
+        let m: serde_json::Value = serde_json::from_str(&files[1].1).unwrap();
+        assert_eq!(m["providers"], serde_json::json!({}));
+        let other = Held {
+            id: "other",
+            model: "mock-b".into(),
+            base_url: Some("https://llm.example.com/v1".into()),
+        };
+        let files = h.config.render(&[other]);
+        let v: serde_json::Value = serde_json::from_str(&files[0].1).unwrap();
+        assert_eq!(v["defaultProvider"], "other");
+        assert_eq!(v["defaultModel"], "mock-b");
+        let m: serde_json::Value = serde_json::from_str(&files[1].1).unwrap();
+        assert_eq!(
+            m["providers"]["other"],
+            serde_json::json!({"name": "Other", "baseUrl": "https://llm.example.com/v1",
+                "api": "openai-completions", "apiKey": "$OTHER_API_KEY",
+                "models": [{"id": "mock-b"}]})
+        );
+        let text = &h.config.render(&[])[0].1;
         assert!(!text.contains("default"), "{text}");
         assert_eq!(
             h.package,

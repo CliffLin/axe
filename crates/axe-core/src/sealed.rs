@@ -507,14 +507,29 @@ impl Target {
                         bail!("a {p} login is an API key (api_key), not {login}");
                     }
                 }
-                match fields {
-                    [f] if f.name == "secret"
-                        && f.kind == Kind::Secret
-                        && f.required
-                        && f.env.is_none() =>
+                let secret = |f: &Field| {
+                    f.name == "secret" && f.kind == Kind::Secret && f.required && f.env.is_none()
+                };
+                // `Other…`: its base URL, then the key.
+                let custom = provider
+                    .as_deref()
+                    .and_then(crate::provider::get)
+                    .is_some_and(|p| p.custom);
+                match (custom, fields) {
+                    (false, [f]) if secret(f) => Ok(()),
+                    (true, [u, f])
+                        if secret(f)
+                            && u.name == "base_url"
+                            && u.kind == Kind::Text
+                            && u.required
+                            && u.env.is_none() =>
                     {
                         Ok(())
                     }
+                    (true, _) => bail!(
+                        "an Other provider login form has the required fields base_url (text) \
+                         and secret"
+                    ),
                     _ => bail!("a runtime login form has one required secret field, secret"),
                 }
             }
@@ -1512,7 +1527,8 @@ impl Desk {
         self
     }
 
-    /// The desk handing registry changes (`runtime_add`, `runtime_remove`)
+    /// The desk handing registry changes (`runtime_add`, `runtime_remove`,
+    /// `runtime_model`)
     /// to the node, which applies them between picks and answers.
     pub fn with_runtime_jobs(mut self, jobs: RuntimeJobs) -> Desk {
         self.runtime_jobs = Some(jobs);
@@ -1570,7 +1586,7 @@ impl Desk {
             Some("form_sign") => self.sign(q, now),
             Some("form_deliver") => self.deliver(q, now),
             Some("runtime_login") => self.device_login(q),
-            Some("runtime_add" | "runtime_remove") => self.runtime_job(q),
+            Some("runtime_add" | "runtime_remove" | "runtime_model") => self.runtime_job(q),
             Some("runtime_check") => self.check(q),
             _ => Err(anyhow::anyhow!("unknown form job")),
         };
@@ -1759,6 +1775,11 @@ impl Desk {
                     return self.relay_code(runtime, value);
                 }
                 let (cfg, rt) = self.runtime(runtime)?;
+                if let (Some(id), Some(Val::Text(url))) =
+                    (provider.as_deref(), vals.get("base_url"))
+                {
+                    rt.set_base_url(id, url)?;
+                }
                 rt.login(&cfg, login, provider.as_deref(), value)?;
                 self.logged_in(runtime, provider.as_deref());
                 Ok(json!({"target": spec.target.describe(), "runtime": runtime,

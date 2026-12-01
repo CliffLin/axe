@@ -112,24 +112,28 @@ on the others.
   takes precedence over the login directory.
   Or *Other provider…* (shown while a provider-table row has an
   Anthropic-Messages endpoint, `runtime_views::other_provider`): one button
-  per such row (DeepSeek, OpenRouter), then OpenCode's key screen and sealed
-  form for that provider's key (`telegram::provider_screen`,
-  `telegram::key_screen`); *Back* returns to the login methods. The key
-  replaces the runtime's login like any other, Claude Code reaches the
-  provider with it as a bearer token (see
+  per such row (DeepSeek, OpenRouter) and *Other…* (any Anthropic-compatible
+  base URL), then OpenCode's key screen and sealed form for that provider's
+  key (`telegram::provider_screen`, `telegram::key_screen`); *Back* returns
+  to the login methods. The key replaces the runtime's login like any
+  other, Claude Code reaches the provider with it as a bearer token (see
   [Runtimes](../concepts/runtimes.md), Providers), and the card says "Claude 2
-  is ready with DeepSeek (deepseek-flash)." A rule names the provider to use
-  it (`claude-code:deepseek/deepseek-flash`); bare Claude rules keep to
-  Anthropic logins.
+  is ready with DeepSeek (deepseek-flash)." with the model pick (below). A
+  rule names the provider to use it (`claude-code:deepseek/deepseek-flash`);
+  bare Claude rules keep to Anthropic logins.
 - **Codex.** *Paste API key*: the key arrives in a sealed form and goes to `codex login
   --with-api-key` on stdin. Or *Device code*: `codex login --device-auth` runs on the
   node, and its link and code are relayed to the owner.
 - **OpenCode** (a runtime that holds one key per provider). *Set up
   OpenCode* (or *OpenCode* under *Add runtime*) adds `OpenCode 1` and asks
-  which provider first, one button per provider-table row it takes
-  (`telegram::provider_screen`); the provider's screen says where to get a
-  key, and *Paste API key* sends a sealed form with one field, that
-  provider's key (`runtime_login` with `--provider`). The node stores it,
+  which provider first, one button per provider-table row it takes, three a
+  row (DeepSeek, OpenRouter, OpenAI, Anthropic, Google Gemini), then
+  *Other…* on its own row (`telegram::provider_screen`); no provider comes
+  first. The provider's screen says where to get a key, and *Paste API key*
+  sends a sealed form with one field, that provider's key (`runtime_login`
+  with `--provider`). *Other…* takes any OpenAI-compatible server:
+  *Paste URL + key* sends one sealed form with its base URL (`https://`, or `http://`
+  to `localhost` on the node; `provider::check_base_url`) and its key. The node stores it,
   rewrites the runtime's `opencode.json` and checks the key at once with the
   provider's free key check. The card says "OpenCode 1 is ready with
   DeepSeek (deepseek-flash)." or "OpenCode 1: the DeepSeek key didn't work.
@@ -142,6 +146,24 @@ on the others.
 - **Pi** works the same way as OpenCode (*Set up Pi*, `Pi 1`, the same
   provider and key screens); the node rewrites the runtime's Pi
   `settings.json` instead.
+
+**Model pick.** A provider key that passes its check also loads that
+provider's model list with the key (`provider::list_models`, the row's
+`models` call: OpenRouter's lists only models that take tools, Gemini's only
+models that generate content), and the ready card offers it: the runtime's
+current model first (the row's `default_model`, marked `•`), then the list,
+newest first where the provider dates its models, at most 48, eight a page
+with *‹ Back* and *More ›* (`telegram::model_rows`). A press makes that model
+the runtime's default on that provider (`Axe::runtime_model`,
+`POST /api/runtimes/<name>/model`, the node's `Registry::set_model`, kept
+in `state.json` `models`): the node rewrites the runtime's config and the
+card says "OpenCode 1 runs DeepSeek on deepseek-v4-pro by default."; pick
+again on the same card to change it. A routing rule that names a model
+still runs that model. If the list call fails, the card says so and the
+runtime keeps the row's default model; *Other…* has no default, so it runs
+its first listed model, and a server that lists none adds nothing.
+The runtime report (`GET /api/runtimes`) has each provider's model
+(`providers[].model`).
 
 A login made this way is checked at once (`runtime::Registry::check_now`)
 and the outcome comes as a card: ready for all bots and tasks (and whether
