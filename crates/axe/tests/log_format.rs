@@ -4,7 +4,9 @@
 //! before they moved behind `LogFormat` (one log sniffed for either CLI);
 //! the only changes since are the Claude provider deltas: `cost_basis` per
 //! model, 402 as `out_of_credit`, and no cost for a `costBasis` other than
-//! `list` (`deepseek-ok`). `AXE_GOLDEN_WRITE=1` rewrites it.
+//! `list` (`deepseek-ok`), and the OpenCode logs (`opencode/`, written by
+//! OpenCode 2.4.3 against a local provider mock answering 200, 401, 402 and
+//! 429). `AXE_GOLDEN_WRITE=1` rewrites it.
 use std::path::{Path, PathBuf};
 
 use axe::activity;
@@ -20,7 +22,7 @@ fn logs() -> Vec<String> {
         "claude-stream.jsonl".to_owned(),
         "codex-exec.jsonl".to_owned(),
     ];
-    for dir in ["failures", "claude-provider", "codex-usage"] {
+    for dir in ["failures", "claude-provider", "codex-usage", "opencode"] {
         for e in std::fs::read_dir(Path::new(FIXTURES).join(dir)).unwrap() {
             let name = e.unwrap().file_name().to_string_lossy().to_string();
             if !name.starts_with("rollout-") {
@@ -53,6 +55,8 @@ fn harness_of(name: &str) -> &'static harness::Harness {
     harness::get(
         if file.starts_with("codex-") || name.starts_with("codex-") {
             "codex"
+        } else if file.starts_with("opencode-") {
+            "opencode"
         } else {
             "claude-code"
         },

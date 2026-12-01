@@ -136,6 +136,10 @@ pub struct Harness {
     pub shared: &'static [&'static str],
     /// Arguments a bot run splices in when the agent sets no `bot_args`.
     pub bot_args: &'static [&'static str],
+    /// Variables a bot run sets when the agent sets no `bot_args`, with the
+    /// same placeholders (OpenCode reads its bot's system prompt from
+    /// inline config, not an argument).
+    pub bot_env: &'static [(&'static str, &'static str)],
     /// The model and effort arguments, with `{model}` / `{effort}`.
     pub model_args: &'static [&'static str],
     pub effort_args: &'static [&'static str],
@@ -149,6 +153,47 @@ pub struct Harness {
     /// Runs read mid-run task notes through a settings-file hook
     /// (`task_inbox`).
     pub inbox_hook: bool,
+    /// The config file axe writes into a runtime's login directory, from
+    /// the provider logins it holds; [`ConfigFile::None`]: the CLI's own.
+    pub config: ConfigFile,
+    /// The npm package of its CLI and the version axe is verified with,
+    /// for installs (`npm install -g <package>@<version>`); `None`: the
+    /// CLI is installed by hand.
+    pub package: Option<(&'static str, &'static str)>,
+}
+
+/// A config file axe writes for a runtime ([`Harness::config`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigFile {
+    None,
+    /// `<XDG_CONFIG_HOME>/opencode/opencode.json`: the default model (the
+    /// first held provider's) and no self-update; keys stay in the
+    /// environment, where OpenCode's built-in providers read them.
+    OpenCode,
+}
+
+impl ConfigFile {
+    /// The file's path under a runtime's login directory and its content
+    /// for a runtime holding the logins of `providers` (provider-table
+    /// order); `None` for [`ConfigFile::None`].
+    pub fn render(&self, providers: &[&str]) -> Option<(&'static str, String)> {
+        match self {
+            ConfigFile::None => None,
+            ConfigFile::OpenCode => {
+                // https://opencode.ai/config.json (v2 `config.mdx`: "Models",
+                // "Updates"); no secret goes in the file.
+                let mut v = serde_json::json!({
+                    "$schema": "https://opencode.ai/config.json",
+                    "update": "disable",
+                });
+                if let Some(p) = providers.first().and_then(|id| crate::provider::get(id)) {
+                    v["model"] = format!("{}/{}", p.id, p.default_model).into();
+                }
+                let text = serde_json::to_string_pretty(&v).expect("json") + "\n";
+                Some(("config/opencode/opencode.json", text))
+            }
+        }
+    }
 }
 
 pub const HARNESSES: &[Harness] = &[
@@ -233,8 +278,11 @@ pub const HARNESSES: &[Harness] = &[
         model_args: &["--model", "{model}"],
         effort_args: &["--effort", "{effort}"],
         model_effort_args: &[],
+        bot_env: &[],
         log: LogFormat::Claude,
         inbox_hook: true,
+        config: ConfigFile::None,
+        package: None,
     },
     Harness {
         name: "codex",
@@ -302,8 +350,87 @@ pub const HARNESSES: &[Harness] = &[
         model_args: &["-m", "{model}"],
         effort_args: &["-c", "model_reasoning_effort=\"{effort}\""],
         model_effort_args: &[],
+        bot_env: &[],
         log: LogFormat::Codex,
         inbox_hook: false,
+        config: ConfigFile::None,
+        package: None,
+    },
+    // OpenCode 2.x (`@opencode/cli`), verified on 2.4.3 in a scratch home
+    // against a local provider mock (store doc
+    // harvis/research/20261201-open-harness-runtimes.md, sections 3 and 6):
+    // `--standalone` runs a private server instead of the shared background
+    // service; `-s` takes a `ses_` id and creates the session when it does
+    // not exist, then resumes it; `--title` saves a title-generation call.
+    Harness {
+        name: "opencode",
+        display: "OpenCode",
+        bin: "opencode",
+        name_prefix: "opencode",
+        agent: "opencode",
+        launch: &[
+            "opencode",
+            "run",
+            "--standalone",
+            "--format",
+            "json",
+            "--auto",
+            "--title",
+            "axe",
+            "-s",
+            "ses_{session_id}",
+            "{prompt}",
+        ],
+        resume: &[
+            "opencode",
+            "run",
+            "--standalone",
+            "--format",
+            "json",
+            "--auto",
+            "--title",
+            "axe",
+            "-s",
+            "ses_{session_id}",
+            "{prompt}",
+        ],
+        session: "preset",
+        // Everything OpenCode keeps (config, sessions database, logs, the
+        // model catalog) is under its four XDG directories.
+        login_env: &[
+            ("XDG_CONFIG_HOME", "config"),
+            ("XDG_DATA_HOME", "data"),
+            ("XDG_STATE_HOME", "state"),
+            ("XDG_CACHE_HOME", "cache"),
+        ],
+        default_login: "~/.config/opencode",
+        providers: Providers::Table,
+        quota: QuotaSource::None,
+        meter: Meter::Spend,
+        // A key login is checked by its provider's free key check
+        // (`provider::Provider::key_check`): `opencode auth list` exits 0
+        // with or without a key.
+        probe: &[],
+        logins: &[("api_key", None, "API key")],
+        login_checks: &[],
+        stdin_login: &[],
+        device_login: (&[], false),
+        shared: &[],
+        bot_args: &[],
+        // The bot's system prompt as an `instructions` file in inline config
+        // (verified: the file's text reaches the model's system prompt).
+        bot_env: &[(
+            "OPENCODE_CONFIG_CONTENT",
+            r#"{"instructions":["{system_prompt_file}"]}"#,
+        )],
+        model_args: &["-m", "{model}"],
+        // Effort only as a model variant (`run --help`: provider/model#variant).
+        effort_args: &[],
+        model_effort_args: &["-m", "{model}#{effort}"],
+        log: LogFormat::OpenCode,
+        inbox_hook: false,
+        config: ConfigFile::OpenCode,
+        package: Some(("@opencode/cli", "2.4.3")),
     },
 ];
 
@@ -371,8 +498,11 @@ const TEST_HARNESSES: &[Harness] = &[Harness {
     model_args: &["-m", "{model}"],
     effort_args: &[],
     model_effort_args: &["-m", "{model}#{effort}"],
+    bot_env: &[],
     log: LogFormat::Codex,
     inbox_hook: false,
+    config: ConfigFile::None,
+    package: None,
 }];
 
 /// The harness whose CLI binary is `bin` (a file name).
@@ -439,12 +569,25 @@ mod tests {
             if let Providers::Fixed(_, None) = h.providers {
                 assert_eq!(crate::provider::of_harness(n).count(), 0, "{n}");
             }
-            assert_eq!(h.probe.first(), Some(&h.bin), "{n}: probe runs the CLI");
-            assert!(h.probe.len() > 1, "{n}: probe");
+            // A provider-table harness is checked and logged in by its
+            // providers' keys, and shares nothing: axe writes its config.
+            let table = h.accumulates();
+            if !table {
+                assert_eq!(h.probe.first(), Some(&h.bin), "{n}: probe runs the CLI");
+                assert!(h.probe.len() > 1, "{n}: probe");
+                assert!(!h.shared.is_empty(), "{n}: shared");
+            } else {
+                assert!(
+                    crate::provider::of_harness(n).count() >= 2,
+                    "{n}: providers"
+                );
+                assert_ne!(h.config, ConfigFile::None, "{n}: config");
+                assert_eq!(h.logins, &[("api_key", None, "API key")], "{n}");
+            }
             assert!(!h.logins.is_empty(), "{n}: logins");
             for (m, var, label) in h.logins {
                 assert!(!m.is_empty() && !label.is_empty(), "{n}");
-                if *m != "device" && var.is_none() {
+                if *m != "device" && var.is_none() && !table {
                     assert!(!h.stdin_login.is_empty(), "{n}: {m} needs stdin_login");
                 }
             }
@@ -455,13 +598,24 @@ mod tests {
             if h.logins.iter().any(|(m, _, _)| *m == "device") {
                 assert!(!h.device_login.0.is_empty(), "{n}: device_login");
             }
-            assert!(!h.shared.is_empty(), "{n}: shared");
-            assert!(!h.bot_args.is_empty(), "{n}: bot_args");
+            // A bot's system prompt reaches the CLI one way or the other.
+            let bot = h.bot_args.join(" ") + &h.bot_env.iter().map(|(_, v)| *v).collect::<String>();
+            assert!(bot.contains("{system_prompt"), "{n}: bot_args or bot_env");
+            for (var, _) in h.bot_env {
+                crate::sealed::check_env_name(var).unwrap();
+            }
             assert!(h.model_args.iter().any(|a| a.contains("{model}")), "{n}");
-            assert!(h.effort_args.iter().any(|a| a.contains("{effort}")), "{n}");
+            assert!(
+                h.effort_args.iter().any(|a| a.contains("{effort}"))
+                    || !h.model_effort_args.is_empty(),
+                "{n}: effort"
+            );
             if !h.model_effort_args.is_empty() {
                 let t = h.model_effort_args.join(" ");
                 assert!(t.contains("{model}") && t.contains("{effort}"), "{n}");
+            }
+            if let Some((pkg, version)) = h.package {
+                assert!(!pkg.is_empty() && version.split('.').count() == 3, "{n}");
             }
             assert_eq!(by_bin(h.bin).map(|x| x.name), Some(n));
         }
@@ -475,5 +629,29 @@ mod tests {
             HARNESSES.len(),
             "built-in agent names are unique"
         );
+    }
+
+    /// OpenCode's config: the first provider's default model, no self
+    /// update (axe pins the version), never a key.
+    #[test]
+    fn opencode_config_names_the_first_provider_default_model() {
+        let h = get("opencode").unwrap();
+        let (path, text) = h.config.render(&["deepseek", "openrouter"]).unwrap();
+        assert_eq!(path, "config/opencode/opencode.json");
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"$schema": "https://opencode.ai/config.json",
+                "update": "disable", "model": "deepseek/deepseek-flash"})
+        );
+        let (_, text) = h.config.render(&["openrouter"]).unwrap();
+        assert!(
+            text.contains("\"openrouter/~anthropic/claude-sonnet-latest\""),
+            "{text}"
+        );
+        let (_, text) = h.config.render(&[]).unwrap();
+        assert!(!text.contains("model"), "{text}");
+        assert_eq!(get("codex").unwrap().config.render(&["deepseek"]), None);
+        assert_eq!(h.package, Some(("@opencode/cli", "2.4.3")));
     }
 }

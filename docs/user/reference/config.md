@@ -18,8 +18,8 @@ agents.
 
 Each harness row (`crates/axe-core/src/harness.rs`) owns its launch and
 resume commands and session mode and gives a built-in agent: `claude`
-(Claude Code) and `codex` (Codex), so a node needs no `[agents.*]` table to
-run either. An `[agents.<name>]` table of the same name replaces a built-in
+(Claude Code), `codex` (Codex) and `opencode` (OpenCode), so a node needs no
+`[agents.*]` table to run any of them. An `[agents.<name>]` table of the same name replaces a built-in
 agent whole; another table driving the same harness keeps the built-in
 `codex` out (`claude` always stays: bots and unpinned tasks name it). On a
 node without `[runtimes]`, only `claude` and the agents the file sets are

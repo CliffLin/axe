@@ -1,6 +1,7 @@
 //! Per-run token usage and estimated cost, read from a run's log by its
 //! harness's parser (`log_format::LogFormat::usage`): `claude -p` stream-json
-//! ([`parse_claude`]) or `codex exec --json` ([`parse_codex`]).
+//! ([`parse_claude`]), `codex exec --json` ([`parse_codex`]) or
+//! `opencode run --format json` ([`parse_opencode`]).
 //!
 //! `modelUsage` in a `result` event is a running total for the whole session, across
 //! resumes; the top-level `usage` covers only that one result and is not used. Each
@@ -83,6 +84,12 @@ pub struct Parsed {
     /// `models` ([`tool_cost_trusted`]). Sent to the server, not stored.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cost_basis: BTreeMap<String, String>,
+    /// `models` holds this run's own usage, not the session's running total
+    /// (OpenCode logs each model call, and a resumed run only its own):
+    /// [`record`] adds the session's previous run before storing. Sent to
+    /// the server, not stored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub per_run: bool,
 }
 
 impl Parsed {
@@ -322,6 +329,75 @@ fn rollout_model(path: &Path) -> Option<String> {
     model
 }
 
+/// The model of an OpenCode run before the node names it
+/// ([`Parsed::with_model`]): its log does not say which model ran.
+pub const OPENCODE_UNKNOWN_MODEL: &str = "opencode";
+
+/// Reads one finished `opencode run --format json` log (OpenCode 2.x).
+/// Each `step_finish` is one model call: its `tokens` (`input` without the
+/// cached tokens, `output` without `reasoning`, `cache.read`,
+/// `cache.write`) and the `cost` OpenCode priced from its model catalog.
+/// The run's usage is their sum, its own only ([`Parsed::per_run`]); the
+/// session is the lines' `sessionID`. The log does not name the model.
+pub fn parse_opencode(path: &Path) -> Parsed {
+    let mut session = None;
+    let mut steps: Vec<Value> = Vec::new();
+    let scanned = scan(path, &["\"step_finish\""], |v| {
+        if v["type"] == "step_finish" && v["part"]["tokens"].is_object() {
+            if session.is_none() {
+                session = v["sessionID"].as_str().map(str::to_owned);
+            }
+            steps.push(v["part"].clone());
+        }
+        !steps.is_empty()
+    });
+    if let Err(reason) = scanned {
+        return Parsed::unknown(reason);
+    }
+    if steps.is_empty() {
+        return Parsed::unknown(NO_RESULT);
+    }
+    let tokens = |p: &Value| {
+        let t = &p["tokens"];
+        let reasoning = count(t, "reasoning");
+        Totals {
+            input: count(t, "input"),
+            output: count(t, "output") + reasoning,
+            thinking: reasoning,
+            cache_read: count(&t["cache"], "read"),
+            cache_write: count(&t["cache"], "write"),
+            cost: p["cost"].as_f64().unwrap_or(0.0),
+        }
+    };
+    let mut total = Totals::default();
+    for t in steps.iter().map(tokens) {
+        total.input += t.input;
+        total.output += t.output;
+        total.thinking += t.thinking;
+        total.cache_read += t.cache_read;
+        total.cache_write += t.cache_write;
+        total.cost += t.cost;
+    }
+    let context = |t: Totals| t.input + t.cache_read + t.cache_write;
+    let first = tokens(&steps[0]);
+    Parsed {
+        unknown: None,
+        session_id: session,
+        models: BTreeMap::from([(OPENCODE_UNKNOWN_MODEL.to_owned(), total)]),
+        turns: Some(steps.len() as i64),
+        context_tokens: steps.last().map(|p| context(tokens(p))),
+        cache_start: Some(
+            match first.cache_read < first.cache_write {
+                true => "cold",
+                false => "warm",
+            }
+            .into(),
+        ),
+        per_run: true,
+        ..Default::default()
+    }
+}
+
 /// USD per million tokens.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Price {
@@ -491,6 +567,19 @@ fn tool_cost_trusted(basis: Option<&str>) -> bool {
 }
 
 impl Parsed {
+    /// The usage of a run whose log does not name its model
+    /// ([`OPENCODE_UNKNOWN_MODEL`]), under `model`: the model the node ran
+    /// it with (`deepseek/deepseek-flash`). Other runs keep their models.
+    pub fn with_model(mut self, model: Option<&str>) -> Parsed {
+        let Some(model) = model else {
+            return self;
+        };
+        if let Some(t) = self.models.remove(OPENCODE_UNKNOWN_MODEL) {
+            self.models.insert(model.to_owned(), t);
+        }
+        self
+    }
+
     /// The usage of a run on provider `provider`'s login (Claude Code on
     /// DeepSeek): each model becomes `provider/model`, without Claude Code's
     /// `[1m]` suffix, so the server prices it from [`PRICES`] when its tool
@@ -564,6 +653,14 @@ pub fn record(
         (Some("known" | "reset"), _) | (Some("unknown"), Some(_)) => return Ok(false),
         _ => {}
     }
+    let running;
+    let parsed = match (parsed.per_run, parsed.session_id.as_deref()) {
+        (true, Some(session)) => {
+            running = running_totals(conn, kind, run, session, parsed)?;
+            &running
+        }
+        _ => parsed,
+    };
     conn.execute(
         "INSERT INTO run_usage (kind, run_id, status, reason, session_id, turns, context_tokens,
            cache_start, source, recorded_at)
@@ -632,6 +729,57 @@ pub fn record_best_effort(conn: &Connection, kind: &str, run: i64, usage: &Value
     if let Err(e) = result {
         eprintln!("axe: run usage not recorded for {kind} run {run}: {e:#}");
     }
+}
+
+/// A per-run usage ([`Parsed::per_run`]) as the session's running total:
+/// the run's own usage plus the totals of the session's run that started
+/// last before it. A run ingested after a later run of its session (a
+/// backfill out of order) makes that later run's totals go down: it is
+/// then [`COUNTER_RESET`], like any other.
+fn running_totals(
+    conn: &Connection,
+    kind: &str,
+    run: i64,
+    session: &str,
+    parsed: &Parsed,
+) -> Result<Parsed> {
+    let table = match kind {
+        "bot" => "bot_runs",
+        _ => "runs",
+    };
+    let started: Option<i64> = conn
+        .query_row(
+            &format!("SELECT started_at FROM {table} WHERE id=?1"),
+            [run],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten()
+        .and_then(|s| epoch(&s).ok());
+    let before = session_runs(conn, session)?
+        .into_iter()
+        .rfind(|(k, id, at, _)| {
+            let other = !(k == kind && *id == run);
+            other
+                && match (at, started) {
+                    (Some(at), Some(s)) => *at < s || (*at == s && *id < run),
+                    _ => *id < run,
+                }
+        });
+    let mut out = parsed.clone();
+    out.per_run = false;
+    if let Some((.., prev)) = before {
+        for (model, p) in prev {
+            let m = out.models.entry(model).or_default();
+            m.input += p.input;
+            m.output += p.output;
+            m.thinking += p.thinking;
+            m.cache_read += p.cache_read;
+            m.cache_write += p.cache_write;
+            m.cost += p.cost;
+        }
+    }
+    Ok(out)
 }
 
 fn went_down(cur: &Totals, prev: &Totals) -> bool {

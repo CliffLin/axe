@@ -1,7 +1,8 @@
 //! Why an agent run failed, read from its log by its harness's parser
 //! (`log_format::LogFormat::failure`): Claude Code stream-json
-//! (`claude -p --output-format stream-json`, [`claude`]) or Codex JSONL
-//! (`codex exec --json`, [`codex`]).
+//! (`claude -p --output-format stream-json`, [`claude`]), Codex JSONL
+//! (`codex exec --json`, [`codex`]) or OpenCode JSON lines
+//! (`opencode run --format json`, [`opencode`]).
 //!
 //! Four classes are not the task's fault, so the node retries them later
 //! instead of escalating: an exhausted usage quota, an exhausted prepaid
@@ -224,6 +225,45 @@ pub fn codex(path: &Path) -> Option<Failure> {
         },
     )?;
     codex_message(&error?)
+}
+
+/// OpenCode `run --format json`: the `error` event that ended the run (it
+/// retries rate limits and server errors itself, as `retry` events, and
+/// writes `error` only when it gives up). Its typed error
+/// (`provider.auth`, `provider.quota`, `provider.rate-limit`) and HTTP
+/// status, as seen from OpenCode 2.4.3 against a provider answering 401,
+/// 402 and 429 (`tests/fixtures/opencode/`).
+pub fn opencode(path: &Path) -> Option<Failure> {
+    let mut error = None;
+    scan(
+        path,
+        &["\"type\":\"error\"", "\"type\":\"step_finish\""],
+        |_| false,
+        |_, v| {
+            let Some(v) = v else { return };
+            match v["type"].as_str() {
+                Some("step_finish") => error = None,
+                Some("error") => error = Some(v["error"].clone()),
+                _ => {}
+            }
+        },
+    )?;
+    let e = error?;
+    let status = e["status"].as_i64();
+    let kind = e["type"].as_str().unwrap_or("");
+    let class = match (kind, status) {
+        (_, Some(402)) | ("provider.quota", _) => OUT_OF_CREDIT,
+        (_, Some(401)) | ("provider.auth", _) => AUTH_INVALID,
+        (_, Some(s)) if transient_status(s) => PROVIDER_UNAVAILABLE,
+        ("provider.rate-limit" | "provider.unavailable", _) => PROVIDER_UNAVAILABLE,
+        _ => return None,
+    };
+    Some(Failure {
+        class,
+        status,
+        message: e["message"].as_str().unwrap_or(kind).to_string(),
+        retry_at: None,
+    })
 }
 
 /// Codex reports failures as text only; the phrases are its `CodexErr`

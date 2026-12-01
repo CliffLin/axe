@@ -1533,3 +1533,51 @@ fn claude_list_cost_is_trusted_and_others_are_not() {
         assert_eq!(u.models["claude-opus-5-5"].cost, cost, "{basis:?}");
     }
 }
+
+/// OpenCode logs a run's own model calls (`step_finish`), not a session
+/// total, and never names the model: the node names it, and the server
+/// adds the session's previous run so each run's delta is its own usage,
+/// priced from OpenCode's figure.
+#[test]
+fn opencode_runs_are_per_run_and_named_by_the_node() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/opencode");
+    let first = LogFormat::OpenCode.usage(&dir.join("opencode-tool.jsonl"), &[]);
+    let second = LogFormat::OpenCode.usage(&dir.join("opencode-resume.jsonl"), &[]);
+    assert!(first.per_run && second.per_run);
+    assert_eq!(
+        first.session_id, second.session_id,
+        "-s resumed the session"
+    );
+    assert_eq!(first.turns, Some(2), "a tool call, then the answer");
+    assert_eq!(
+        first.models.keys().collect::<Vec<_>>(),
+        [usage::OPENCODE_UNKNOWN_MODEL]
+    );
+    let m = "deepseek/deepseek-flash";
+    let name = |u: Parsed| u.with_model(Some(m)).on_provider(Some("deepseek"));
+    let (first, second) = (name(first), name(second));
+    assert_eq!(first.models.keys().collect::<Vec<_>>(), [m]);
+    assert_eq!(first.clone().with_model(None), first, "nothing to name");
+    let (own1, own2) = (first.models[m], second.models[m]);
+    assert_eq!((own1.input, own1.cache_read, own1.output), (352, 2048, 60));
+
+    let (_d, c) = open();
+    seed_runs(&c, 2);
+    record(&c, 1, &first);
+    record(&c, 2, &second);
+    assert_eq!(row(&c, 1, m), ("known".into(), Some(352), Some(own1.cost)));
+    let (status, input, cost) = row(&c, 2, m);
+    assert_eq!((status.as_str(), input), ("known", Some(own2.input)));
+    near(cost, own2.cost);
+    // Stored as the session's running total.
+    let total: i64 = c
+        .query_row(
+            "SELECT total_input FROM run_usage_models WHERE run_id=2",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(total, own1.input + own2.input);
+    // Recording a run again changes nothing.
+    assert!(!record(&c, 2, &second));
+}

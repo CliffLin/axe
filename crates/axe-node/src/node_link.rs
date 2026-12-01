@@ -35,7 +35,7 @@ pub struct Store {
     pub aborts: Arc<Mutex<Vec<i64>>>,
     /// Runtimes a sealed form or device login just logged in; the node
     /// checks each login at once (`runtime::Registry::check_now`).
-    pub logins: Arc<Mutex<Vec<String>>>,
+    pub logins: crate::sealed::LoggedIn,
     /// Runtime registry changes from the owner (`runtime_add`,
     /// `runtime_remove`), applied by the node between picks.
     pub runtime_jobs: crate::sealed::RuntimeJobs,

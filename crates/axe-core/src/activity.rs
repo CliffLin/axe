@@ -1,6 +1,7 @@
 //! Short "what is the agent doing" text from agent JSONL output, read by the
 //! run's harness's parser (`LogFormat::activity`): claude
-//! `--output-format stream-json` or codex `exec --json`.
+//! `--output-format stream-json`, codex `exec --json` or opencode
+//! `run --format json`.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -63,6 +64,25 @@ pub(crate) fn codex(v: &Value) -> Option<String> {
             v["error"]["message"].as_str().unwrap_or("")
         ),
         "error" => format!("error: {}", v["message"].as_str().unwrap_or("")),
+        _ => return None,
+    })
+}
+
+/// opencode run --format json
+pub(crate) fn opencode(v: &Value) -> Option<String> {
+    let part = &v["part"];
+    Some(match v.get("type")?.as_str()? {
+        "tool_use" => {
+            let name = part["tool"].as_str()?;
+            match tool_arg(&part["state"]["input"]) {
+                Some(arg) => format!("{name}: {arg}"),
+                None => name.to_string(),
+            }
+        }
+        "text" => format!("says: {}", nonempty(&part["text"])?),
+        "reasoning" => format!("thinking: {}", nonempty(&part["text"])?),
+        "retry" => format!("retrying: {}", v["error"]["message"].as_str().unwrap_or("")),
+        "error" => format!("error: {}", v["error"]["message"].as_str().unwrap_or("")),
         _ => return None,
     })
 }

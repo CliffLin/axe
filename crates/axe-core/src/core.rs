@@ -60,8 +60,15 @@ pub trait Axe: Send + Sync + 'static {
     }
     /// Starts a login of a node runtime by `method`
     /// (`runtime::login_methods`) on behalf of the owner, prompted through
-    /// `bot`; returns the text for the owner.
-    fn runtime_login(&self, _bot: &str, _runtime: &str, _method: &str) -> Result<String> {
+    /// `bot`; with `provider`, a sealed form for that provider's API key.
+    /// Returns the text for the owner.
+    fn runtime_login(
+        &self,
+        _bot: &str,
+        _runtime: &str,
+        _method: &str,
+        _provider: Option<&str>,
+    ) -> Result<String> {
         anyhow::bail!("runtime logins need an axe server")
     }
     /// Adds a node runtime of `harness` (`runtime::Registry::create`); a

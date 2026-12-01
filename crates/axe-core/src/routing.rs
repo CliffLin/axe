@@ -142,6 +142,13 @@ pub fn display(name: &str) -> String {
                 && n.chars().all(|c| c.is_ascii_digit())
                 && agent.chars().all(|c| c.is_ascii_lowercase()) =>
         {
+            // A runtime Add named after its harness: the harness's own name.
+            if let Some(h) = crate::harness::HARNESSES
+                .iter()
+                .find(|h| h.name_prefix == agent)
+            {
+                return format!("{} {n}", h.display);
+            }
             let mut c = agent.chars();
             let head: String = c
                 .next()

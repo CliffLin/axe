@@ -19,8 +19,8 @@ key or a provider key is billed per use and shows the last 7 days' spend
 from axe's own cost records (`$1.84 this week`, `usage::runtime_spend`);
 Codex shows none. One button per runtime (marked
 `!` when it needs you), *Add runtime* and *Routing →*; with no runtime yet,
-"No runtime yet. Set up Claude or Codex to start your bots." and one *Log
-in* button per tool, both from the harness rows
+"No runtime yet. Set up Claude, Codex or OpenCode to start your bots." and
+one button per tool (*Log in Claude*, *Log in Codex*, *Set up OpenCode*), both from the harness rows
 (`runtime_views::tools`, `telegram::runtimes_screen`). Every button edits
 the same message in place (`Gateway::runtimes_press`); runtime screens
 never change what a bot or task runs on.
@@ -113,6 +113,21 @@ on the others.
 - **Codex.** *Paste API key*: the key arrives in a sealed form and goes to `codex login
   --with-api-key` on stdin. Or *Device code*: `codex login --device-auth` runs on the
   node, and its link and code are relayed to the owner.
+- **OpenCode** (a runtime that holds one key per provider). *Set up
+  OpenCode* (or *OpenCode* under *Add runtime*) adds `OpenCode 1` and asks
+  which provider first, one button per provider-table row it takes
+  (`telegram::provider_screen`); the provider's screen says where to get a
+  key, and *Paste API key* sends a sealed form with one field, that
+  provider's key (`runtime_login` with `--provider`). The node stores it,
+  rewrites the runtime's `opencode.json` and checks the key at once with the
+  provider's free key check. The card says "OpenCode 1 is ready with
+  DeepSeek (deepseek-flash)." or "OpenCode 1: the DeepSeek key didn't work.
+  The check said: … Nothing was added.": a key that fails its first check is
+  dropped (`Registry::check_login`), and a runtime with no other key is
+  removed, as for any Add. A working OpenCode runtime's screen has *Add
+  provider* while a provider it does not hold is left: the same provider
+  and key screens, and a failed key's card offers *Try again* for that
+  provider. *Cancel* drops a runtime that never logged in.
 
 A login made this way is checked at once (`runtime::Registry::check_now`)
 and the outcome comes as a card: ready for all bots and tasks (and whether

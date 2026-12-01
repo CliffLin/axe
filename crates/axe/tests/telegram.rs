@@ -4771,6 +4771,267 @@ fn every_open_form_in_a_chat_keeps_its_button() {
     assert_eq!(rig.sent_to(OWNER).len(), sent, "each form closes once");
 }
 
+/// A local provider stand-in for key checks: 200 for `good`, else 401.
+fn key_mock(good: &'static str) -> String {
+    use std::io::{BufRead, BufReader, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", l.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { break };
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut ok = false;
+            loop {
+                let mut line = String::new();
+                if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                ok |= line
+                    .trim()
+                    .eq_ignore_ascii_case(&format!("authorization: Bearer {good}"));
+            }
+            let (status, body) = match ok {
+                true => ("200 OK", r#"{"object":"list","data":[]}"#),
+                false => ("401 Unauthorized", r#"{"error":"invalid key"}"#),
+            };
+            let _ = write!(
+                s,
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    base
+}
+
+/// OpenCode from Telegram with no runtime yet (store doc
+/// harvis/research/20261201-open-harness-runtimes.md, section 4.1): Set up
+/// OpenCode, pick the first provider, paste its key in a sealed form; a
+/// wrong key adds nothing, a working one makes the runtime ready with that
+/// provider and writes its config; Add provider takes one more, and a
+/// wrong second key leaves the runtime working on the first.
+#[test]
+fn opencode_sets_up_from_telegram_with_a_provider_key() {
+    const GOOD: &str = "good-deepseek-key-0123456789";
+    let dir = tempfile::tempdir().unwrap();
+    let reg = dir.path().join("runtimes");
+    std::fs::create_dir_all(&reg).unwrap();
+    let rig = Rig::with(&format!(
+        "{}[runtimes]\ndir = \"{}\"\n",
+        extra_bots(dir.path()),
+        reg.display()
+    ));
+    rig.srv().ok(&["bot", "pause", "cos"]);
+    rig.add_bot("aux");
+    let base = key_mock(GOOD);
+    let _disp = rig
+        .srv()
+        .dispatcher(&[], &[(axe::runtime::KEY_CHECK_BASE_ENV, base.as_str())]);
+    wait_for("the empty runtime report", 30, || {
+        rig.srv().get("/api/runtimes")["report_age_seconds"].is_number()
+    });
+    let press_on = |update: i64, tg: i64, data: &str| {
+        rig.stub.push_to(AUX_TOKEN, press(update, tg, data));
+        rig.stub.wait_confirmed(update);
+    };
+    let card = |text: &str| -> Value {
+        let mut found = None;
+        wait_for(text, 30, || {
+            found = rig
+                .sent_to(OWNER)
+                .into_iter()
+                .find(|p| p["text"].as_str().is_some_and(|t| t.starts_with(text)));
+            found.is_some()
+        });
+        found.unwrap()
+    };
+    // Update ids only go up: Telegram never sends an older one again.
+    let submit = |update: i64, spec: &axe::sealed::Spec, key: &str| {
+        let sealed = axe::sealed::seal(spec, &json!({"secret": key})).unwrap();
+        rig.stub.push_to(
+            AUX_TOKEN,
+            json!({"update_id": update, "message": {
+            "message_id": 700 + update, "date": 0, "from": user(OWNER),
+            "chat": {"id": OWNER, "type": "private"},
+            "web_app_data": {"data": sealed.text(), "button_text": "Open sealed form"}}}),
+        );
+        rig.stub.wait_confirmed(update);
+    };
+    let form_of = |n: usize| -> axe::sealed::Spec {
+        let mut link = None;
+        wait_for("the sealed form", 20, || {
+            let forms: Vec<Value> = rig
+                .sent_to(OWNER)
+                .into_iter()
+                .filter(|p| p["reply_markup"]["keyboard"].is_array())
+                .collect();
+            link = forms.get(n).map(|p| {
+                p["reply_markup"]["keyboard"][0][0]["web_app"]["url"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            });
+            link.is_some()
+        });
+        form_spec(&json!({ "link": link.unwrap() }))
+    };
+
+    rig.stub
+        .push_to(AUX_TOKEN, text_msg(100, 200, OWNER, OWNER, "/runtimes"));
+    wait_for("the /runtimes reply", 20, || !rig.sent_to(OWNER).is_empty());
+    let list = rig.sent_to(OWNER).pop().unwrap();
+    assert_eq!(
+        list["text"],
+        "Runtimes\nNo runtime yet. Set up Claude, Codex or OpenCode to start your bots."
+    );
+    assert_eq!(
+        keyboard_of(&list)[0][2],
+        ("Set up OpenCode".to_string(), "rtadd:opencode".to_string())
+    );
+    wait_for("the list recorded", 20, || rig.messages().len() == 1);
+    let list_tg = rig.messages().last().unwrap().3;
+
+    // O-a: the provider step, then O-b: the key screen and its form.
+    press_on(101, list_tg, "rtadd:opencode");
+    let pick = edit_of(&rig, list_tg, 1);
+    assert!(
+        pick["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Set up OpenCode 1\n"),
+        "{pick}"
+    );
+    assert_eq!(
+        keyboard_of(&pick),
+        kb(&[
+            &[
+                ("DeepSeek", "rtkey:opencode-1:deepseek"),
+                ("OpenRouter", "rtkey:opencode-1:openrouter")
+            ],
+            &[("Cancel", "rtx:opencode-1")]
+        ])
+    );
+    // The node reports the new runtime before its login starts.
+    let reported = || {
+        wait_for("opencode-1 reported", 20, || {
+            rig.srv()
+                .ok(&["runtimes", "list"])
+                .contains("opencode-1 (opencode)")
+        })
+    };
+    reported();
+    press_on(102, list_tg, "rtkey:opencode-1:deepseek");
+    let key = edit_of(&rig, list_tg, 2);
+    assert!(
+        key["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("OpenCode 1 · DeepSeek\nPaste a DeepSeek API key."),
+        "{key}"
+    );
+    press_on(103, list_tg, "rtlogin:opencode-1:api_key:deepseek");
+    let spec = form_of(0);
+    assert_eq!(
+        spec.target,
+        axe::sealed::Target::Runtime {
+            runtime: "opencode-1".into(),
+            login: "api_key".into(),
+            provider: Some("deepseek".into()),
+        }
+    );
+    assert_eq!(spec.fields.len(), 1);
+    assert_eq!(spec.fields[0].label, "DeepSeek API key");
+
+    // A wrong key: nothing was added.
+    submit(104, &spec, "wrong-deepseek-key-000000");
+    let failed = card("OpenCode 1: the DeepSeek key didn't work.");
+    let text = failed["text"].as_str().unwrap();
+    assert!(text.contains("wrong API key (HTTP 401)"), "{text}");
+    assert!(text.ends_with("Nothing was added."), "{text}");
+    assert!(!text.contains("wrong-deepseek-key"), "{text}");
+    assert_eq!(
+        keyboard_of(&failed),
+        kb(&[&[("Try again", "rtadd:opencode"), ("Done", "rtdone")]])
+    );
+    wait_for("the runtime removed", 20, || {
+        !reg.join("opencode-1").exists()
+    });
+
+    // Try again with a working key: ready with DeepSeek, its config written.
+    wait_for("the removal reported", 20, || {
+        !rig.srv()
+            .ok(&["runtimes", "list"])
+            .contains("opencode-1 (opencode)")
+    });
+    press_on(105, list_tg, "rtadd:opencode");
+    edit_of(&rig, list_tg, 4);
+    reported();
+    press_on(106, list_tg, "rtlogin:opencode-1:api_key:deepseek");
+    let spec = form_of(1);
+    submit(107, &spec, GOOD);
+    let ready = card("OpenCode 1 is ready with DeepSeek (deepseek-flash).");
+    assert_eq!(
+        keyboard_of(&ready),
+        kb(&[&[("Routing →", "rtroute"), ("Done", "rtdone")]])
+    );
+    let home = reg.join("opencode-1/home");
+    let config: Value =
+        serde_json::from_slice(&std::fs::read(home.join("config/opencode/opencode.json")).unwrap())
+            .unwrap();
+    assert_eq!(config["model"], "deepseek/deepseek-flash");
+    assert_eq!(config["update"], "disable");
+    assert_eq!(
+        std::fs::read_to_string(reg.join("opencode-1/login/DEEPSEEK_API_KEY")).unwrap(),
+        GOOD
+    );
+    wait_for("the runtime working", 20, || {
+        rig.srv()
+            .ok(&["runtimes", "list"])
+            .contains("opencode-1 (opencode): ok")
+    });
+
+    // Add provider: OpenRouter with a wrong key; it keeps DeepSeek.
+    press_on(108, list_tg, "rtacct:opencode-1");
+    let detail = edit_of(&rig, list_tg, 6);
+    assert!(
+        detail["text"]
+            .as_str()
+            .unwrap()
+            .contains("DeepSeek   working"),
+        "{detail}"
+    );
+    assert_eq!(
+        keyboard_of(&detail)[0],
+        [("Add provider".to_string(), "rtprov:opencode-1".to_string())]
+    );
+    press_on(109, list_tg, "rtprov:opencode-1");
+    let more = edit_of(&rig, list_tg, 7);
+    assert_eq!(
+        keyboard_of(&more),
+        kb(&[
+            &[("OpenRouter", "rtkey:opencode-1:openrouter")],
+            &[("Back", "rtacct:opencode-1")]
+        ])
+    );
+    press_on(110, list_tg, "rtlogin:opencode-1:api_key:openrouter");
+    let spec = form_of(2);
+    submit(111, &spec, &format!("sk-or-v1-{}", "0".repeat(64)));
+    let failed = card("OpenCode 1: the OpenRouter key didn't work.");
+    assert_eq!(
+        keyboard_of(&failed),
+        kb(&[&[
+            ("Try again", "rtkey:opencode-1:openrouter"),
+            ("Done", "rtdone")
+        ]])
+    );
+    assert!(!reg.join("opencode-1/login/OPENROUTER_API_KEY").exists());
+    assert!(reg.join("opencode-1/login/DEEPSEEK_API_KEY").is_file());
+    assert!(rig
+        .srv()
+        .ok(&["runtimes", "list"])
+        .contains("opencode-1 (opencode): ok"));
+}
+
 #[test]
 fn runtimes_log_in_from_telegram_through_a_sealed_form() {
     const TOKEN_4411: &str = "sk-ant-oat01-dummy4411xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
@@ -5878,13 +6139,14 @@ fn runtimes_log_in_first_and_routing_is_view_only() {
     let list = next("the /runtimes reply", 0);
     assert_eq!(
         list["text"],
-        "Runtimes\nNo runtime yet. Set up Claude or Codex to start your bots."
+        "Runtimes\nNo runtime yet. Set up Claude, Codex or OpenCode to start your bots."
     );
     assert_eq!(
         keyboard_of(&list),
         kb(&[&[
             ("Log in Claude", "rtadd:claude-code"),
-            ("Log in Codex", "rtadd:codex")
+            ("Log in Codex", "rtadd:codex"),
+            ("Set up OpenCode", "rtadd:opencode")
         ]])
     );
     let list_tg = recorded("the list recorded", "Runtimes\nNo runtime yet");
@@ -5907,7 +6169,7 @@ fn runtimes_log_in_first_and_routing_is_view_only() {
         .push_to(AUX_TOKEN, text_msg(102, 201, OWNER, OWNER, "/runtimes"));
     assert_eq!(
         next("the list while logging in", n)["text"],
-        "Runtimes\nNo runtime yet. Set up Claude or Codex to start your bots."
+        "Runtimes\nNo runtime yet. Set up Claude, Codex or OpenCode to start your bots."
     );
 
     // Web sign-in: the claude.ai link on the screen, a sealed form for the code.
