@@ -542,7 +542,7 @@ fn a_never_checked_codex_runtime_runs_only_after_its_login_probe_passes() {
             .contains("codex-1 (codex): not logged in, 0 live")
     });
     std::thread::sleep(std::time::Duration::from_secs(2));
-    drop(worker);
+    worker.stop();
     assert!(rig.calls().is_empty(), "{:?}", rig.calls());
     let t = rig.task(id);
     assert_eq!((t.state.as_str(), t.runs), ("pending", 0), "{t:?}");
