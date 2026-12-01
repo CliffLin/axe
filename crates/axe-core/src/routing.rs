@@ -1,6 +1,6 @@
 //! What runs where, for the owner's Telegram screens (store doc
-//! harvis/research/20261130-runtime-tg-ux-proposal-v2.md): accounts
-//! (runtimes, one login each), each bot's primary and backup, and the task
+//! harvis/research/20261130-runtime-tg-ux-proposal-v2.md): the runtimes
+//! (one tool and its logins each), each bot's primary and backup, and the task
 //! routes the selection rules give. It reads what exists (the node's
 //! runtime report, bots, rules) and changes nothing: routing is changed by
 //! `axe bot set` and `axe rule add|rm` (`docs/user/guides/runtimes-from-telegram.md`).
@@ -13,7 +13,7 @@ use crate::rule::{Rule, Use};
 /// Quota at or above this share of the week is "nearly out".
 pub const NEARLY_OUT: f64 = 0.8;
 
-/// An account as the screens show it: a runtime of the node's report.
+/// A runtime as the screens show it, from the node's report.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Account {
     pub name: String,
@@ -154,8 +154,9 @@ pub fn display(name: &str) -> String {
     }
 }
 
-/// A harness as people read it: `Claude`, `Codex`.
-pub fn provider(harness: &str) -> String {
+/// A harness (the tool) as people read it: `Claude`, `Codex`. Not the
+/// model provider ([`crate::provider`]).
+pub fn tool_name(harness: &str) -> String {
     crate::harness::get(harness).map_or(harness.to_string(), |h| h.display.to_string())
 }
 
@@ -182,7 +183,7 @@ pub struct TaskRoute {
 /// What [`Routing::build`] reads, ready for the screens.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 pub struct Routing {
-    /// Logged-in accounts (pending ones are not accounts yet).
+    /// Logged-in runtimes (pending ones are not runtimes yet).
     pub accounts: Vec<Account>,
     pub bots: Vec<BotRoute>,
     /// The default route first, then one per project.
@@ -190,17 +191,17 @@ pub struct Routing {
     /// Rules of any other shape (repo, workload, goal, owner, several
     /// keys): counted, not shown.
     pub other_rules: usize,
-    /// The node manages its runtimes (accounts can be added and removed).
+    /// The node manages its runtimes (runtimes can be added and removed).
     pub managed: bool,
     /// The node report is old: live state is unknown.
     pub stale: bool,
     pub report_age: Option<u64>,
 }
 
-/// How an account being out changes what bots and tasks run on.
+/// How a runtime being out changes what bots and tasks run on.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Effect {
-    /// Bots that move to their backup, by the account they move to.
+    /// Bots that move to their backup, by the runtime they move to.
     pub moved: Vec<(String, Vec<String>)>,
     /// Bots that wait (no working backup).
     pub waiting: Vec<String>,
@@ -209,7 +210,7 @@ pub struct Effect {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum TaskEffect {
-    /// No task route depends on the account alone.
+    /// No task route depends on the runtime alone.
     #[default]
     None,
     /// Tasks go on to the next provider in their route.
@@ -330,14 +331,14 @@ impl Routing {
         self.accounts.iter().find(|a| a.name == name)
     }
 
-    /// The account a bot's primary or backup `name` runs on, as
+    /// The runtime a bot's primary or backup `name` runs on, as
     /// `runtime::resolve_listed` picks it: that runtime, else one of
     /// template `name`, a working one first.
     pub fn resolve(&self, name: &str) -> Option<&Account> {
         self.resolve_without(name, None)
     }
 
-    /// [`Routing::resolve`], with account `out` counted as down.
+    /// [`Routing::resolve`], with runtime `out` counted as down.
     fn resolve_without(&self, name: &str, out: Option<&str>) -> Option<&Account> {
         if let Some(a) = self.account(name) {
             return Some(a);
@@ -347,12 +348,12 @@ impl Routing {
         of().find(ok).or_else(|| of().next())
     }
 
-    /// Whether `a` works, with account `out` counted as down.
+    /// Whether `a` works, with runtime `out` counted as down.
     fn works(a: &Account, out: Option<&str>) -> bool {
         a.healthy && Some(a.name.as_str()) != out
     }
 
-    /// Where bot `b` runs now, with account `out` counted as down.
+    /// Where bot `b` runs now, with runtime `out` counted as down.
     fn live_without<'a>(&'a self, b: &BotRoute, out: Option<&str>) -> Live<'a> {
         let primary = self.resolve_without(&b.primary, out);
         if let Some(p) = primary.filter(|p| Self::works(p, out)) {
@@ -375,22 +376,20 @@ impl Routing {
         self.live_without(b, None)
     }
 
-    /// Whether any working account (other than `out`) is of `harness`.
-    fn provider_works(&self, harness: &str, out: Option<&str>) -> bool {
+    /// Whether any working runtime (other than `out`) is of `harness`.
+    fn tool_works(&self, harness: &str, out: Option<&str>) -> bool {
         self.accounts
             .iter()
             .any(|a| a.harness == harness && Self::works(a, out))
     }
 
     /// The index of the `use` entry a task route runs on now (the first
-    /// whose provider has a working account), with account `out` down.
+    /// whose provider has a working runtime), with runtime `out` down.
     pub fn task_live(&self, t: &TaskRoute, out: Option<&str>) -> Option<usize> {
-        t.uses
-            .iter()
-            .position(|u| self.provider_works(&u.harness, out))
+        t.uses.iter().position(|u| self.tool_works(&u.harness, out))
     }
 
-    /// Bots whose primary is account `name` (resolved), for Remove.
+    /// Bots whose primary is runtime `name` (resolved), for Remove.
     pub fn primary_of(&self, name: &str) -> Vec<String> {
         self.bots
             .iter()
@@ -399,9 +398,9 @@ impl Routing {
             .collect()
     }
 
-    /// Whether anything runs on account `name` of `harness`: a bot
+    /// Whether anything runs on runtime `name` of `harness`: a bot
     /// (primary or backup, by name or resolved) or a task route of its
-    /// provider. It holds for an account the report does not list yet (a
+    /// provider. It holds for a runtime the report does not list yet (a
     /// login that just passed).
     pub fn used(&self, name: &str, harness: &str) -> bool {
         self.bots.iter().any(|b| {
@@ -415,7 +414,7 @@ impl Routing {
             .any(|t| t.uses.iter().any(|u| u.harness == harness))
     }
 
-    /// What changes when account `name` is down, against the same state
+    /// What changes when runtime `name` is down, against the same state
     /// with it working (a card goes out once it is down already); paused
     /// bots run nothing and are left out. `me` comes first in each list.
     pub fn effect(&self, name: &str, me: Option<&str>) -> Effect {
@@ -532,7 +531,7 @@ mod tests {
         assert_eq!(display("codex-12"), "Codex 12");
         assert_eq!(display("work"), "work");
         assert_eq!(display("my-box"), "my-box");
-        assert_eq!(provider("claude-code"), "Claude");
+        assert_eq!(tool_name("claude-code"), "Claude");
     }
 
     #[test]
@@ -601,7 +600,7 @@ mod tests {
             r.effect("claude-1", None).tasks,
             TaskEffect::Move("codex".into())
         );
-        // A second Claude account takes the template's bots, and the tasks
+        // A second Claude runtime takes the template's bots, and the tasks
         // never stop.
         let v = view(&[("claude-1", "claude", "ok"), ("claude-2", "claude", "ok")]);
         let r = Routing::build(&v, &bots[1..2], &[]);

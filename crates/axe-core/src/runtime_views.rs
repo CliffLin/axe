@@ -1,5 +1,5 @@
 //! Owner-facing runtime text: the technical list for `axe runtimes list`,
-//! and for Telegram the accounts screens (`/runtimes`), the read-only
+//! and for Telegram the runtimes screens (`/runtimes`), the read-only
 //! routing view and the cards for an [`Alert`](crate::runtime::Alert)
 //! (store doc harvis/research/20261130-runtime-tg-ux-proposal-v2.md,
 //! sections 3, 4 and A7). `runtime.rs` keeps the registry, health and the
@@ -8,7 +8,7 @@
 use serde_json::Value;
 
 use crate::failure::OUT_OF_CREDIT;
-use crate::routing::{display, provider, Account, Effect, Live, Routing, TaskEffect};
+use crate::routing::{display, tool_name, Account, Effect, Live, Routing, TaskEffect};
 use crate::runtime::{
     ADD_LOGIN_WAIT, ADD_REMOVED, CREDIT_FAILED, CREDIT_OK, DEGRADED, DISABLED, LIMITED,
     LOGIN_FAILED, LOGIN_OK, NEARLY_OUT, NEEDS_LOGIN, OK, PROBE_EVERY, REMOVED,
@@ -137,7 +137,7 @@ fn provider_label(id: &str) -> String {
     crate::provider::get(id).map_or(id.to_string(), |p| p.label.to_string())
 }
 
-/// The one meter of account `a`'s line, when it shows one: `20% of week`
+/// The one meter of runtime `a`'s line, when it shows one: `20% of week`
 /// (its quota window), `$1.84 this week` (billed per use), else none.
 fn meter_text(a: &Account) -> Option<String> {
     use crate::harness::Meter;
@@ -159,7 +159,7 @@ fn provider_state(state: &str) -> &str {
         s => s,
     }
 }
-/// Account `a`'s state in a few words: `working`, `needs login since
+/// Runtime `a`'s state in a few words: `working`, `needs login since
 /// 10:12`, `nearly out`, `out until Sat 05:00`, `failing until 14:20`.
 fn status(a: &Account, c: &Clock) -> String {
     let until = |w: &str| match a.until {
@@ -182,7 +182,7 @@ fn status(a: &Account, c: &Clock) -> String {
     }
 }
 
-/// The `!` line for an account that needs the owner, or `None`.
+/// The `!` line for a runtime that needs the owner, or `None`.
 fn banner(a: &Account, c: &Clock) -> Option<String> {
     let n = display(&a.name);
     let until = |w: &str| match a.until {
@@ -221,12 +221,15 @@ fn banner(a: &Account, c: &Clock) -> Option<String> {
     })
 }
 
-/// The `/runtimes` accounts list (A1): an `!` line for the first account
-/// that needs the owner, then one line per account: state, share of the
+/// The `/runtimes` runtimes list (A1): an `!` line for the first runtime
+/// that needs the owner, then one line per runtime: state, share of the
 /// week, live runs.
-pub fn accounts_text(r: &Routing, c: &Clock) -> String {
+pub fn runtimes_text(r: &Routing, c: &Clock) -> String {
     if r.accounts.is_empty() && r.managed && r.report_age.is_some() {
-        return "Runtimes\nNo account yet. Log in Claude or Codex to start your bots.".into();
+        return format!(
+            "Runtimes\nNo runtime yet. Set up {} to start your bots.",
+            tools()
+        );
     }
     let mut out = vec!["Runtimes".to_string()];
     if let Some(b) = r.accounts.iter().find_map(|a| banner(a, c)) {
@@ -254,7 +257,7 @@ pub fn accounts_text(r: &Routing, c: &Clock) -> String {
         ));
     }
     if r.accounts.len() == 1 {
-        out.push("Only one account: if it runs out, work waits.".into());
+        out.push("Only one runtime: if it runs out, work waits.".into());
     }
     if r.stale {
         out.push(stale_line(r, "the node is not reporting"));
@@ -269,10 +272,10 @@ fn stale_line(r: &Routing, what: &str) -> String {
     }
 }
 
-/// One account (A2): state, the week's quota and live runs. It never says
+/// One runtime (A2): state, the week's quota and live runs. It never says
 /// which bots use it: that is routing.
-pub fn account_text(a: &Account, c: &Clock) -> String {
-    let mut out = vec![format!("{} · {}", display(&a.name), provider(&a.harness))];
+pub fn runtime_text(a: &Account, c: &Clock) -> String {
+    let mut out = vec![format!("{} · {}", display(&a.name), tool_name(&a.harness))];
     let mut state = status(a, c);
     if let Some(f) = state.get_mut(0..1) {
         f.make_ascii_uppercase();
@@ -307,12 +310,37 @@ pub fn account_text(a: &Account, c: &Clock) -> String {
     out.join("\n")
 }
 
-/// Add an account (A3): pick the provider.
+/// Add a runtime (A3): pick the tool.
 pub fn add_text() -> String {
-    "Add an account\nWhich provider?".into()
+    "Add a runtime\nWhich one?".into()
 }
 
-/// Log in account `name` (A4): pick how.
+/// The tools a runtime can be set up with, for people, from the harness
+/// rows: `Claude or Codex`, `Claude, Codex or Pi`.
+pub fn tools() -> String {
+    let names: Vec<&str> = crate::harness::HARNESSES
+        .iter()
+        .map(|h| h.display)
+        .collect();
+    match names.split_last() {
+        Some((last, [])) => last.to_string(),
+        Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// The label of the login step that keys harness `harness` to a provider
+/// other than its own (`Other provider…`), from the provider rows it
+/// takes; `None` when it takes none, or holds one key per provider
+/// anyway (its providers are picked directly).
+pub fn other_provider(harness: &str) -> Option<&'static str> {
+    let h = crate::harness::get(harness).filter(|h| !h.accumulates())?;
+    crate::provider::of_harness(harness)
+        .any(|p| h.takes_provider(p))
+        .then_some("Other provider…")
+}
+
+/// Log in runtime `name` (A4): pick how.
 pub fn login_text(name: &str, harness: &str) -> String {
     match crate::runtime::login_methods(harness).is_empty() {
         true => format!("{} cannot be logged in from here.", display(name)),
@@ -324,7 +352,7 @@ pub fn login_text(name: &str, harness: &str) -> String {
     }
 }
 
-/// Confirm removing account `a` (A6); `primaries`: bots whose primary it is.
+/// Confirm removing runtime `a` (A6); `primaries`: bots whose primary it is.
 pub fn remove_text(a: &Account, primaries: usize) -> String {
     let mut out = vec![format!("Remove {}?", display(&a.name))];
     match a.running {
@@ -341,16 +369,16 @@ pub fn remove_text(a: &Account, primaries: usize) -> String {
     out.join("\n")
 }
 
-/// The result line of a removal, on top of the accounts list.
+/// The result line of a removal, on top of the runtimes list.
 pub fn removed_text(name: &str, primaries: usize) -> String {
     match primaries {
         0 => format!("Removed {}.", display(name)),
         1 => format!(
-            "Removed {}. 1 bot has no primary: tell me which account it should use.",
+            "Removed {}. 1 bot has no primary: tell me which runtime it should use.",
             display(name)
         ),
         n => format!(
-            "Removed {}. {n} bots have no primary: tell me which account they should use.",
+            "Removed {}. {n} bots have no primary: tell me which runtime they should use.",
             display(name)
         ),
     }
@@ -366,7 +394,7 @@ fn bots(names: &[String]) -> String {
 }
 
 /// "Meanwhile: tn-cos moved to Codex 1; axe-os waits; tasks wait.", the
-/// effect line of a card for an account that is down.
+/// effect line of a card for a runtime that is down.
 pub fn meanwhile(e: &Effect) -> String {
     let mut parts: Vec<String> = e
         .moved
@@ -381,7 +409,7 @@ pub fn meanwhile(e: &Effect) -> String {
     }
     match &e.tasks {
         TaskEffect::None => {}
-        TaskEffect::Move(h) => parts.push(format!("tasks go to {}", provider(h))),
+        TaskEffect::Move(h) => parts.push(format!("tasks go to {}", tool_name(h))),
         TaskEffect::Wait => parts.push("tasks wait".into()),
         TaskEffect::Some => parts.push("some tasks wait".into()),
     }
@@ -428,7 +456,7 @@ pub fn if_out(name: &str, e: &Effect, active_bots: usize) -> Option<String> {
         [init @ .., last] => parts.push(format!("{} and {last} wait", init.join(", "))),
     }
     if let TaskEffect::Move(h) = &e.tasks {
-        parts.push(format!("tasks go to {}", provider(h)));
+        parts.push(format!("tasks go to {}", tool_name(h)));
     }
     Some(format!("If {n} runs out: {}.", parts.join("; ")))
 }
@@ -437,7 +465,7 @@ pub fn if_out(name: &str, e: &Effect, active_bots: usize) -> Option<String> {
 /// then waits` with one entry.
 fn uses_text(uses: &[crate::rule::Use]) -> String {
     let one = |u: &crate::rule::Use| {
-        let mut s = provider(&u.harness);
+        let mut s = tool_name(&u.harness);
         let with: Vec<&str> = [u.model.as_deref(), u.effort.as_deref()]
             .into_iter()
             .flatten()
@@ -454,9 +482,9 @@ fn uses_text(uses: &[crate::rule::Use]) -> String {
     }
 }
 
-/// The routing view (R1), read only: per bot the account it runs on and its
+/// The routing view (R1), read only: per bot the runtime it runs on and its
 /// backup (live: on its backup, or waiting), per project the task route,
-/// what happens if an account runs out, and how to change it (tell the bot).
+/// what happens if a runtime runs out, and how to change it (tell the bot).
 /// `me`: the chat's bot, listed first.
 pub fn routing_text(r: &Routing, me: Option<&str>, c: &Clock) -> String {
     let mut out = vec!["Routing".to_string()];
@@ -486,7 +514,7 @@ pub fn routing_text(r: &Routing, me: Option<&str>, c: &Clock) -> String {
             }
         }
     }
-    // One account: the short form.
+    // One runtime: the short form.
     if let [a] = r.accounts.as_slice() {
         if r.tasks
             .iter()
@@ -506,7 +534,7 @@ pub fn routing_text(r: &Routing, me: Option<&str>, c: &Clock) -> String {
                     projects.join(", ")
                 ),
             });
-            out.push("No backup possible: add a second account.".into());
+            out.push("No backup possible: add a second runtime.".into());
             if r.stale {
                 out.push(stale_line(r, "live state unknown"));
             }
@@ -538,7 +566,7 @@ pub fn routing_text(r: &Routing, me: Option<&str>, c: &Clock) -> String {
                 short_down(p),
                 if backup.is_none() { ", no backup" } else { "" }
             ),
-            (true, Live::Waiting(None)) => "waiting · no account".to_string(),
+            (true, Live::Waiting(None)) => "waiting · no runtime".to_string(),
             _ => match &backup {
                 Some(k) => format!("{primary} → {k}"),
                 None => format!("{primary} · no backup"),
@@ -569,7 +597,7 @@ pub fn routing_text(r: &Routing, me: Option<&str>, c: &Clock) -> String {
         .unwrap_or(0);
     for t in &r.tasks {
         let label = t.label.as_deref().unwrap_or("All projects");
-        let first = provider(&t.uses[0].harness);
+        let first = tool_name(&t.uses[0].harness);
         let text = match (live, r.task_live(t, None)) {
             (true, None) => {
                 let only = if t.uses.len() == 1 { " only" } else { "" };
@@ -577,7 +605,7 @@ pub fn routing_text(r: &Routing, me: Option<&str>, c: &Clock) -> String {
             }
             (true, Some(i)) if i > 0 => format!(
                 "on {} ({}) · {first} out",
-                provider(&t.uses[i].harness),
+                tool_name(&t.uses[i].harness),
                 ordinal(i + 1)
             ),
             _ => uses_text(&t.uses),
@@ -591,7 +619,7 @@ pub fn routing_text(r: &Routing, me: Option<&str>, c: &Clock) -> String {
             "+ {n} more rules (by repo or workload): axe rule list"
         )),
     }
-    // What a working account running out would stop.
+    // What a working runtime running out would stop.
     if live {
         let mut lines = vec![];
         for a in r.accounts.iter().filter(|a| a.healthy && !a.nearly_out()) {
@@ -639,7 +667,7 @@ fn ordinal(n: usize) -> String {
     }
 }
 
-/// Why a down account is down, short: `out`, `needs login`, `failing`.
+/// Why a down runtime is down, short: `out`, `needs login`, `failing`.
 fn short_down(a: &Account) -> &'static str {
     match a.state.as_str() {
         NEEDS_LOGIN => "needs login",
@@ -651,7 +679,7 @@ fn short_down(a: &Account) -> &'static str {
 }
 
 /// The owner card for an [`Alert`](crate::runtime::Alert) (its JSON form),
-/// pushed by the ops bot when an account changes state (A7) or a login
+/// pushed by the ops bot when a runtime changes state (A7) or a login
 /// check finishes (A5). `r`: routing now, for the effect line; `me`: the
 /// card's bot.
 pub fn alert_text(a: &Value, r: &Routing, me: Option<&str>, c: &Clock) -> String {
@@ -681,7 +709,7 @@ pub fn alert_text(a: &Value, r: &Routing, me: Option<&str>, c: &Clock) -> String
         (Some(LOGIN_OK), _) => match r.used(name, harness) {
             true => format!(
                 "{n} is ready for all bots and tasks. It shares the {} work.",
-                provider(harness)
+                tool_name(harness)
             ),
             false => {
                 let example = r
@@ -739,7 +767,7 @@ pub fn alert_text(a: &Value, r: &Routing, me: Option<&str>, c: &Clock) -> String
     }
 }
 
-/// The edited text of a closed card: the account works again, was
+/// The edited text of a closed card: the runtime works again, was
 /// removed, or (a nearly-out card) its week reset.
 pub fn closed_text(name: &str, why: &str) -> String {
     let n = display(name);
@@ -808,14 +836,14 @@ mod tests {
         let a = r.account("keys-1").unwrap();
         assert!(a.attention() && !a.down());
         assert_eq!(
-            account_text(a, &c),
+            runtime_text(a, &c),
             "Keys 1 · Keys\nWorking. $1.84 spent this week.\n\
              Acme       working\nAcme Two   out of credit\nRunning now: 1"
         );
         assert!(
-            accounts_text(&r, &c).starts_with("Runtimes\n! Keys 1: Acme Two out of credit.\n"),
+            runtimes_text(&r, &c).starts_with("Runtimes\n! Keys 1: Acme Two out of credit.\n"),
             "{}",
-            accounts_text(&r, &c)
+            runtimes_text(&r, &c)
         );
     }
 
@@ -858,5 +886,19 @@ mod tests {
         assert_eq!(meanwhile(&Effect::default()), "Meanwhile: nothing waits.");
         assert_eq!(closed_text("claude-1", "ok"), "Claude 1 works again.");
         assert_eq!(closed_text("claude-2", "removed"), "Claude 2 was removed.");
+    }
+
+    #[test]
+    fn nouns_come_from_the_rows() {
+        // The empty state and A3 name tools from the harness rows; runtime
+        // is the noun, never "account".
+        assert_eq!(tools(), "Claude or Codex");
+        assert_eq!(add_text(), "Add a runtime\nWhich one?");
+        // Claude takes the Anthropic-shaped provider rows: one step for them.
+        assert_eq!(other_provider("claude-code"), Some("Other provider…"));
+        // Codex takes no row; a table harness picks its providers directly.
+        assert_eq!(other_provider("codex"), None);
+        assert_eq!(other_provider("keys-test"), None);
+        assert_eq!(other_provider("nope"), None);
     }
 }
