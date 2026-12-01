@@ -933,5 +933,329 @@
       "turns": 2,
       "unknown": null
     }
+  },
+  "pi/pi-401.jsonl": {
+    "activity": "error: 401: {\"message\":\"Authentication Fails, Your api key: ****abcd is invalid\",\"type\":\"authentication_error\",\"code\":\"i…",
+    "failure": {
+      "class": "auth_invalid",
+      "message": "auth_invalid: 401: {\"message\":\"Authentication Fails, Your api key: ****abcd is invalid\",\"type\":\"authentication_error\",\"code\":\"invalid_request_error\"}",
+      "retry_at": null,
+      "status": 401
+    },
+    "lines": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      "error: 401: {\"message\":\"Authentication Fails, Your api key: ****abcd is invalid\",\"type\":\"authentication_error\",\"code\":\"i…",
+      null,
+      null,
+      null
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_result"
+    }
+  },
+  "pi/pi-402.jsonl": {
+    "activity": "error: 402: {\"message\":\"Insufficient Balance\",\"type\":\"unknown_error\",\"code\":\"invalid_request_error\"}",
+    "failure": {
+      "class": "out_of_credit",
+      "message": "out_of_credit: 402: {\"message\":\"Insufficient Balance\",\"type\":\"unknown_error\",\"code\":\"invalid_request_error\"}",
+      "retry_at": null,
+      "status": 402
+    },
+    "lines": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      "error: 402: {\"message\":\"Insufficient Balance\",\"type\":\"unknown_error\",\"code\":\"invalid_request_error\"}",
+      null,
+      null,
+      null
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_result"
+    }
+  },
+  "pi/pi-429.jsonl": {
+    "activity": "error: 429: {\"message\":\"Rate Limit Reached\",\"type\":\"rate_limit_error\"}",
+    "failure": {
+      "class": "provider_unavailable",
+      "message": "provider_unavailable: 429: {\"message\":\"Rate Limit Reached\",\"type\":\"rate_limit_error\"}",
+      "retry_at": null,
+      "status": 429
+    },
+    "lines": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      "error: 429: {\"message\":\"Rate Limit Reached\",\"type\":\"rate_limit_error\"}",
+      null,
+      null,
+      "retrying: 429: {\"message\":\"Rate Limit Reached\",\"type\":\"rate_limit_error\"}",
+      null,
+      null,
+      null,
+      null,
+      "error: 429: {\"message\":\"Rate Limit Reached\",\"type\":\"rate_limit_error\"}",
+      null,
+      null,
+      "retrying: 429: {\"message\":\"Rate Limit Reached\",\"type\":\"rate_limit_error\"}",
+      null,
+      null,
+      null,
+      null,
+      "error: 429: {\"message\":\"Rate Limit Reached\",\"type\":\"rate_limit_error\"}",
+      null,
+      null,
+      "retrying: 429: {\"message\":\"Rate Limit Reached\",\"type\":\"rate_limit_error\"}",
+      null,
+      null,
+      null,
+      null,
+      "error: 429: {\"message\":\"Rate Limit Reached\",\"type\":\"rate_limit_error\"}",
+      null,
+      null,
+      null,
+      null
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_result"
+    }
+  },
+  "pi/pi-openrouter-resume.jsonl": {
+    "activity": "says: Hello from the mock.",
+    "failure": null,
+    "lines": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      "says: Hello from the mock.",
+      null,
+      null,
+      null
+    ],
+    "usage": {
+      "cache_start": "warm",
+      "context_tokens": 1200,
+      "models": {
+        "openrouter/~anthropic/claude-sonnet-latest": {
+          "cache_read": 1024,
+          "cache_write": 0,
+          "cost": 0.0007544,
+          "input": 176,
+          "output": 30,
+          "thinking": 0
+        }
+      },
+      "per_run": true,
+      "session_id": "33333333-2222-4333-8444-555555555556",
+      "turns": 1,
+      "unknown": null
+    }
+  },
+  "pi/pi-openrouter.jsonl": {
+    "activity": "says: Hello from the mock.",
+    "failure": null,
+    "lines": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      "says: Hello from the mock.",
+      null,
+      null,
+      null
+    ],
+    "usage": {
+      "cache_start": "warm",
+      "context_tokens": 1200,
+      "models": {
+        "openrouter/~anthropic/claude-sonnet-latest": {
+          "cache_read": 1024,
+          "cache_write": 0,
+          "cost": 0.0007544,
+          "input": 176,
+          "output": 30,
+          "thinking": 0
+        }
+      },
+      "per_run": true,
+      "session_id": "33333333-2222-4333-8444-555555555556",
+      "turns": 1,
+      "unknown": null
+    }
+  },
+  "pi/pi-run.jsonl": {
+    "activity": "says: Hello from the mock.",
+    "failure": null,
+    "lines": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      "says: Hello from the mock.",
+      null,
+      null,
+      null
+    ],
+    "usage": {
+      "cache_start": "warm",
+      "context_tokens": 1200,
+      "models": {
+        "deepseek/deepseek-flash": {
+          "cache_read": 1024,
+          "cache_write": 0,
+          "cost": 0.000094944,
+          "input": 176,
+          "output": 30,
+          "thinking": 0
+        }
+      },
+      "per_run": true,
+      "session_id": "11111111-2222-4333-8444-555555555555",
+      "turns": 1,
+      "unknown": null
+    }
+  },
+  "pi/pi-thinking.jsonl": {
+    "activity": "says: Hello from the mock.",
+    "failure": null,
+    "lines": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      "says: Hello from the mock.",
+      null,
+      null,
+      null
+    ],
+    "usage": {
+      "cache_start": "warm",
+      "context_tokens": 1200,
+      "models": {
+        "deepseek/deepseek-flash": {
+          "cache_read": 1024,
+          "cache_write": 0,
+          "cost": 0.000094944,
+          "input": 176,
+          "output": 30,
+          "thinking": 10
+        }
+      },
+      "per_run": true,
+      "session_id": "44444444-2222-4333-8444-555555555555",
+      "turns": 1,
+      "unknown": null
+    }
+  },
+  "pi/pi-tool-resume.jsonl": {
+    "activity": "says: Hello from the mock.",
+    "failure": null,
+    "lines": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      "bash: echo hello-from-tool",
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      "says: Hello from the mock.",
+      null,
+      null,
+      null
+    ],
+    "usage": {
+      "cache_start": "warm",
+      "context_tokens": 1200,
+      "models": {
+        "deepseek/deepseek-flash": {
+          "cache_read": 2048,
+          "cache_write": 0,
+          "cost": 0.000189888,
+          "input": 352,
+          "output": 60,
+          "thinking": 0
+        }
+      },
+      "per_run": true,
+      "session_id": "11111111-2222-4333-8444-555555555555",
+      "turns": 2,
+      "unknown": null
+    }
   }
 }

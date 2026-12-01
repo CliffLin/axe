@@ -170,6 +170,10 @@ pub enum ConfigFile {
     /// first held provider's) and no self-update; keys stay in the
     /// environment, where OpenCode's built-in providers read them.
     OpenCode,
+    /// `<PI_CODING_AGENT_DIR>/settings.json`: the default provider and
+    /// model (the first held provider's); keys stay in the environment,
+    /// where Pi reads each provider's key.
+    Pi,
 }
 
 impl ConfigFile {
@@ -191,6 +195,19 @@ impl ConfigFile {
                 }
                 let text = serde_json::to_string_pretty(&v).expect("json") + "\n";
                 Some(("config/opencode/opencode.json", text))
+            }
+            ConfigFile::Pi => {
+                // Pi 1.7.0 `docs/settings.md` "Model and thinking"; no secret
+                // goes in the file.
+                let mut v = serde_json::json!({
+                    "$schema": "https://pi.dev/schemas/settings.schema.json",
+                });
+                if let Some(p) = providers.first().and_then(|id| crate::provider::get(id)) {
+                    v["defaultProvider"] = p.id.into();
+                    v["defaultModel"] = p.default_model.into();
+                }
+                let text = serde_json::to_string_pretty(&v).expect("json") + "\n";
+                Some(("agent/settings.json", text))
             }
         }
     }
@@ -432,6 +449,71 @@ pub const HARNESSES: &[Harness] = &[
         config: ConfigFile::OpenCode,
         package: Some(("@opencode/cli", "2.4.3")),
     },
+    // Pi (`@earendil-works/pi-coding-agent`), verified on 1.7.0 in a scratch
+    // home against a local provider mock (store doc
+    // harvis/research/20261201-open-harness-runtimes.md, sections 3 and 6):
+    // `--session-id` opens the current directory's session with that id,
+    // creating it when there is none, so launch and resume are one command;
+    // `--no-approve` ignores project-local Pi files of the run folder;
+    // `--offline` skips the startup version check and model catalog refresh
+    // at pi.dev (axe pins the version). Pi exits 0 when the provider fails a
+    // call ([`LogFormat::Pi`] reads the failure anyway).
+    Harness {
+        name: "pi",
+        display: "Pi",
+        bin: "pi",
+        name_prefix: "pi",
+        agent: "pi",
+        launch: &[
+            "pi",
+            "--mode",
+            "json",
+            "-p",
+            "--no-approve",
+            "--offline",
+            "--session-id",
+            "{session_id}",
+            "{prompt}",
+        ],
+        resume: &[
+            "pi",
+            "--mode",
+            "json",
+            "-p",
+            "--no-approve",
+            "--offline",
+            "--session-id",
+            "{session_id}",
+            "{prompt}",
+        ],
+        session: "preset",
+        // Settings, model catalog and session transcripts are all under
+        // its agent directory (`docs/environment-variables.md`).
+        login_env: &[("PI_CODING_AGENT_DIR", "agent")],
+        default_login: "~/.pi",
+        providers: Providers::Table,
+        quota: QuotaSource::None,
+        meter: Meter::Spend,
+        // A key login is checked by its provider's free key check:
+        // `pi auth check` only checks that a key is present.
+        probe: &[],
+        logins: &[("api_key", None, "API key")],
+        login_checks: &[],
+        stdin_login: &[],
+        device_login: (&[], false),
+        shared: &[],
+        // The bot's system prompt appended from its file, on every run
+        // (Pi keeps no system prompt in the session).
+        bot_args: &["--append-system-prompt", "{system_prompt_file}"],
+        bot_env: &[],
+        model_args: &["--model", "{model}"],
+        effort_args: &["--thinking", "{effort}"],
+        model_effort_args: &[],
+        log: LogFormat::Pi,
+        inbox_hook: false,
+        config: ConfigFile::Pi,
+        package: Some(("@earendil-works/pi-coding-agent", "1.7.0")),
+    },
 ];
 
 impl Harness {
@@ -653,5 +735,37 @@ mod tests {
         assert!(!text.contains("model"), "{text}");
         assert_eq!(get("codex").unwrap().config.render(&["deepseek"]), None);
         assert_eq!(h.package, Some(("@opencode/cli", "2.4.3")));
+    }
+
+    /// Pi's settings: the first provider and its default model, never a
+    /// key, in its agent directory (`PI_CODING_AGENT_DIR`).
+    #[test]
+    fn pi_settings_name_the_first_provider_and_its_default_model() {
+        let h = get("pi").unwrap();
+        assert_eq!(h.login_env, &[("PI_CODING_AGENT_DIR", "agent")]);
+        let (path, text) = h.config.render(&["openrouter", "deepseek"]).unwrap();
+        assert_eq!(path, "agent/settings.json");
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"$schema": "https://pi.dev/schemas/settings.schema.json",
+                "defaultProvider": "openrouter",
+                "defaultModel": "~anthropic/claude-sonnet-latest"})
+        );
+        let (_, text) = h.config.render(&[]).unwrap();
+        assert!(!text.contains("default"), "{text}");
+        assert_eq!(
+            h.package,
+            Some(("@earendil-works/pi-coding-agent", "1.7.0"))
+        );
+        assert_eq!(
+            crate::rule::Use {
+                harness: "pi".into(),
+                model: Some("deepseek/deepseek-flash".into()),
+                effort: Some("high".into()),
+            }
+            .args(),
+            ["--model", "deepseek/deepseek-flash", "--thinking", "high"]
+        );
     }
 }

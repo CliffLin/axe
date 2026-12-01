@@ -1,7 +1,8 @@
 //! Per-run token usage and estimated cost, read from a run's log by its
 //! harness's parser (`log_format::LogFormat::usage`): `claude -p` stream-json
-//! ([`parse_claude`]), `codex exec --json` ([`parse_codex`]) or
-//! `opencode run --format json` ([`parse_opencode`]).
+//! ([`parse_claude`]), `codex exec --json` ([`parse_codex`]),
+//! `opencode run --format json` ([`parse_opencode`]) or `pi --mode json`
+//! ([`parse_pi`]).
 //!
 //! `modelUsage` in a `result` event is a running total for the whole session, across
 //! resumes; the top-level `usage` covers only that one result and is not used. Each
@@ -386,6 +387,85 @@ pub fn parse_opencode(path: &Path) -> Parsed {
         models: BTreeMap::from([(OPENCODE_UNKNOWN_MODEL.to_owned(), total)]),
         turns: Some(steps.len() as i64),
         context_tokens: steps.last().map(|p| context(tokens(p))),
+        cache_start: Some(
+            match first.cache_read < first.cache_write {
+                true => "cold",
+                false => "warm",
+            }
+            .into(),
+        ),
+        per_run: true,
+        ..Default::default()
+    }
+}
+
+/// Reads one finished `pi --mode json -p` log (Pi 1.x). Each assistant
+/// `message_end` is one model call, naming its `provider` and `model`, with
+/// `usage` (`input` without the cached tokens, `output` with `reasoning`,
+/// `cacheRead`, `cacheWrite`) and the `cost.total` Pi priced from its model
+/// catalog. The run's usage is their sum per `provider/model`, its own only
+/// ([`Parsed::per_run`]: a resumed run logs only its own calls); the session
+/// is the `session` line's `id`. A failed call (`stopReason: "error"`)
+/// with no tokens is not a call: a run of only those is unknown.
+pub fn parse_pi(path: &Path) -> Parsed {
+    let mut session = None;
+    let mut calls: Vec<(String, Totals)> = Vec::new();
+    let scanned = scan(path, &["\"type\":\"session\"", "\"message_end\""], |v| {
+        match v["type"].as_str() {
+            Some("session") if session.is_none() => {
+                session = v["id"].as_str().map(str::to_owned);
+            }
+            Some("message_end") if v["message"]["role"] == "assistant" => {
+                let m = &v["message"];
+                let u = &m["usage"];
+                let failed = m["stopReason"] == "error" && count(u, "totalTokens") == 0;
+                if u.is_object() && !failed {
+                    let model = match (m["provider"].as_str(), m["model"].as_str()) {
+                        (Some(p), Some(id)) => format!("{p}/{id}"),
+                        (None, Some(id)) => id.to_owned(),
+                        _ => "pi".to_owned(),
+                    };
+                    calls.push((
+                        model,
+                        Totals {
+                            input: count(u, "input"),
+                            output: count(u, "output"),
+                            thinking: count(u, "reasoning"),
+                            cache_read: count(u, "cacheRead"),
+                            cache_write: count(u, "cacheWrite"),
+                            cost: u["cost"]["total"].as_f64().unwrap_or(0.0),
+                        },
+                    ));
+                }
+            }
+            _ => {}
+        }
+        !calls.is_empty()
+    });
+    if let Err(reason) = scanned {
+        return Parsed::unknown(reason);
+    }
+    if calls.is_empty() {
+        return Parsed::unknown(NO_RESULT);
+    }
+    let mut models: BTreeMap<String, Totals> = BTreeMap::new();
+    for (model, t) in &calls {
+        let m = models.entry(model.clone()).or_default();
+        m.input += t.input;
+        m.output += t.output;
+        m.thinking += t.thinking;
+        m.cache_read += t.cache_read;
+        m.cache_write += t.cache_write;
+        m.cost += t.cost;
+    }
+    let context = |t: &Totals| t.input + t.cache_read + t.cache_write;
+    let first = &calls[0].1;
+    Parsed {
+        unknown: None,
+        session_id: session,
+        models,
+        turns: Some(calls.len() as i64),
+        context_tokens: calls.last().map(|(_, t)| context(t)),
         cache_start: Some(
             match first.cache_read < first.cache_write {
                 true => "cold",

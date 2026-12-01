@@ -2837,6 +2837,57 @@ exit 2
         assert_eq!(read()["model"], "deepseek/deepseek-flash");
     }
 
+    /// A Pi runtime from Add: its own agent directory with the settings axe
+    /// writes from its keys (provider and model, never a key), keys in the
+    /// environment, and the same per-provider logins as OpenCode.
+    #[test]
+    fn a_pi_runtime_writes_its_settings_from_its_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, reg) = registry(tmp.path());
+        let (base, _seen) = crate::provider::tests::mock("good-deepseek-key-123456");
+        let mut reg = reg.with_key_check_base(&base);
+        assert_eq!(reg.create(&cfg, "pi").unwrap(), "pi-1");
+        let home = tmp.path().join("runtimes/pi-1/home");
+        let settings = home.join("agent/settings.json");
+        let read =
+            || -> Value { serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap() };
+        assert!(read().get("defaultProvider").is_none(), "no provider yet");
+        let rt = reg.get("pi-1").unwrap().clone();
+        assert_eq!(rt.agent, "pi");
+        let (set, remove) = rt.env();
+        assert!(remove.is_empty());
+        assert!(set.contains(&(
+            "PI_CODING_AGENT_DIR",
+            home.join("agent").display().to_string()
+        )));
+
+        rt.login(
+            &cfg,
+            "api_key",
+            Some("deepseek"),
+            "good-deepseek-key-123456",
+        )
+        .unwrap();
+        assert_eq!(
+            (
+                read()["defaultProvider"].as_str(),
+                read()["defaultModel"].as_str()
+            ),
+            (Some("deepseek"), Some("deepseek-flash"))
+        );
+        assert!(!std::fs::read_to_string(&settings)
+            .unwrap()
+            .contains("good-deepseek"));
+        reg.check_login("pi-1", Some("deepseek"));
+        let alerts = collect(&mut reg, |_, a| !a.is_empty());
+        assert_eq!(alerts[0].class, LOGIN_OK, "{alerts:?}");
+        let rt = reg.get("pi-1").unwrap().clone();
+        assert_eq!(rt.state(unix_now()), OK);
+        let (set, _) = rt.env();
+        assert!(set.contains(&("DEEPSEEK_API_KEY", "good-deepseek-key-123456".into())));
+        assert_eq!(rt.login_root(), Some(home.clone()));
+    }
+
     /// Nearly out (owner msg #6148): a weekly quota at or above 80% sends
     /// one card per runtime per quota window; a new window re-arms it.
     #[test]

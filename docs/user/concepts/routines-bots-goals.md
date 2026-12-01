@@ -89,6 +89,10 @@ only; the server adds the session's previous run, `Parsed::per_run`), its
 output tokens include its reasoning, and its model is the one the node ran
 it with (`provider/model`: the rule's, else the runtime's default), since
 the log does not name it (`usage::parse_opencode`, `Parsed::with_model`).
+A Pi run's are the sum of its assistant `message_end` lines in
+`pi --mode json` (also its own model calls only, `Parsed::per_run`), each
+naming its provider and model (`provider/model`) and carrying the cost Pi
+priced; its output tokens include its reasoning (`usage::parse_pi`).
 
 Cost covers the whole install by default: the dashboard's Cost view and a
 bot's Telegram `/cost` (last 7 days) total every bot run and task run. Their

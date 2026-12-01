@@ -295,6 +295,34 @@ pub fn scan_codex(login: &Path) -> Vec<Item> {
     items
 }
 
+/// Pi transcripts under a runtime's login directory, in its agent directory
+/// (the `PI_CODING_AGENT_DIR` of `harness::HARNESSES`, `agent`):
+/// `<login>/agent/sessions/<cwd>/<time>_<id>.jsonl`.
+pub fn scan_pi(login: &Path) -> Vec<Item> {
+    let mut items = Vec::new();
+    for cwd in subdirs(&login.join("agent").join("sessions")) {
+        for entry in fs::read_dir(&cwd).into_iter().flatten().flatten() {
+            let Ok(t) = entry.file_type() else { continue };
+            let name = entry.file_name().to_string_lossy().to_string();
+            let Some(id) = name
+                .strip_suffix(".jsonl")
+                .and_then(|n| n.rsplit_once('_'))
+                .map(|(_, id)| id)
+            else {
+                continue;
+            };
+            if t.is_file() && session_id(id) {
+                items.extend(Item::new(
+                    Kind::Session,
+                    vec![entry.path()],
+                    Some(id.to_string()),
+                ));
+            }
+        }
+    }
+    items
+}
+
 /// The login directory of each runtime of the node, with its harness:
 /// where its CLI keeps session transcripts. Each directory once.
 pub fn login_roots(cfg: &Config) -> Result<Vec<(String, PathBuf)>> {
@@ -715,5 +743,26 @@ mod tests {
         assert!(!codex.join("sessions/2026/10/02").exists());
         assert!(codex.join("sessions/2026/10/01").exists());
         assert!(codex.join("sessions").exists());
+    }
+
+    /// Pi keeps one transcript per session under its agent directory,
+    /// named `<time>_<id>.jsonl` in a folder per working directory.
+    #[test]
+    fn pi_transcripts_are_found_in_the_agent_directory() {
+        let d = tempfile::tempdir().unwrap();
+        let cwd = d.path().join("agent/sessions/--tmp-run--");
+        fs::create_dir_all(&cwd).unwrap();
+        let id = "11111111-2222-4333-8444-555555555555";
+        fs::write(
+            cwd.join(format!("2026-12-01T15-49-10-796Z_{id}.jsonl")),
+            "{}\n",
+        )
+        .unwrap();
+        fs::write(cwd.join("notes.jsonl"), "{}\n").unwrap();
+        fs::write(cwd.join(format!("x_{id}.json")), "{}\n").unwrap();
+        let items = crate::log_format::LogFormat::Pi.sessions(d.path());
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].session.as_deref(), Some(id));
+        assert_eq!(items[0].kind, Kind::Session);
     }
 }

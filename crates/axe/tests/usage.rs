@@ -1581,3 +1581,61 @@ fn opencode_runs_are_per_run_and_named_by_the_node() {
     // Recording a run again changes nothing.
     assert!(!record(&c, 2, &second));
 }
+
+/// Pi logs a resumed run's own model calls (assistant `message_end`), each
+/// naming its provider and model: the run's usage is per run, keyed
+/// `provider/model`, which the node's naming leaves alone, and the server
+/// adds the session's previous run as for OpenCode.
+#[test]
+fn pi_runs_are_per_run_and_name_their_provider_model() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pi");
+    let first = LogFormat::Pi.usage(&dir.join("pi-run.jsonl"), &[]);
+    let second = LogFormat::Pi.usage(&dir.join("pi-tool-resume.jsonl"), &[]);
+    assert!(first.per_run && second.per_run);
+    assert_eq!(
+        first.session_id.as_deref(),
+        Some("11111111-2222-4333-8444-555555555555"),
+        "--session-id names the session"
+    );
+    assert_eq!(first.session_id, second.session_id, "resumed");
+    assert_eq!(second.turns, Some(2), "a tool call, then the answer");
+    let m = "deepseek/deepseek-flash";
+    let name = |u: Parsed| u.with_model(Some(m)).on_provider(Some("deepseek"));
+    let (first, second) = (name(first), name(second));
+    assert_eq!(first.models.keys().collect::<Vec<_>>(), [m]);
+    let (own1, own2) = (first.models[m], second.models[m]);
+    assert_eq!((own1.input, own1.cache_read, own1.output), (176, 1024, 30));
+    assert_eq!((own2.input, own2.cache_read, own2.output), (352, 2048, 60));
+    // Reasoning is in the output already, and counted as thinking.
+    let t = LogFormat::Pi.usage(&dir.join("pi-thinking.jsonl"), &[]);
+    assert_eq!((t.models[m].output, t.models[m].thinking), (30, 10));
+    // OpenRouter's model ids keep their own `~`.
+    let or = LogFormat::Pi.usage(&dir.join("pi-openrouter.jsonl"), &[]);
+    assert_eq!(
+        or.on_provider(Some("openrouter"))
+            .models
+            .keys()
+            .collect::<Vec<_>>(),
+        ["openrouter/~anthropic/claude-sonnet-latest"]
+    );
+    // A run whose only call failed has no usage.
+    let failed = LogFormat::Pi.usage(&dir.join("pi-401.jsonl"), &[]);
+    assert_eq!(failed.unknown.as_deref(), Some(usage::NO_RESULT));
+
+    let (_d, c) = open();
+    seed_runs(&c, 2);
+    record(&c, 1, &first);
+    record(&c, 2, &second);
+    assert_eq!(row(&c, 1, m), ("known".into(), Some(176), Some(own1.cost)));
+    let (status, input, cost) = row(&c, 2, m);
+    assert_eq!((status.as_str(), input), ("known", Some(own2.input)));
+    near(cost, own2.cost);
+    let total: i64 = c
+        .query_row(
+            "SELECT total_input FROM run_usage_models WHERE run_id=2",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(total, own1.input + own2.input);
+}

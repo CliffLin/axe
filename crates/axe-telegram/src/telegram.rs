@@ -257,7 +257,7 @@ fn runtimes_screen(r: &Routing, c: &Clock) -> Screen {
         return (text, vec![]);
     }
     if r.accounts.is_empty() {
-        let row = crate::harness::HARNESSES
+        let buttons: Vec<_> = crate::harness::HARNESSES
             .iter()
             .map(|h| {
                 let verb = if h.accumulates() { "Set up" } else { "Log in" };
@@ -267,7 +267,7 @@ fn runtimes_screen(r: &Routing, c: &Clock) -> Screen {
                 )
             })
             .collect();
-        return (text, fit(vec![row]));
+        return (text, fit(buttons.chunks(3).map(<[_]>::to_vec).collect()));
     }
     let mut rows: Vec<Vec<(String, String)>> = r
         .accounts
@@ -327,14 +327,13 @@ fn runtime_screen(r: &Routing, a: &Account, c: &Clock) -> Screen {
 
 /// Pick a provider (A3).
 fn add_screen() -> Screen {
-    let row = crate::harness::HARNESSES
+    let buttons: Vec<_> = crate::harness::HARNESSES
         .iter()
         .map(|h| button(h.display, format!("{ADD_BUTTON}{}", h.name)))
         .collect();
-    (
-        crate::runtime_views::add_text(),
-        fit(vec![row, vec![button("Cancel", RUNTIMES_BUTTON)]]),
-    )
+    let mut rows: Vec<_> = buttons.chunks(3).map(<[_]>::to_vec).collect();
+    rows.push(vec![button("Cancel", RUNTIMES_BUTTON)]);
+    (crate::runtime_views::add_text(), fit(rows))
 }
 
 /// Pick a provider for runtime `name` of `harness` (O-a): one button per
@@ -4115,15 +4114,23 @@ mod tests {
             let s = runtimes_screen(&none, &c);
             assert_eq!(
                 check(&s),
-                "Runtimes\nNo runtime yet. Set up Claude, Codex or OpenCode to start your bots."
+                "Runtimes\nNo runtime yet. Set up Claude, Codex, OpenCode or Pi to start your bots."
             );
             assert_eq!(
                 labels(&s.1),
-                [vec!["Log in Claude", "Log in Codex", "Set up OpenCode"]]
+                [
+                    vec!["Log in Claude", "Log in Codex", "Set up OpenCode"],
+                    vec!["Set up Pi"]
+                ]
             );
             assert_eq!(
                 data(&s.1),
-                ["rtadd:claude-code", "rtadd:codex", "rtadd:opencode"]
+                [
+                    "rtadd:claude-code",
+                    "rtadd:codex",
+                    "rtadd:opencode",
+                    "rtadd:pi"
+                ]
             );
             // A pilot with one runtime.
             let one = routing(
@@ -4196,7 +4203,11 @@ mod tests {
             assert_eq!(check(&s), "Add a runtime\nWhich one?");
             assert_eq!(
                 labels(&s.1),
-                [vec!["Claude", "Codex", "OpenCode"], vec!["Cancel"]]
+                [
+                    vec!["Claude", "Codex", "OpenCode"],
+                    vec!["Pi"],
+                    vec!["Cancel"]
+                ]
             );
             assert_eq!(
                 data(&s.1),
@@ -4204,6 +4215,7 @@ mod tests {
                     "rtadd:claude-code",
                     "rtadd:codex",
                     "rtadd:opencode",
+                    "rtadd:pi",
                     "runtimes"
                 ]
             );
@@ -4482,6 +4494,25 @@ mod tests {
                 "Claude 2 was not added: no login came within 70 minutes.\nNothing was added; \
                  add it again from Runtimes."
             );
+        }
+
+        /// Pi sets up exactly as OpenCode does, the tool's name swapped: no
+        /// Pi-only screen.
+        #[test]
+        fn pi_sets_up_like_opencode() {
+            let s = first_login_screen("pi-1", "pi");
+            assert_eq!(
+                check(&s),
+                "Set up Pi 1\nPi runs models from many providers. Pick the first; \
+                 you can add more later. You pay the provider per use."
+            );
+            assert_eq!(
+                data(&s.1),
+                ["rtkey:pi-1:deepseek", "rtkey:pi-1:openrouter", "rtx:pi-1"]
+            );
+            let s = key_screen("pi-1", "openrouter");
+            assert!(check(&s).starts_with("Pi 1 · OpenRouter\n"), "{}", s.0);
+            assert_eq!(data(&s.1), ["rtlogin:pi-1:api_key:openrouter", "rtx:pi-1"]);
         }
 
         /// Claude on another provider (store doc

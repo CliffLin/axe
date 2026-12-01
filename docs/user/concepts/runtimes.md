@@ -1,6 +1,6 @@
 ---
 title: "Runtimes"
-description: "A runtime is a harness plus its logins on the node: one per provider. Claude, Codex and OpenCode."
+description: "A runtime is a harness plus its logins on the node: one per provider. Claude, Codex, OpenCode and Pi."
 ---
 
 Paths in `crates/axe-core/src/`, `crates/axe-telegram/src/`, `crates/axe-node/src/`, `crates/axe-server/src/` or `crates/axe/src/` (a file is in one) unless noted.
@@ -95,6 +95,28 @@ variant (`-m deepseek/deepseek-flash#high`). Failures come from its `error`
 line: 401 is a login failure, 402 out of credit, 429 and 5xx an unavailable
 provider (`failure::opencode`). OpenCode keeps sessions in its own database,
 so retention prunes no transcripts for it.
+
+**Pi.** The `pi` row runs Pi (npm `@earendil-works/pi-coding-agent`,
+verified on 1.7.0: `Harness::package`) as `pi --mode json -p --no-approve
+--offline --session-id <session> <prompt>`: `--session-id` creates the
+session on the first run and resumes it after, `--no-approve` ignores
+Pi files in the run folder, and `--offline` skips Pi's startup update check
+and catalog refresh. It takes the same provider table as OpenCode
+(`deepseek`, `openrouter`), one key per provider, with the same setup. A
+runtime points `PI_CODING_AGENT_DIR` at `<dir>/<name>/home/agent`, shares
+nothing with `~/.pi`, and axe writes its `agent/settings.json`
+(`harness::ConfigFile`): the first held provider as `defaultProvider` and
+its default model as `defaultModel`, never a key. Keys reach Pi as
+environment variables (`DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`). A bot's
+system prompt goes in as `--append-system-prompt <file>` on every run
+(`Harness::bot_args`), a rule's model as `--model provider/model` and its
+effort as `--thinking <level>`. Pi exits 0 even when the provider fails, so
+the node reads a Pi run's failure on any exit (`LogFormat::exit_failure`):
+its last failed model call (`errorMessage`, which starts with the HTTP
+status) gives 401 as a login failure, 402 out of credit, and 429 or 5xx an
+unavailable provider (`failure::pi`). Its session transcripts
+(`agent/sessions/<cwd>/<time>_<session>.jsonl`) are pruned by retention like
+Claude's (`retention::scan_pi`).
 
 **Picking by provider.** A rule's model may name its provider:
 `axe rule add --default --use claude-code:deepseek/deepseek-flash:high` (a

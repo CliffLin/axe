@@ -26,6 +26,12 @@ pub enum LogFormat {
     /// in the CLI's own database (`<data>/opencode/opencode.db`), not in
     /// transcript files.
     OpenCode,
+    /// `pi --mode json -p` (Pi 1.x): `session`, `agent_start`, `turn_*`,
+    /// `message_*` (an assistant `message_end` carries one model call's
+    /// provider, model, usage and cost, or its `errorMessage`),
+    /// `tool_execution_*`, `auto_retry_*`, and `agent_settled` last.
+    /// Transcripts `<agent>/sessions/<cwd>/<time>_<session>.jsonl`.
+    Pi,
 }
 
 /// Top-level event types only one format writes.
@@ -47,6 +53,14 @@ const CODEX_EVENTS: &[&str] = &[
     "item.completed",
 ];
 const OPENCODE_EVENTS: &[&str] = &["step_start", "step_finish", "tool_use", "retry"];
+const PI_EVENTS: &[&str] = &[
+    "agent_start",
+    "turn_start",
+    "message_start",
+    "message_end",
+    "tool_execution_start",
+    "agent_settled",
+];
 
 impl LogFormat {
     /// The format of harness `harness`'s logs, else of the log at `path`.
@@ -75,6 +89,7 @@ impl LogFormat {
                 Some(t) if CODEX_EVENTS.contains(&t) => return LogFormat::Codex,
                 Some(t) if CLAUDE_EVENTS.contains(&t) => return LogFormat::Claude,
                 Some(t) if OPENCODE_EVENTS.contains(&t) => return LogFormat::OpenCode,
+                Some(t) if PI_EVENTS.contains(&t) => return LogFormat::Pi,
                 Some("error") => error = true,
                 _ => {}
             }
@@ -94,6 +109,7 @@ impl LogFormat {
             LogFormat::Claude => crate::usage::parse_claude(path),
             LogFormat::Codex => crate::usage::parse_codex(path, transcript_logins),
             LogFormat::OpenCode => crate::usage::parse_opencode(path),
+            LogFormat::Pi => crate::usage::parse_pi(path),
         }
     }
 
@@ -103,6 +119,18 @@ impl LogFormat {
             LogFormat::Claude => crate::failure::claude(path),
             LogFormat::Codex => crate::failure::codex(path),
             LogFormat::OpenCode => crate::failure::opencode(path),
+            LogFormat::Pi => crate::failure::pi(path),
+        }
+    }
+
+    /// The failure of a run that exited with `code`: a non-zero exit's,
+    /// or a zero exit's when the CLI exits 0 after a failed model call
+    /// (Pi prints the error and still exits 0).
+    pub fn exit_failure(self, path: &Path, code: Option<i32>) -> Option<crate::failure::Failure> {
+        match code {
+            Some(0) if self != LogFormat::Pi => None,
+            Some(_) => self.failure(path),
+            None => None,
         }
     }
 
@@ -112,6 +140,7 @@ impl LogFormat {
             LogFormat::Claude => crate::activity::claude(v),
             LogFormat::Codex => crate::activity::codex(v),
             LogFormat::OpenCode => crate::activity::opencode(v),
+            LogFormat::Pi => crate::activity::pi(v),
         }
     }
 
@@ -122,11 +151,63 @@ impl LogFormat {
             LogFormat::Codex => crate::retention::scan_codex(dir),
             // In the CLI's database: nothing for retention to prune as files.
             LogFormat::OpenCode => vec![],
+            LogFormat::Pi => crate::retention::scan_pi(dir),
         }
     }
 
     /// The log does not name the run's model; the login's transcript does.
     pub fn model_in_transcript(self) -> bool {
         self == LogFormat::Codex
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pi exits 0 after a failed model call, so its failure is read on a
+    /// zero exit too; every other CLI's only on a non-zero one.
+    #[test]
+    fn a_zero_exit_fails_only_for_pi() {
+        let d = tempfile::tempdir().unwrap();
+        let pi = d.path().join("pi.jsonl");
+        std::fs::write(
+            &pi,
+            concat!(
+                r#"{"type":"agent_start"}"#,
+                "\n",
+                r#"{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"402: {\"message\":\"Insufficient Balance\"}"}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        let f = LogFormat::Pi.exit_failure(&pi, Some(0)).unwrap();
+        assert_eq!(
+            (f.class, f.status),
+            (crate::failure::OUT_OF_CREDIT, Some(402))
+        );
+        assert!(LogFormat::Pi.exit_failure(&pi, Some(1)).is_some());
+        assert!(LogFormat::Pi.exit_failure(&pi, None).is_none(), "a signal");
+        let oc = d.path().join("oc.jsonl");
+        std::fs::write(
+            &oc,
+            r#"{"type":"error","error":{"type":"provider.quota","status":402,"message":"x"}}"#,
+        )
+        .unwrap();
+        assert!(LogFormat::OpenCode.exit_failure(&oc, Some(0)).is_none());
+        assert!(LogFormat::OpenCode.exit_failure(&oc, Some(1)).is_some());
+
+        // A later call that worked clears the failure (a retry went on).
+        std::fs::write(
+            &pi,
+            concat!(
+                r#"{"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":"429: busy"}}"#,
+                "\n",
+                r#"{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[]}}"#,
+                "\n"
+            ),
+        )
+        .unwrap();
+        assert!(LogFormat::Pi.exit_failure(&pi, Some(0)).is_none());
     }
 }
