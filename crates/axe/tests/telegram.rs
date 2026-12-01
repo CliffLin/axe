@@ -4236,6 +4236,107 @@ fn runtime_cards_close_once_the_runtime_is_ok() {
     assert!(rig.stub.calls("editMessageReplyMarkup").is_empty());
 }
 
+/// Out of credit (harness G5): a key runtime shows its week's spend; a 402
+/// is one card with Check; Check asks the node to check the login now (no
+/// node here: the toast says why); a passing check closes the card in
+/// place and sends nothing new.
+#[test]
+fn an_out_of_credit_card_has_check_and_closes_on_a_passing_check() {
+    let rig = Rig::new();
+    let g = post(
+        &rig,
+        "/api/dispatcher/register",
+        json!({"id":"d1","generation":""}),
+    );
+    let g = g["generation"].as_str().unwrap().to_string();
+    let report = |broke: bool| {
+        let list = json!([
+            {"name":"claude-1","harness":"claude-code","plan":null,"state":"ok","healthy":true,
+             "until":null,"last_failure":null,"in_use":0,"meter":"window","out_of_credit":false,
+             "quota":{"window":"seven_day","utilization":0.2,"resets_at":1800000000}},
+            {"name":"claude-2","harness":"claude-code","plan":null,
+             "state": if broke {"limited"} else {"ok"},"healthy":!broke,"until":null,
+             "last_failure":null,"quota":null,"in_use":0,"meter":"spend","out_of_credit":broke}]);
+        post(
+            &rig,
+            "/api/dispatcher/admission",
+            json!({"id":"d1","generation":g,
+                   "admission":{"runtimes":{"managed": true, "list": list}}}),
+        );
+    };
+    report(true);
+    rig.stub.push(text_msg(100, 200, OWNER, OWNER, "/runtimes"));
+    rig.stub.wait_confirmed(100);
+    wait_for("the /runtimes reply", 20, || !rig.sent_to(OWNER).is_empty());
+    let reply = rig.sent_to(OWNER)[0]["text"].as_str().unwrap().to_string();
+    assert_eq!(
+        reply,
+        "Runtimes\n! Claude 2 is out of credit.\n\
+         Claude 1   working · 20% of week · idle\n\
+         Claude 2   out of credit"
+    );
+    // `axe runtimes list` and the API carry the spend (no runs yet: $0).
+    let v = rig.srv().get("/api/runtimes");
+    assert_eq!(v["runtimes"][1]["spend_7d"], 0.0, "{v}");
+    assert!(v["runtimes"][0].get("spend_7d").is_none(), "{v}");
+    let cli = rig.srv().ok(&["runtimes", "list"]);
+    assert!(
+        cli.contains("claude-2 (claude-code): out of credit, 0 live, $0 in 7 days"),
+        "{cli}"
+    );
+
+    let v = post(
+        &rig,
+        "/api/dispatcher/runtime-alert",
+        json!({"runtime":"claude-2","harness":"claude-code","state":"limited",
+               "class":"out_of_credit","message":"Insufficient Balance","until":null}),
+    );
+    assert_eq!(v["sent"], true, "{v}");
+    let card = rig.sent_to(OWNER).pop().unwrap();
+    assert_eq!(
+        card["text"],
+        "Claude 2 is out of credit. Top up, then tap Check.\nMeanwhile: nothing waits."
+    );
+    assert_eq!(
+        keyboard_of(&card),
+        kb(&[&[("Check", "rtcheck:claude-2"), ("Runtimes", "runtimes")]])
+    );
+    let card_tg = rig.messages().last().unwrap().3;
+    assert_eq!(stored_card(&rig, card_tg).1["runtime_alert"], true);
+
+    // Check: the server relays it to the node; with none here, the toast
+    // says the check did not start, and the card stays.
+    rig.stub.push(press(101, card_tg, "rtcheck:claude-2"));
+    rig.stub.wait_confirmed(101);
+    wait_for("the toast", 20, || {
+        !rig.stub.calls("answerCallbackQuery").is_empty()
+    });
+    let toast = &rig.stub.calls("answerCallbackQuery")[0].params;
+    assert!(
+        toast["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("The check did not start:"),
+        "{toast}"
+    );
+    assert!(rig.message_wakes().is_empty(), "the press wakes no bot");
+
+    // The node's check passed: the card closes in place, nothing new.
+    report(false);
+    let sent = rig.sent_to(OWNER).len();
+    let v = post(
+        &rig,
+        "/api/dispatcher/runtime-alert",
+        json!({"runtime":"claude-2","harness":"claude-code","state":"ok",
+               "class":"credit_ok","message":"","until":null}),
+    );
+    assert_eq!(v["sent"], false, "{v}");
+    assert_eq!(rig.sent_to(OWNER).len(), sent);
+    let (stored, flags) = stored_card(&rig, card_tg);
+    assert_eq!(stored, "Claude 2 works again.");
+    assert_eq!(flags["closed"], "runtime claude-2 is ok");
+}
+
 #[test]
 fn runtime_cards_close_when_the_runtime_is_removed() {
     let rig = Rig::new();

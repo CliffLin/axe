@@ -2893,6 +2893,11 @@ fn route(st: &State, req: &Request) -> Result<Response> {
             let text = runtime_login(st, &b.bot, name, &b.method, b.provider.as_deref())?;
             ok(200, &json!({"runtime": name, "text": text}))
         }
+        // Checks a runtime's login now (Check on an out-of-credit card).
+        ("POST", ["api", "runtimes", name, "check"]) => {
+            runtime_job(st, json!({"kind": "runtime_check", "runtime": name}))?;
+            ok(200, &json!({"runtime": name, "checking": true}))
+        }
         ("DELETE", ["api", "runtimes", name]) => {
             let note = runtime_remove(st, name)?;
             ok(200, &json!({"runtime": name, "note": note}))
