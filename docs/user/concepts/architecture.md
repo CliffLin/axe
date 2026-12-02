@@ -70,12 +70,14 @@ episode, naming the cause (`server.rs` `watch_pause`). A draining node reports
 waits one CPU window, reported as `node restarting`, which is not a pressure
 pause and wakes no bot.
 
-**Node observability.** The node samples host CPU, memory, load, the run
+**Node observability.** The node samples CPU (cores in use of its capacity:
+a cgroup CPU limit, as in a pod, else the host's cores), memory (used of a
+cgroup memory limit when set, else of the host total), load, the run
 volume's free disk and its running runs by kind (task runs per project, bot
 runs per bot, services and scheduled service runs per bot) and sends them
 with its admission report; the server keeps raw samples and 5-minute rollups,
 pruned hourly (`[node_metrics]`, `node_metrics.rs`). The web Node view
-charts them in the viewer's local time (`GET /api/node/metrics`) and the Telegram owner command `/node`
+shows CPU in cores and memory in GiB and charts them in the viewer's local time (`GET /api/node/metrics`) and the Telegram owner command `/node`
 shows the latest sample.
 
 **Rollouts.** SIGUSR1 starts a bounded drain: nothing new is admitted, and

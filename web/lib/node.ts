@@ -41,6 +41,36 @@ export const gib = (bytes: number | null | undefined) =>
   bytes === null || bytes === undefined ? "–" : `${(bytes / GIB).toFixed(1)} GiB`;
 export const pct = (n: number | null | undefined) =>
   n === null || n === undefined ? "–" : `${n.toFixed(n < 10 ? 1 : 0)}%`;
+/** Cores with one decimal: `1.3 cores`, `1.0 core`. */
+export const cores = (n: number | null | undefined) =>
+  n === null || n === undefined ? "–" : `${n.toFixed(1)} ${n.toFixed(1) === "1.0" ? "core" : "cores"}`;
+/** A whole or one-decimal core count for capacity: `8`, `2.5`. */
+export const coreCount = (n: number) => String(Math.round(n * 10) / 10);
+
+/**
+ * Cores in use from a busy percent of `capacity` (the node's `cpu_cores`).
+ * History is stored as that percent, so it is drawn against the current
+ * capacity, like disk history against the current total.
+ */
+export function cpuCores(percent: number | null | undefined, capacity: number | null | undefined): number | null {
+  if (percent === null || percent === undefined || !capacity) return null;
+  return (percent / 100) * capacity;
+}
+
+/**
+ * The CPU chart's axis top for `capacity` cores with headroom: even above
+ * two cores, so the midline tick is a whole core count (10 cores: 12, 6).
+ */
+export function cpuTop(capacity: number): number {
+  const v = capacity * 1.05;
+  return v <= 2 ? niceMax(v) : 2 * Math.ceil(v / 2);
+}
+
+/** The current sample's cores in use: reported, else its percent of capacity. */
+export function currentCores(s: NodeSample): number | null {
+  return s.cpu_used_cores ?? cpuCores(s.cpu_percent, s.cpu_cores ?? null);
+}
+
 export const load = (n: number | null | undefined) =>
   n === null || n === undefined ? "–" : n.toFixed(2);
 export const count = (n: number) =>

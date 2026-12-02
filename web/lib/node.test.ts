@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
   age,
+  coreCount,
+  cores,
+  cpuCores,
+  cpuTop,
+  currentCores,
   diskUsedPercent,
   gib,
   niceMax,
@@ -14,6 +19,7 @@ import {
   timeLabel,
   timeTicks,
   type NodePoint,
+  type NodeSample,
   type NodeSeries,
 } from "./node";
 
@@ -88,6 +94,26 @@ describe("node view model", () => {
     expect(pct(42.4)).toBe("42%");
     expect(age(59)).toBe("59s");
     expect(age(3 * 3600 + 5)).toBe("3h");
+  });
+
+  it("shows CPU in cores of the capacity", () => {
+    expect(cores(1.26)).toBe("1.3 cores");
+    expect(cores(1)).toBe("1.0 core");
+    expect(cores(null)).toBe("–");
+    expect(coreCount(8)).toBe("8");
+    expect(coreCount(2.5)).toBe("2.5");
+    expect(cpuCores(25, 8)).toBe(2);
+    expect(cpuCores(25, null)).toBeNull();
+    expect(cpuCores(null, 8)).toBeNull();
+    // Whole-core midline above two cores.
+    expect(cpuTop(8)).toBe(10);
+    expect(cpuTop(10)).toBe(12);
+    expect(cpuTop(0.5)).toBe(1);
+    const s = { cpu_percent: 50, cpu_cores: 4, cpu_used_cores: null } as NodeSample;
+    expect(currentCores(s)).toBe(2);
+    expect(currentCores({ ...s, cpu_used_cores: 1.5 })).toBe(1.5);
+    // A sample from an older node has no capacity.
+    expect(currentCores({ cpu_percent: 50 } as NodeSample)).toBeNull();
   });
 
   it("picks clock ticks within a day and dates beyond", () => {

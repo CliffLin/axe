@@ -15,9 +15,13 @@ for (const theme of ["dark", "light"]) for (const width of [1440, 390]) {
     for (const v of ["axe server 0.5.4 (5437bf3602b8)", "node 0.5.4 (5437bf3602b8)", "CLI 0.5.3 (7467135d8cb8)"])
       await expect(versions).toContainText(v);
     const kpis = page.getByRole("region", { name: "Current values" });
-    await expect(kpis).toContainText("23%");
+    // CPU and memory as amounts, no percent (owner #6747).
+    await expect(kpis).toContainText("1.9 cores");
+    await expect(kpis).toContainText("of 8 · load 1.20");
+    await expect(kpis).not.toContainText("23%");
     await expect(kpis).toContainText("6.2 GiB");
-    await expect(kpis).toContainText("of 16.0 GiB · 39%");
+    await expect(kpis).toContainText("of 16.0 GiB");
+    await expect(kpis).not.toContainText("39%");
     // Disk used, as /node's "disk N%": (500 - 120.4) / 500 GiB.
     await expect(kpis).toContainText("Disk used");
     await expect(kpis).toContainText("76%");
@@ -50,6 +54,14 @@ for (const theme of ["dark", "light"]) for (const width of [1440, 390]) {
     await page.mouse.move(box.x + box.width * 0.3, box.y + box.height / 2);
     await expect(runs.locator("[aria-live=polite]")).toContainText(/\d\d:\d\d · Task runs \d/);
     await expect(runs.locator("[aria-live=polite]")).toContainText("Services 2");
+    // CPU history in cores against the capacity line.
+    const cpu = page.getByRole("figure", { name: "CPU" });
+    await expect(cpu).toContainText("capacity 8");
+    await expect(cpu).toContainText("Cores");
+    await cpu.locator("svg[role=group]").scrollIntoViewIfNeeded();
+    const cbox = (await cpu.locator("svg[role=group]").boundingBox())!;
+    await page.mouse.move(cbox.x + cbox.width * 0.3, cbox.y + cbox.height / 2);
+    await expect(cpu.locator("[aria-live=polite]")).toContainText(/CPU \d+\.\d cores/);
     // Disk history: each point's least free space against the current total.
     const disk = page.getByRole("figure", { name: "Disk used" });
     await expect(disk).toContainText("of the current 500.0 GiB");

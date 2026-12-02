@@ -2,7 +2,12 @@
 import { useEffect, useState } from "react";
 import {
   age,
+  coreCount,
+  cores,
   count,
+  cpuCores,
+  cpuTop,
+  currentCores,
   diskUsedPercent,
   gib,
   load,
@@ -165,6 +170,44 @@ function diskSource(s: NodeSeries, total: number): string {
     : `5-minute rollups, peak per ${per}, ${of}`;
 }
 
+/**
+ * The CPU chart's series and axis: cores against the node's capacity, or
+ * busy percent from a node older than cores (`capacity` null).
+ */
+function cpuChart(s: NodeSeries, capacity: number | null) {
+  const banded = !(s.source === "raw" && s.step_seconds <= s.sample_seconds);
+  if (!capacity)
+    return {
+      yMax: 100,
+      series: [
+        {
+          label: "CPU",
+          slot: 0,
+          values: s.points.map((p) => p.cpu_avg),
+          peaks: banded ? s.points.map((p) => p.cpu_max) : undefined,
+        },
+      ],
+      format: pct,
+      tick: (n: number) => `${n}%`,
+      yLabel: "Busy %",
+    };
+  return {
+    reference: { value: capacity, label: `capacity ${coreCount(capacity)}` },
+    yMax: cpuTop(capacity),
+    series: [
+      {
+        label: "CPU",
+        slot: 0,
+        values: s.points.map((p) => cpuCores(p.cpu_avg, capacity)),
+        peaks: banded ? s.points.map((p) => cpuCores(p.cpu_max, capacity)) : undefined,
+      },
+    ],
+    format: cores,
+    tick: coreCount,
+    yLabel: "Cores",
+  };
+}
+
 export function Node({
   base,
   params,
@@ -181,6 +224,8 @@ export function Node({
   const loading = state?.range !== range;
   const cur = s?.current ?? null;
   const memTotal = cur?.mem_total_bytes ?? null;
+  // Null from a node older than cores: the CPU tile and chart fall back to percent.
+  const cpuCap = cur?.cpu_cores ?? null;
   const diskTotal = cur?.disk_total_bytes ?? null;
   const diskFree = cur?.disk_free_bytes ?? null;
   return (
@@ -235,16 +280,14 @@ export function Node({
           <section className={stats.kpis} aria-label="Current values">
             <Kpi
               label="CPU"
-              value={pct(cur.cpu_percent)}
-              detail={`load ${load(cur.load1)} · ${load(cur.load5)} · ${load(cur.load15)}`}
+              value={cpuCap ? cores(currentCores(cur)) : pct(cur.cpu_percent)}
+              detail={`${cpuCap ? `of ${coreCount(cpuCap)} · ` : ""}load ${load(cur.load1)} · ${load(cur.load5)} · ${load(cur.load15)}`}
             />
             <Kpi
               label="Memory used"
               value={gib(cur.mem_used_bytes)}
               detail={
-                memTotal
-                  ? `of ${gib(memTotal)} · ${pct((100 * (cur.mem_used_bytes ?? 0)) / memTotal)}`
-                  : "total unknown"
+                memTotal ? `of ${gib(memTotal)}` : "total unknown"
               }
             />
             <Kpi
@@ -272,18 +315,7 @@ export function Node({
                 step={s.step_seconds}
                 from={s.from}
                 to={s.to}
-                yMax={100}
-                series={[
-                  {
-                    label: "CPU",
-                    slot: 0,
-                    values: s.points.map((p) => p.cpu_avg),
-                    peaks: s.source === "raw" && s.step_seconds <= s.sample_seconds ? undefined : s.points.map((p) => p.cpu_max),
-                  },
-                ]}
-                format={pct}
-                tick={(n) => `${n}%`}
-                yLabel="Busy %"
+                {...cpuChart(s, cpuCap)}
               />
             </Panel>
             <Panel>
