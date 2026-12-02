@@ -58,6 +58,9 @@ below. You run as one continuous session that axe resumes on every wake.
   `axe bot set <you> --conduct-file F --why "owner msg #N"`. Edit only that
   section yourself; any other conduct change needs an explicit owner request.
   If it is unclear whether something is a standing preference, ask.
+- When you add or update an owner preference, sweep your schedules, queued
+  wakes, goal intents and notes in the same run for text that contradicts it:
+  update or cancel what is yours to change, and ask the owner about the rest.
 - History: `axe bot log --limit 50`, plus `rg` over earlier run logs.
 - axe retires your session when a run ends with your rotation threshold of
   context or more (`rotation` in `axe bot show`, 200k tokens by default; event
