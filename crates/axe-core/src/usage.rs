@@ -335,10 +335,37 @@ fn rollout_model(path: &Path) -> Option<String> {
 /// ([`Parsed::with_model`]): its log does not say which model ran.
 pub const OPENCODE_UNKNOWN_MODEL: &str = "opencode";
 
-/// The model key of an Antigravity run whose log names no model (no
-/// `--model`: the CLI's default), replaced by the rule's model when it
-/// names one ([`Parsed::with_model`]).
-pub const ANTIGRAVITY_UNKNOWN_MODEL: &str = "antigravity";
+/// The Gemini API model an Antigravity run whose log names no model (no
+/// `--model`) ran: the CLI's default on a paid Google AI plan, "the default
+/// model for new conversations" (https://antigravity.google/docs/models;
+/// Free and AI Plus default to Gemini 4 Hydrogen), and what hlab's signed-in
+/// `agy` 1.5.22 picked ("Gemini 4 Neon (High)" in its log).
+pub const ANTIGRAVITY_DEFAULT_MODEL: &str = "gemini-4-neon";
+
+/// The `google/<model>` key of the model an `agy` slug or label runs, as
+/// [`PRICES`] keys it. A slug is the Gemini API model id plus its effort
+/// (`gemini-4-neon-high`, `gemini-3.8-flash-medium`; `low`, `medium`,
+/// `high`, `xhigh`, `max`: https://antigravity.google/docs/cli/commands/effort/),
+/// and `agy` 1.5.21 called `gemini-3.8-flash-low` as `models/gemini-3.8-flash`
+/// (store doc harvis/research/20261202-antigravity-harness.md, section 8).
+/// A label (`Gemini 4 Neon (High)`, https://antigravity.google/docs/models)
+/// becomes its slug first.
+pub fn antigravity_model(slug: &str) -> String {
+    let mut id = String::new();
+    for c in slug.trim().chars() {
+        match c.is_ascii_alphanumeric() || c == '.' {
+            true => id.push(c.to_ascii_lowercase()),
+            false if !id.is_empty() && !id.ends_with('-') => id.push('-'),
+            false => {}
+        }
+    }
+    let id = id.trim_end_matches('-');
+    let id = ["-low", "-medium", "-high", "-xhigh", "-max"]
+        .iter()
+        .find_map(|e| id.strip_suffix(e))
+        .unwrap_or(id);
+    format!("google/{id}")
+}
 
 /// Reads one finished `opencode run --format json` log (OpenCode 2.x).
 /// Each `step_finish` is one model call: its `tokens` (`input` without the
@@ -491,7 +518,8 @@ pub fn parse_pi(path: &Path) -> Parsed {
 /// `thinking_tokens`, `cache_read_tokens`); the `result`'s `usage` is the
 /// conversation's running total across resumes, so the run's usage is the
 /// sum of its own steps ([`Parsed::per_run`]). The model is `init.model`
-/// when the run named one, else [`ANTIGRAVITY_UNKNOWN_MODEL`]; the session
+/// when the run named one, else [`ANTIGRAVITY_DEFAULT_MODEL`], as
+/// `google/<model>` ([`antigravity_model`]) so [`PRICES`] prices it; the session
 /// is `init`'s `conversation_id` (empty when the run failed before one,
 /// e.g. an unknown model). No cost: axe prices the tokens.
 pub fn parse_antigravity(path: &Path) -> Parsed {
@@ -541,7 +569,7 @@ pub fn parse_antigravity(path: &Path) -> Parsed {
         total.thinking += t.thinking;
         total.cache_read += t.cache_read;
     }
-    let model = model.unwrap_or_else(|| ANTIGRAVITY_UNKNOWN_MODEL.to_owned());
+    let model = antigravity_model(model.as_deref().unwrap_or(ANTIGRAVITY_DEFAULT_MODEL));
     Parsed {
         unknown: None,
         session_id: session,
@@ -605,6 +633,9 @@ pub struct PriceRow {
     pub price: Price,
     /// Other prices by time, first match wins (DeepSeek's peak hours).
     pub windows: &'static [(Window, Price)],
+    /// A price change already announced: from this unix time on, the price
+    /// outside every window (Gemini 3.8 Flash from 2027-01-01).
+    pub from: Option<(i64, Price)>,
 }
 
 const fn flat(input: f64, cached: f64, cache_write: f64, output: f64) -> Price {
@@ -658,45 +689,76 @@ const fn deepseek_peak(price: Price) -> [(Window, Price); 2] {
 ///   2026-12-01: cache hit, cache miss and output, off-peak and peak.
 ///   DeepSeek reports no cache writes (`cache_creation_input_tokens` "is
 ///   currently 0"); any are billed as a cache miss.
+/// - `google/*`: Gemini API Paid tier, Standard, from
+///   <https://aistudio.google.com/docs/pricing> (was
+///   ai.google.dev/gemini-api/docs/pricing) on 2026-12-02: input, context
+///   caching (Gemini 4: implicit only) and output, which includes thinking
+///   tokens. Gemini bills no cache write; any are billed as input. Gemini
+///   3.8 and 3.6 Flash double from 2027-01-01, as that page announces.
+///   Antigravity on a Google sign-in bills plan quota, not these prices:
+///   like Claude's `costUSD` on a plan, an API-price estimate.
 pub const PRICES: &[PriceRow] = &[
     // model, input, cached input, cache write, output
-    openai("openai/gpt-6.2-astra", 8.00, 0.40, 10.00, 40.00),
-    openai("openai/gpt-6.2-sol", 2.00, 0.10, 2.50, 10.00),
-    openai("openai/gpt-6-astra", 10.00, 1.00, 12.50, 50.00),
-    openai("openai/gpt-6.1-sol", 2.00, 0.10, 2.50, 10.00),
-    openai("openai/gpt-6.1-terra", 1.00, 0.05, 1.25, 5.00),
-    openai("openai/gpt-6-luna", 0.10, 0.01, 0.125, 0.50),
-    openai("openai/gpt-6-sol", 2.00, 0.20, 2.50, 10.00),
-    openai("openai/gpt-5.6-sol", 4.00, 0.40, 5.00, 20.00),
-    openai("openai/gpt-5.6-terra", 2.00, 0.20, 2.50, 12.00),
-    openai("openai/gpt-5.6-luna", 0.20, 0.02, 0.25, 1.20),
-    openai("openai/gpt-5.5", 5.00, 0.50, 5.00, 30.00),
-    openai("openai/gpt-5.4", 2.50, 0.25, 2.50, 15.00),
-    openai("openai/gpt-5.4-mini", 0.75, 0.075, 0.75, 4.50),
-    openai("openai/gpt-5.4-nano", 0.20, 0.02, 0.20, 1.25),
-    openai("openai/gpt-5.3-codex", 1.75, 0.175, 1.75, 14.00),
-    openai("openai/gpt-5.2", 1.75, 0.175, 1.75, 14.00),
-    openai("openai/gpt-5.1", 1.25, 0.125, 1.25, 10.00),
-    openai("openai/gpt-5", 1.25, 0.125, 1.25, 10.00),
-    openai("openai/gpt-5-mini", 0.25, 0.025, 0.25, 2.00),
-    openai("openai/gpt-5-nano", 0.05, 0.005, 0.05, 0.40),
+    fixed("openai/gpt-6.2-astra", 8.00, 0.40, 10.00, 40.00),
+    fixed("openai/gpt-6.2-sol", 2.00, 0.10, 2.50, 10.00),
+    fixed("openai/gpt-6-astra", 10.00, 1.00, 12.50, 50.00),
+    fixed("openai/gpt-6.1-sol", 2.00, 0.10, 2.50, 10.00),
+    fixed("openai/gpt-6.1-terra", 1.00, 0.05, 1.25, 5.00),
+    fixed("openai/gpt-6-luna", 0.10, 0.01, 0.125, 0.50),
+    fixed("openai/gpt-6-sol", 2.00, 0.20, 2.50, 10.00),
+    fixed("openai/gpt-5.6-sol", 4.00, 0.40, 5.00, 20.00),
+    fixed("openai/gpt-5.6-terra", 2.00, 0.20, 2.50, 12.00),
+    fixed("openai/gpt-5.6-luna", 0.20, 0.02, 0.25, 1.20),
+    fixed("openai/gpt-5.5", 5.00, 0.50, 5.00, 30.00),
+    fixed("openai/gpt-5.4", 2.50, 0.25, 2.50, 15.00),
+    fixed("openai/gpt-5.4-mini", 0.75, 0.075, 0.75, 4.50),
+    fixed("openai/gpt-5.4-nano", 0.20, 0.02, 0.20, 1.25),
+    fixed("openai/gpt-5.3-codex", 1.75, 0.175, 1.75, 14.00),
+    fixed("openai/gpt-5.2", 1.75, 0.175, 1.75, 14.00),
+    fixed("openai/gpt-5.1", 1.25, 0.125, 1.25, 10.00),
+    fixed("openai/gpt-5", 1.25, 0.125, 1.25, 10.00),
+    fixed("openai/gpt-5-mini", 0.25, 0.025, 0.25, 2.00),
+    fixed("openai/gpt-5-nano", 0.05, 0.005, 0.05, 0.40),
     PriceRow {
         key: "deepseek/deepseek-flash",
         price: flat(0.15, 0.003, 0.15, 0.60),
         windows: &deepseek_peak(flat(0.30, 0.006, 0.30, 1.20)),
+        from: None,
     },
     PriceRow {
         key: "deepseek/deepseek-v4-pro",
         price: flat(0.66, 0.022, 0.66, 1.98),
         windows: &deepseek_peak(flat(1.32, 0.044, 1.32, 3.96)),
+        from: None,
     },
+    fixed("google/gemini-4-carbon", 4.00, 0.20, 4.00, 20.00),
+    fixed("google/gemini-4-neon", 3.00, 0.15, 3.00, 15.00),
+    fixed("google/gemini-4-hydrogen", 1.50, 0.075, 1.50, 7.50),
+    fixed("google/gemini-4-argon", 4.00, 0.20, 4.00, 20.00),
+    gemini_2027("google/gemini-3.8-flash"),
+    gemini_2027("google/gemini-3.6-flash"),
+    fixed("google/gemini-3.5-flash-lite", 0.30, 0.03, 0.30, 2.50),
 ];
 
-const fn openai(key: &'static str, input: f64, cached: f64, write: f64, output: f64) -> PriceRow {
+/// Gemini 3.8 and 3.6 Flash: $0.75 input, $0.075 cached, $3.75 output
+/// through 2026-12-31, then $1.50, $0.15 and $7.50.
+const fn gemini_2027(key: &'static str) -> PriceRow {
+    PriceRow {
+        key,
+        price: flat(0.75, 0.075, 0.75, 3.75),
+        windows: &[],
+        // 2027-01-01T00:00:00Z
+        from: Some((1_798_761_600, flat(1.50, 0.15, 1.50, 7.50))),
+    }
+}
+
+/// A row with one flat price, whatever the time.
+const fn fixed(key: &'static str, input: f64, cached: f64, write: f64, output: f64) -> PriceRow {
     PriceRow {
         key,
         price: flat(input, cached, write, output),
         windows: &[],
+        from: None,
     }
 }
 
@@ -707,12 +769,13 @@ pub fn price_at(key: &str, at: i64) -> Option<Price> {
     let key = key.strip_suffix("[1m]").unwrap_or(key);
     let row = PRICES.iter().find(|r| r.key == key)?;
     let when = chrono::DateTime::from_timestamp(at, 0)?;
-    Some(
-        row.windows
-            .iter()
-            .find(|(w, _)| w.holds(when))
-            .map_or(row.price, |(_, p)| *p),
-    )
+    Some(row.windows.iter().find(|(w, _)| w.holds(when)).map_or(
+        match row.from {
+            Some((since, p)) if at >= since => p,
+            _ => row.price,
+        },
+        |(_, p)| *p,
+    ))
 }
 
 /// The price of OpenAI model `model`; `None` for a model not in the table,
@@ -758,10 +821,8 @@ impl Parsed {
         let Some(model) = model else {
             return self;
         };
-        for unknown in [OPENCODE_UNKNOWN_MODEL, ANTIGRAVITY_UNKNOWN_MODEL] {
-            if let Some(t) = self.models.remove(unknown) {
-                self.models.insert(model.to_owned(), t);
-            }
+        if let Some(t) = self.models.remove(OPENCODE_UNKNOWN_MODEL) {
+            self.models.insert(model.to_owned(), t);
         }
         self
     }

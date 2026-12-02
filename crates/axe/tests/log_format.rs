@@ -12,7 +12,8 @@
 //! a tool call, thinking, 401, 402 and 429), and the Antigravity logs
 //! (`antigravity/`, written by `agy` 1.5.22 against a local Gemini API mock:
 //! fresh and resumed, a tool call, 401, 429 and 503 after its own retries,
-//! an unknown model, and a run that is not signed in).
+//! an unknown model, and a run that is not signed in), their models since
+//! keyed `google/<model>` for the price table.
 //! `AXE_GOLDEN_WRITE=1` rewrites it.
 use std::path::{Path, PathBuf};
 
