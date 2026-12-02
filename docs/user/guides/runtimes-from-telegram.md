@@ -118,7 +118,7 @@ on the others.
   to the login methods. The key replaces the runtime's login like any
   other, Claude Code reaches the provider with it as a bearer token (see
   [Runtimes](../concepts/runtimes.md), Providers), and the card says "Claude 2
-  is ready with DeepSeek (deepseek-flash)." with the model pick (below). A
+  is ready with DeepSeek (deepseek-flash)." (see Models, below). A
   rule names the provider to use it (`claude-code:deepseek/deepseek-flash`);
   bare Claude rules keep to Anthropic logins.
 - **Codex.** *Paste API key*: the key arrives in a sealed form and goes to `codex login
@@ -147,23 +147,15 @@ on the others.
   provider and key screens); the node rewrites the runtime's Pi
   `settings.json` instead.
 
-**Model pick.** A provider key that passes its check also loads that
-provider's model list with the key (`provider::list_models`, the row's
-`models` call: OpenRouter's lists only models that take tools, Gemini's only
-models that generate content), and the ready card offers it: the runtime's
-current model first (the row's `default_model`, marked `•`), then the list,
-newest first where the provider dates its models, at most 48, eight a page
-with *‹ Back* and *More ›* (`telegram::model_rows`). A press makes that model
-the runtime's default on that provider (`Axe::runtime_model`,
-`POST /api/runtimes/<name>/model`, the node's `Registry::set_model`, kept
-in `state.json` `models`): the node rewrites the runtime's config and the
-card says "OpenCode 1 runs DeepSeek on deepseek-v4-pro by default."; pick
-again on the same card to change it. A routing rule that names a model
-still runs that model. If the list call fails, the card says so and the
-runtime keeps the row's default model; *Other…* has no default, so it runs
-its first listed model, and a server that lists none adds nothing.
-The runtime report (`GET /api/runtimes`) has each provider's model
-(`providers[].model`).
+**Models.** A runtime stores no model of its own: routing rules choose
+models. A provider login runs its row's default model (`provider.rs`
+`default_model`) when a rule names none, and the ready card says which,
+then "For another model, tell me which (e.g. "run research tasks on
+OpenCode 1 with model X")." The owner asks the bot, which adds a rule
+(`axe rule add --use opencode:openrouter/openai/gpt-6.2-sol`). *Other…* has
+no default model, so its card says "It has no default model: tell me which
+model to run on it". Ready cards have no model buttons; a model button on
+a card from an older version only answers that it is retired.
 
 A login made this way is checked at once (`runtime::Registry::check_now`)
 and the outcome comes as a card: ready for all bots and tasks (and whether

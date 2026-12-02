@@ -86,12 +86,6 @@ pub trait Axe: Send + Sync + 'static {
     fn runtime_remove(&self, _runtime: &str) -> Result<String> {
         anyhow::bail!("runtime changes need an axe server")
     }
-    /// Makes `model` node runtime `runtime`'s default model on provider
-    /// `provider` (`runtime::Registry::set_model`): the owner's pick after a
-    /// key login.
-    fn runtime_model(&self, _runtime: &str, _provider: &str, _model: &str) -> Result<()> {
-        anyhow::bail!("runtime changes need an axe server")
-    }
     /// Checks node runtime `runtime`'s login now
     /// (`runtime::Registry::check_now`); the outcome comes back as a card.
     fn runtime_check(&self, _runtime: &str) -> Result<()> {

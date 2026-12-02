@@ -163,11 +163,6 @@ pub struct Health {
     /// `degraded`), as its last key check found it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub providers: BTreeMap<String, String>,
-    /// The model the owner picked per provider id, after its key login
-    /// (`/runtimes` model pick): the runtime's default model on that
-    /// provider; a provider with none runs its row's `default_model`.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub models: BTreeMap<String, String>,
 }
 
 impl Runtime {
@@ -197,7 +192,6 @@ impl Default for Health {
             login_at: None,
             added_at: None,
             providers: BTreeMap::new(),
-            models: BTreeMap::new(),
         }
     }
 }
@@ -232,7 +226,7 @@ pub struct Runtime {
 }
 
 /// A card the owner should get: the runtime turned `state`.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Alert {
     pub runtime: String,
     pub harness: String,
@@ -245,13 +239,6 @@ pub struct Alert {
     /// The provider whose login it is about, on a runtime whose logins
     /// accumulate (one provider's key out of credit); `None`: the runtime.
     pub provider: Option<String>,
-    /// A provider login that passed: the model the runtime runs on it.
-    pub model: Option<String>,
-    /// ... and the models the owner may pick from, the current one first
-    /// (its model list; empty when it failed, see `models_error`).
-    pub models: Vec<String>,
-    /// Why the provider's model list failed: the runtime keeps `model`.
-    pub models_error: Option<String>,
 }
 
 impl Alert {
@@ -263,15 +250,6 @@ impl Alert {
         }
         if let Some(p) = &self.provider {
             v["provider"] = json!(p);
-        }
-        if let Some(m) = &self.model {
-            v["model"] = json!(m);
-        }
-        if !self.models.is_empty() {
-            v["models"] = json!(self.models);
-        }
-        if let Some(e) = &self.models_error {
-            v["models_error"] = json!(e);
         }
         v
     }
@@ -370,15 +348,9 @@ fn base_url_file(p: &crate::provider::Provider) -> &'static str {
 /// Anthropic-Messages endpoint with `key` as a bearer token, and those it
 /// must not see: an Anthropic key would be sent along to the provider
 /// (`x-api-key`), and a setup token would be read ahead of the login dir.
-/// `url` is `Other…`'s base URL; `model` the runtime's model on `p`: one
-/// that is not the row's default takes every tier, as a rule's model does
-/// ([`tier_env`]).
-fn anthropic_env(
-    p: &crate::provider::Provider,
-    key: String,
-    url: Option<String>,
-    model: &str,
-) -> LoginEnv {
+/// `url` is `Other…`'s base URL; it has no tier models, so a rule names
+/// its model ([`tier_env`]).
+fn anthropic_env(p: &crate::provider::Provider, key: String, url: Option<String>) -> LoginEnv {
     let mut set = vec![
         (
             "ANTHROPIC_BASE_URL",
@@ -391,15 +363,13 @@ fn anthropic_env(
         ("ANTHROPIC_API_KEY", String::new()),
         ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".into()),
     ];
-    match &p.claude_models {
-        Some(m) if model.is_empty() || model == p.default_model => set.extend([
+    if let Some(m) = &p.claude_models {
+        set.extend([
             ("ANTHROPIC_DEFAULT_OPUS_MODEL", m.opus.to_string()),
             ("ANTHROPIC_DEFAULT_SONNET_MODEL", m.sonnet.to_string()),
             ("ANTHROPIC_DEFAULT_HAIKU_MODEL", m.haiku.to_string()),
             ("CLAUDE_CODE_SUBAGENT_MODEL", m.subagent.to_string()),
-        ]),
-        _ if !model.is_empty() => set.extend(TIER_VARS.map(|v| (v, model.to_string()))),
-        _ => {}
+        ]);
     }
     (set, vec!["CLAUDE_CODE_OAUTH_TOKEN"])
 }
@@ -557,8 +527,7 @@ impl Runtime {
         {
             // A provider login replaces the harness's own: its variables
             // only, never an Anthropic credential next to them.
-            let model = self.model_of(p.id);
-            let (s, r) = anthropic_env(p, key, self.base_url(p.id), &model);
+            let (s, r) = anthropic_env(p, key, self.base_url(p.id));
             set.extend(s);
             remove.extend(r);
             return (set, remove);
@@ -575,17 +544,6 @@ impl Runtime {
             }
         }
         (set, remove)
-    }
-
-    /// The runtime's model on provider `id`: the owner's pick
-    /// ([`Health::models`]), else the row's default (empty for `Other…`
-    /// before its first pick).
-    pub fn model_of(&self, id: &str) -> String {
-        self.health.models.get(id).cloned().unwrap_or_else(|| {
-            crate::provider::get(id)
-                .map_or("", |p| p.default_model)
-                .into()
-        })
     }
 
     /// The base URL stored with provider `id`'s key (`Other…`).
@@ -611,24 +569,38 @@ impl Runtime {
         crate::sealed::write_private_file(&dir.join(base_url_file(p)), url.as_bytes())
     }
 
-    /// The key check and model list calls of provider `p` for this
-    /// runtime ([`crate::provider::Provider::calls`]).
-    pub fn calls(
-        &self,
-        p: &crate::provider::Provider,
-    ) -> Option<(crate::provider::Call, crate::provider::Call)> {
+    /// The key check of provider `p` for this runtime
+    /// ([`crate::provider::Provider::check_call`]).
+    pub fn check_call(&self, p: &crate::provider::Provider) -> Option<crate::provider::Call> {
         let anthropic = crate::harness::get(&self.harness).is_some_and(|h| !h.accumulates());
-        p.calls(self.base_url(p.id).as_deref(), anthropic)
+        p.check_call(self.base_url(p.id).as_deref(), anthropic)
     }
 
-    /// The provider logins it holds, for its config file.
-    pub fn held(&self) -> Vec<crate::harness::Held> {
+    /// The provider logins it holds, for its config file: each on its
+    /// row's default model, and the model `with` names declared under its
+    /// provider (a run's rule; `Other…` has no default, so only a rule's).
+    pub fn held(&self, with: Option<&crate::rule::Use>) -> Vec<crate::harness::Held> {
+        let named = with.and_then(|u| Some((u.provider()?.id, u.model.as_deref()?)));
         self.providers()
             .into_iter()
-            .map(|id| crate::harness::Held {
-                id,
-                model: self.model_of(id),
-                base_url: self.base_url(id),
+            .map(|id| {
+                let row = crate::provider::get(id).map_or("", |p| p.default_model);
+                let mut models: Vec<String> = Some(row.to_string())
+                    .filter(|m| !m.is_empty())
+                    .into_iter()
+                    .collect();
+                if let Some((_, m)) = named.filter(|(p, _)| *p == id) {
+                    // `provider/model`: the model after the provider.
+                    let bare = m.split_once('/').map_or(m, |(_, rest)| rest);
+                    if !models.iter().any(|x| x == bare) {
+                        models.push(bare.to_string());
+                    }
+                }
+                crate::harness::Held {
+                    id,
+                    models,
+                    base_url: self.base_url(id),
+                }
             })
             .collect()
     }
@@ -828,10 +800,18 @@ impl Runtime {
     /// logins it holds. Nothing for a harness with no such file, or a
     /// runtime on the CLI's default directory (the owner's own config).
     pub fn write_config(&self) -> Result<()> {
+        self.write_config_for(None)
+    }
+
+    /// [`Runtime::write_config`] before a run of `with`: a model its rule
+    /// names is declared under its provider too ([`Runtime::held`]), since
+    /// OpenCode refuses a model its catalog lacks unless declared, and
+    /// `Other…`'s models are known only from the rule.
+    pub fn write_config_for(&self, with: Option<&crate::rule::Use>) -> Result<()> {
         let (Some(h), Some(dir)) = (crate::harness::get(&self.harness), &self.login_dir) else {
             return Ok(());
         };
-        for (rel, text) in h.config.render(&self.held()) {
+        for (rel, text) in h.config.render(&self.held(with)) {
             let path = dir.join(rel);
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)
@@ -1120,14 +1100,7 @@ pub struct Registry {
 /// key checks of a runtime with key logins (a thread).
 enum Probe {
     Cmd(Child),
-    Keys(std::sync::mpsc::Receiver<KeyProbe>),
-}
-
-/// What a key probe found: each key's check, and the model list of the
-/// provider whose key was just added (when its check passed).
-struct KeyProbe {
-    checks: Vec<(&'static str, crate::provider::KeyCheck)>,
-    models: Option<std::result::Result<Vec<String>, String>>,
+    Keys(std::sync::mpsc::Receiver<Vec<(&'static str, crate::provider::KeyCheck)>>),
 }
 
 impl Probe {
@@ -1514,7 +1487,6 @@ impl Registry {
                 until: None,
                 quota: None,
                 provider: Some(p),
-                ..Default::default()
             });
         }
         let (state, until) = match f.class {
@@ -1546,7 +1518,6 @@ impl Registry {
             until,
             quota: None,
             provider: None,
-            ..Default::default()
         });
         if let Err(e) = rt.save() {
             eprintln!("axe node: runtime {name}: {e:#}");
@@ -1592,7 +1563,6 @@ impl Registry {
             until: Some(window),
             quota: Some(quota),
             provider: None,
-            ..Default::default()
         };
         self.nearly_out.insert(name.to_string(), window);
         Some(alert)
@@ -1649,7 +1619,6 @@ impl Registry {
                 until: None,
                 quota: None,
                 provider: None,
-                ..Default::default()
             }),
             Err(e) => {
                 eprintln!("axe node: runtime {name}: remove after a failed Add: {e:#}");
@@ -1712,37 +1681,24 @@ impl Registry {
         let keys: Vec<_> = rt
             .provider_keys()
             .into_iter()
-            .map(|(p, key)| (p, key, rt.calls(p)))
+            .map(|(p, key)| (p, key, rt.check_call(p)))
             .collect();
         if !keys.is_empty() {
             if let Some(log) = rt.probe_log() {
                 let _ = std::fs::remove_file(log);
             }
             let base = self.key_check_base.clone();
-            let new_key = self.new_keys.get(name).copied();
             let (tx, rx) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
-                use crate::provider::{check_key, list_models, KeyCheck};
+                use crate::provider::{check_key, KeyCheck};
                 let timeout = crate::provider::KEY_CHECK_TIMEOUT;
-                let mut out = KeyProbe {
-                    checks: vec![],
-                    models: None,
-                };
-                for (p, key, calls) in keys {
-                    let Some((check, list)) = calls else {
-                        out.checks
-                            .push((p.id, KeyCheck::Bad("no base URL is stored".into())));
-                        continue;
-                    };
-                    let c = check_key(&check.on(base.as_deref()), &key, timeout);
-                    // The new key's model list, for the owner's pick.
-                    if new_key == Some(p.id) && c == KeyCheck::Ok {
-                        let list = list.on(base.as_deref());
-                        let t = crate::provider::MODEL_LIST_TIMEOUT;
-                        out.models = Some(list_models(&list, p.list, &key, t));
-                    }
-                    out.checks.push((p.id, c));
-                }
+                let out: Vec<_> = keys
+                    .into_iter()
+                    .map(|(p, key, check)| match check {
+                        None => (p.id, KeyCheck::Bad("no base URL is stored".into())),
+                        Some(c) => (p.id, check_key(&c.on(base.as_deref()), &key, timeout)),
+                    })
+                    .collect();
                 let _ = tx.send(out);
             });
             self.probed.insert(name.to_string(), Instant::now());
@@ -1818,9 +1774,9 @@ impl Registry {
                     }
                 },
                 Probe::Keys(rx) => match rx.try_recv() {
-                    Ok(k) => {
-                        let (ok, status) = key_outcome(&k.checks);
-                        done.push((name.clone(), ok, status, *at, Some(k)));
+                    Ok(checks) => {
+                        let (ok, status) = key_outcome(&checks);
+                        done.push((name.clone(), ok, status, *at, Some(checks)));
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) if !late => {}
                     Err(_) => done.push((name.clone(), false, timed_out(), *at, None)),
@@ -1828,12 +1784,10 @@ impl Registry {
             }
         }
         let mut alerts = std::mem::take(&mut self.ready);
-        for (name, mut ok, mut status, at, probe) in done {
+        for (name, mut ok, mut status, at, checks) in done {
             self.probes.remove(&name);
             let new_key = self.new_keys.remove(&name);
-            let mut models = None;
-            if let Some(probe) = probe {
-                let checks = probe.checks;
+            if let Some(checks) = checks {
                 if let Some(id) = new_key {
                     // The card is the new key's own outcome.
                     let mine: Vec<_> = checks.iter().filter(|(p, _)| *p == id).cloned().collect();
@@ -1841,41 +1795,16 @@ impl Registry {
                         true => (false, "the key is not stored".into()),
                         false => key_outcome(&mine),
                     };
-                    models = probe.models;
-                    // `Other…` has no default model: a server that lists
-                    // none adds nothing.
-                    let custom = crate::provider::get(id).is_some_and(|p| p.custom);
-                    if let (true, true, Some(Err(e))) = (ok, custom, &models) {
-                        (ok, status) = (false, format!("its model list failed: {e}"));
-                    }
                     if !ok {
                         self.drop_key(&name, id);
                     }
                 }
                 self.provider_states(&name, &checks);
             }
-            // `Other…` runs its first listed model until the owner picks.
-            if let (true, Some(id), Some(Ok(list))) = (ok, new_key, &models) {
-                let none = self.get(&name).is_some_and(|r| r.model_of(id).is_empty());
-                if let (true, Some(first)) = (none, list.first()) {
-                    if let Err(e) = self.set_model(&name, id, first) {
-                        eprintln!("axe node: runtime {name}: {e:#}");
-                    }
-                }
-            }
             let mut card = self.finished(&name, ok, &status, at);
             if let (Some(a), Some(id)) = (card.as_mut(), new_key) {
                 if matches!(a.class.as_str(), LOGIN_OK | LOGIN_FAILED) {
                     a.provider = Some(id.to_string());
-                }
-                if a.class == LOGIN_OK {
-                    let model = self.get(&name).map(|r| r.model_of(id)).unwrap_or_default();
-                    match models {
-                        Some(Ok(list)) => a.models = crate::provider::choices(&model, &list),
-                        Some(Err(e)) => a.models_error = Some(e),
-                        None => {}
-                    }
-                    a.model = Some(model).filter(|m| !m.is_empty());
                 }
             }
             alerts.extend(card);
@@ -1901,30 +1830,6 @@ impl Registry {
         alerts
     }
 
-    /// Makes `model` runtime `name`'s default model on provider `id` (the
-    /// owner's pick from its model list), and rewrites its config. A rule
-    /// that names a model still runs that one.
-    pub fn set_model(&mut self, name: &str, id: &str, model: &str) -> Result<()> {
-        let model = model.trim();
-        if model.is_empty()
-            || model.len() > 200
-            || model.chars().any(|c| c.is_whitespace() || c.is_control())
-        {
-            bail!("invalid model {model:?}");
-        }
-        let Some(rt) = self.get_mut(name) else {
-            bail!("no runtime {name} on this node");
-        };
-        if !rt.providers().contains(&id) {
-            bail!("runtime {name} holds no {id} login");
-        }
-        rt.health.models.insert(id.to_string(), model.to_string());
-        rt.save()?;
-        rt.write_config()?;
-        eprintln!("axe node: runtime {name}: {id} runs {model} by default");
-        Ok(())
-    }
-
     /// Drops runtime `name`'s key for provider `id`, whose first check
     /// failed: the login added nothing.
     fn drop_key(&mut self, name: &str, id: &str) {
@@ -1933,11 +1838,6 @@ impl Registry {
         };
         if let Err(e) = rt.remove_key(id) {
             eprintln!("axe node: runtime {name}: drop the {id} key: {e:#}");
-        }
-        if rt.health.models.remove(id).is_some() {
-            if let Err(e) = rt.save().and_then(|_| rt.write_config()) {
-                eprintln!("axe node: runtime {name}: {e:#}");
-            }
         }
         eprintln!("axe node: runtime {name}: the new {id} key failed its check; dropped");
     }
@@ -2032,7 +1932,6 @@ impl Registry {
             until: None,
             quota: None,
             provider: None,
-            ..Default::default()
         })
     }
 
@@ -2065,9 +1964,6 @@ impl Registry {
                     "providers": r.providers().iter().map(|id| json!({
                         "id": id,
                         "state": r.health.providers.get(*id).map_or("unchecked", |s| s.as_str()),
-                        // Its default model there (the owner's pick or the
-                        // row's default).
-                        "model": r.model_of(id),
                     })).collect::<Vec<_>>(),
                     "in_use": in_use(&r.name),
                 })
@@ -2791,7 +2687,7 @@ exit 2
         let hb = reg.heartbeat(|_| 0, 0);
         assert_eq!(
             hb["list"][0]["providers"],
-            json!([{"id": "deepseek", "state": "ok", "model": "deepseek-flash"}])
+            json!([{"id": "deepseek", "state": "ok"}])
         );
         assert!(!hb.to_string().contains(DS));
 
@@ -2912,8 +2808,8 @@ exit 2
         let hb = reg.heartbeat(|_| 0, 0);
         assert_eq!(
             hb["list"][0]["providers"],
-            json!([{"id": "acme", "state": "ok", "model": "acme-1"},
-                {"id": "acme2", "state": "needs_login", "model": "big"}])
+            json!([{"id": "acme", "state": "ok"},
+                {"id": "acme2", "state": "needs_login"}])
         );
         // Persisted with the runtime's health; an older file without it loads.
         let saved: Health =
@@ -3032,6 +2928,81 @@ exit 2
         let reg = Registry::load(&cfg).unwrap();
         assert!(reg.get("opencode-1").is_some());
         assert_eq!(read()["model"], "deepseek/deepseek-flash");
+
+        // A run whose rule names a model declares it beside the row's
+        // default; the config's default stays the row's, nothing stored.
+        let rt = reg.get("opencode-1").unwrap();
+        let rule = |m: &str| crate::rule::Use {
+            harness: "opencode".into(),
+            model: Some(m.into()),
+            effort: None,
+        };
+        rt.write_config_for(Some(&rule("deepseek/deepseek-v4-pro")))
+            .unwrap();
+        assert_eq!(read()["model"], "deepseek/deepseek-flash");
+        assert_eq!(
+            read()["provider"]["deepseek"],
+            serde_json::json!({"models": {"deepseek-flash": {}, "deepseek-v4-pro": {}}})
+        );
+        // A model on a provider it holds no key for declares nothing.
+        rt.write_config_for(Some(&rule("openrouter/openai/gpt-6.2-sol")))
+            .unwrap();
+        assert!(read()["provider"].get("openrouter").is_none());
+        let state =
+            std::fs::read_to_string(tmp.path().join("runtimes/opencode-1/state.json")).unwrap();
+        assert!(!state.contains("models"), "{state}");
+    }
+
+    /// A `state.json` from a version that stored a picked model per
+    /// provider (`models`, axe#281) still loads; the field is dropped.
+    #[test]
+    fn a_stored_model_pick_is_ignored() {
+        let h: Health = serde_json::from_str(
+            r#"{"state":"ok","providers":{"openrouter":"ok"},"models":{"openrouter":"openai/gpt-6.2-sol"}}"#,
+        )
+        .unwrap();
+        assert_eq!(h.state, OK);
+        assert!(!serde_json::to_string(&h).unwrap().contains("models"));
+    }
+
+    /// `Other…` has no default model: its config declares the provider
+    /// only before a run whose rule names its model.
+    #[test]
+    fn other_is_declared_with_the_model_a_rule_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, reg) = registry(tmp.path());
+        let mut reg = reg;
+        assert_eq!(reg.create(&cfg, "opencode").unwrap(), "opencode-1");
+        let rt = reg.get("opencode-1").unwrap().clone();
+        rt.set_base_url(crate::provider::OTHER, "https://llm.example.test/v1")
+            .unwrap();
+        rt.login(&cfg, "api_key", Some(crate::provider::OTHER), "k-123")
+            .unwrap();
+        assert_eq!(rt.providers(), [crate::provider::OTHER]);
+        let config = tmp
+            .path()
+            .join("runtimes/opencode-1/home/config/opencode/opencode.json");
+        let read =
+            || -> Value { serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap() };
+        assert!(read().get("model").is_none(), "{}", read());
+        assert!(read().get("provider").is_none(), "{}", read());
+        let with = crate::rule::Use {
+            harness: "opencode".into(),
+            model: Some("other/qwen2.5-coder".into()),
+            effort: None,
+        };
+        let held = rt.held(Some(&with));
+        assert_eq!(held[0].models, ["qwen2.5-coder"]);
+        rt.write_config_for(Some(&with)).unwrap();
+        assert_eq!(read()["model"], "other/qwen2.5-coder");
+        assert_eq!(
+            read()["provider"]["other"]["models"],
+            serde_json::json!({"qwen2.5-coder": {}})
+        );
+        assert_eq!(
+            read()["provider"]["other"]["options"]["baseURL"],
+            "https://llm.example.test/v1"
+        );
     }
 
     /// A Pi runtime from Add: its own agent directory with the settings axe
@@ -3733,8 +3704,8 @@ exit 2
         let hb = reg.heartbeat(|_| 0, now);
         assert_eq!(
             hb["list"][0]["providers"],
-            json!([{"id": "acme", "state": "unchecked", "model": "acme-1"},
-                {"id": "acme2", "state": "out_of_credit", "model": "big"}])
+            json!([{"id": "acme", "state": "unchecked"},
+                {"id": "acme2", "state": "out_of_credit"}])
         );
         // Check: both keys pass, the provider works again.
         reg.check_now("keys-1");

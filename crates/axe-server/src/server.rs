@@ -192,15 +192,6 @@ impl crate::core::Axe for State {
     fn runtime_remove(&self, runtime: &str) -> Result<String> {
         runtime_remove(self, runtime)
     }
-    fn runtime_model(&self, runtime: &str, provider: &str, model: &str) -> Result<()> {
-        runtime_job(
-            self,
-            json!({"kind": "runtime_model", "runtime": runtime, "provider": provider,
-                   "model": model}),
-        )?;
-        eprintln!("axe server: runtime {runtime}: {provider} model set to {model}");
-        Ok(())
-    }
     fn runtime_check(&self, runtime: &str) -> Result<()> {
         runtime_job(self, json!({"kind": "runtime_check", "runtime": runtime}))?;
         eprintln!("axe server: runtime {runtime}: check requested");
@@ -313,8 +304,8 @@ fn node_admission_job(st: &State, job: serde_json::Value) -> Result<serde_json::
     Ok(v)
 }
 
-/// Has the node apply a registry change (`runtime_add`, `runtime_remove`,
-/// `runtime_model`) or check a login (`runtime_check`).
+/// Has the node apply a registry change (`runtime_add`, `runtime_remove`)
+/// or check a login (`runtime_check`).
 fn runtime_job(st: &State, job: serde_json::Value) -> Result<serde_json::Value> {
     let v = relay_job(st, job, None, FORM_RELAY_TIMEOUT).map_err(anyhow::Error::msg)?;
     if let Some(e) = v["error"].as_str() {
@@ -2007,13 +1998,6 @@ struct RuntimeAddBody {
     who: Who,
 }
 
-/// A runtime's default model on one provider (`/runtimes` model pick).
-#[derive(Deserialize)]
-struct RuntimeModelBody {
-    provider: String,
-    model: String,
-}
-
 #[derive(Deserialize)]
 struct RuntimeLoginBody {
     method: String,
@@ -2919,15 +2903,6 @@ fn route(st: &State, req: &Request) -> Result<Response> {
         ("POST", ["api", "runtimes", name, "check"]) => {
             runtime_job(st, json!({"kind": "runtime_check", "runtime": name}))?;
             ok(200, &json!({"runtime": name, "checking": true}))
-        }
-        // Sets a runtime's default model on one provider (the model pick).
-        ("POST", ["api", "runtimes", name, "model"]) => {
-            let b: RuntimeModelBody = req.json()?;
-            crate::core::Axe::runtime_model(st, name, &b.provider, &b.model)?;
-            ok(
-                200,
-                &json!({"runtime": name, "provider": b.provider, "model": b.model}),
-            )
         }
         ("DELETE", ["api", "runtimes", name]) => {
             let note = runtime_remove(st, name)?;

@@ -51,14 +51,12 @@ table holds one row each (`provider.rs`: `deepseek`, `openrouter`, `openai`,
 `anthropic`, `google`, and `other`), with the variable the key is read
 from, the key's format, a free key check (`GET` with the key as a bearer,
 or in a header such as Gemini's `x-goog-api-key`: 200 is a working key, 401
-or 403 a wrong one, and 400 for Gemini), its model list (the model pick
-after a login, see
-[runtimes from Telegram](../guides/runtimes-from-telegram.md)), and the
-harnesses that can use it. `other` (*Other…*) is any OpenAI-compatible
-server the owner names by its base URL, kept beside the key
-(`<name>/login/OTHER_BASE_URL`); its key check and model list are
-`<base>/models` (`<base>/v1/models` on Claude Code's Anthropic-compatible
-URL). `openai`, `anthropic` and `google` are for OpenCode and Pi; Claude
+or 403 a wrong one, and 400 for Gemini), its default model (run when a
+rule names none), and the harnesses that can use it. `other` (*Other…*) is
+any OpenAI-compatible server the owner names by its base URL, kept beside
+the key (`<name>/login/OTHER_BASE_URL`); its key check is `<base>/models`
+(`<base>/v1/models` on Claude Code's Anthropic-compatible URL), and it has
+no default model, so a rule names its model. `openai`, `anthropic` and `google` are for OpenCode and Pi; Claude
 takes an Anthropic key as its own API key login; `axe runtimes add --help`, `axe runtimes login
 --help` and `axe rule add --help` list the harnesses and providers from
 these rows. A harness row says which providers it takes
@@ -74,8 +72,7 @@ replaces the last login like any other, and the run gets
 `ANTHROPIC_BASE_URL`, the key as `ANTHROPIC_AUTH_TOKEN` (a bearer), the row's
 model per tier (`ANTHROPIC_DEFAULT_*_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL`) and
 an empty `ANTHROPIC_API_KEY`, never an Anthropic credential
-(`Runtime::env`); a model the owner picked that is not the row's default
-(or any `other` model) takes every tier. A rule's model that is none of the row's tier models
+(`Runtime::env`). A rule's model that is none of the row's tier models
 (`claude-code:openrouter/deepseek/deepseek-v4-flash`) takes every tier, so
 Claude Code's background and subagent calls stay on it
 (`runtime::tier_env`). From Telegram this login is *Other provider…*
@@ -95,12 +92,14 @@ keeps everything OpenCode writes under its own login directory through the
 four XDG variables (`config`, `data`, `state`, `cache` under
 `<dir>/<name>/home`), shares nothing with `~/.config/opencode`, and axe
 writes its `config/opencode/opencode.json` (`harness::ConfigFile`): the
-first held provider's model (the owner's pick, else the row's default:
-`deepseek/deepseek-flash`), each held model declared under its provider
-(OpenCode refuses a model its catalog does not list yet), `other` as an
+first held provider's row default (`deepseek/deepseek-flash`), each held
+row's default declared under its provider, `other` as an
 `@ai-sdk/openai-compatible` provider on its base URL, and
 `"update": "disable"`, never a key; it is rewritten when a key is added or
-dropped and when the node loads the registry. Keys reach OpenCode as
+dropped and when the node loads the registry. Before a run whose rule names
+a model, that model is declared under its provider too
+(`Runtime::write_config_for`): OpenCode refuses a model its catalog does not
+list yet, and an `other` model is known only from the rule. Keys reach OpenCode as
 environment variables (`DEEPSEEK_API_KEY`), where its built-in providers read
 them. A bot's system prompt goes in `OPENCODE_CONFIG_CONTENT` as an
 `instructions` file (`Harness::bot_env`), and a rule's effort as a model
@@ -119,8 +118,9 @@ and catalog refresh. It takes the same provider table as OpenCode
 runtime points `PI_CODING_AGENT_DIR` at `<dir>/<name>/home/agent`, shares
 nothing with `~/.pi`, and axe writes its `agent/settings.json`
 (`harness::ConfigFile`): the first held provider as `defaultProvider` and
-its model as `defaultModel`, and `agent/models.json` with `other` as an
-`openai-completions` provider on its base URL, never a key. Keys reach Pi as
+its row default as `defaultModel`, and `agent/models.json` with `other` as
+an `openai-completions` provider on its base URL and the rule's model,
+never a key. Keys reach Pi as
 environment variables (`DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`,
 `GEMINI_API_KEY`, ...). A bot's
 system prompt goes in as `--append-system-prompt <file>` on every run
@@ -149,6 +149,7 @@ both (`harness.rs`). An entry naming no provider (`claude-code`,
 Claude and Codex picks are as before. A runtime picked by a pin, a bot's
 primary or backup, a resumed session or failover gets the rule's first entry
 for its harness that it serves, else its own default model, never a model
-it has no login for (`RuntimeConfig::with`). A runtime's own default on a
-provider is the model the owner picked after its key login, else the
-row's default (`Runtime::model_of`).
+it has no login for (`RuntimeConfig::with`). A runtime stores no model of
+its own: models come only from rules, and a provider login runs its row's
+`default_model` when a rule names none. The owner sets a model by asking a
+bot for a rule (`axe rule add --use opencode:openrouter/openai/gpt-6.2-sol`).

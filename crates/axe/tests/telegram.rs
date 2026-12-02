@@ -4778,8 +4778,7 @@ fn key_mock(good: &'static str) -> String {
 
 /// [`key_mock`] taking any of the keys `good`. A request with one gets a
 /// model list (DeepSeek's documented shape,
-/// https://api-docs.deepseek.com/api/list-models), except OpenRouter's
-/// model list, which answers 503 (a list that failed).
+/// https://api-docs.deepseek.com/api/list-models).
 fn key_mock_of(good: &[&'static str]) -> String {
     use std::io::{BufRead, BufReader, Write};
     let good = good.to_vec();
@@ -4790,14 +4789,10 @@ fn key_mock_of(good: &[&'static str]) -> String {
             let Ok(mut s) = s else { break };
             let mut r = BufReader::new(s.try_clone().unwrap());
             let mut ok = false;
-            let mut first = String::new();
             loop {
                 let mut line = String::new();
                 if r.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
                     break;
-                }
-                if first.is_empty() {
-                    first = line.clone();
                 }
                 ok |= good.iter().any(|g| {
                     line.trim()
@@ -4808,9 +4803,6 @@ fn key_mock_of(good: &[&'static str]) -> String {
                 {"id":"deepseek-flash","object":"model","owned_by":"deepseek"},
                 {"id":"deepseek-v4-pro","object":"model","owned_by":"deepseek"}]}"#;
             let (status, body) = match ok {
-                true if first.contains("supported_parameters") => {
-                    ("503 Service Unavailable", r#"{"error":"down"}"#)
-                }
                 true => ("200 OK", MODELS),
                 false => ("401 Unauthorized", r#"{"error":"invalid key"}"#),
             };
@@ -5000,20 +4992,16 @@ fn opencode_sets_up_from_telegram_with_a_provider_key() {
     submit(107, &spec, GOOD);
     let ready = card("OpenCode 1 is ready with DeepSeek (deepseek-flash).");
     assert!(
-        ready["text"]
-            .as_str()
-            .unwrap()
-            .contains("Pick its default model below; deepseek-flash until you do."),
+        ready["text"].as_str().unwrap().contains(
+            "For another model, tell me which (e.g. \"run research tasks on OpenCode 1 with \
+             model X\")."
+        ),
         "{ready}"
     );
-    // The model pick: DeepSeek's live list, the suggested model first.
+    // No model pick: rules choose models.
     assert_eq!(
         keyboard_of(&ready),
-        kb(&[
-            &[("• deepseek-flash", "rtmodel:opencode-1:0")],
-            &[("deepseek-v4-pro", "rtmodel:opencode-1:1")],
-            &[("Routing →", "rtroute"), ("Done", "rtdone")]
-        ])
+        kb(&[&[("Routing →", "rtroute"), ("Done", "rtdone")]])
     );
     let home = reg.join("opencode-1/home");
     let config_of = || -> Value {
@@ -5023,46 +5011,22 @@ fn opencode_sets_up_from_telegram_with_a_provider_key() {
     let config = config_of();
     assert_eq!(config["model"], "deepseek/deepseek-flash");
     assert_eq!(config["update"], "disable");
-    // Pick deepseek-v4-pro: the runtime's default model, the card edited.
-    wait_for("the ready card recorded", 20, || {
-        rig.messages()
-            .last()
-            .is_some_and(|m| m.2.starts_with("OpenCode 1 is ready"))
-    });
-    let ready_tg = rig.messages().last().unwrap().3;
-    let toasts = rig.stub.calls("answerCallbackQuery").len();
-    press_on(150, ready_tg, "rtmodel:opencode-1:1");
-    let picked = edit_of(&rig, ready_tg, 1);
-    assert_eq!(
-        picked["text"],
-        "OpenCode 1 runs DeepSeek on deepseek-v4-pro by default. A routing rule can still name \
-         another model; pick again below to change it."
-    );
-    assert_eq!(
-        keyboard_of(&picked),
-        kb(&[
-            &[("deepseek-flash", "rtmodel:opencode-1:0")],
-            &[("• deepseek-v4-pro", "rtmodel:opencode-1:1")],
-            &[("Routing →", "rtroute"), ("Done", "rtdone")]
-        ])
-    );
-    let toast = rig.stub.calls("answerCallbackQuery")[toasts].params.clone();
-    assert_eq!(
-        toast["text"], "OpenCode 1 runs deepseek-v4-pro by default",
-        "{toast}"
-    );
-    let config = config_of();
-    assert_eq!(config["model"], "deepseek/deepseek-v4-pro");
     assert_eq!(
         config["provider"]["deepseek"],
-        json!({"models": {"deepseek-v4-pro": {}}})
+        json!({"models": {"deepseek-flash": {}}})
     );
+    // Nothing about a model is stored or reported for the runtime.
     let state: Value =
         serde_json::from_slice(&std::fs::read(reg.join("opencode-1/state.json")).unwrap()).unwrap();
-    assert_eq!(state["models"], json!({"deepseek": "deepseek-v4-pro"}));
-    wait_for("the model reported", 20, || {
-        rig.srv().get("/api/runtimes")["runtimes"][0]["providers"][0]["model"] == "deepseek-v4-pro"
+    assert!(state.get("models").is_none(), "{state}");
+    wait_for("the provider reported", 20, || {
+        rig.srv().get("/api/runtimes")["runtimes"][0]["providers"][0]["state"].is_string()
     });
+    assert!(
+        rig.srv().get("/api/runtimes")["runtimes"][0]["providers"][0]
+            .get("model")
+            .is_none()
+    );
     assert_eq!(
         std::fs::read_to_string(reg.join("opencode-1/login/DEEPSEEK_API_KEY")).unwrap(),
         GOOD
@@ -5120,26 +5084,18 @@ fn opencode_sets_up_from_telegram_with_a_provider_key() {
         .ok(&["runtimes", "list"])
         .contains("opencode-1 (opencode): ok"));
 
-    // A working OpenRouter key whose model list fails (503): ready on the
-    // row's default model, no pick.
+    // A working OpenRouter key: ready on the row's default model.
     press_on(155, list_tg, "rtlogin:opencode-1:api_key:openrouter");
     let spec = form_of(3);
     submit(156, &spec, or_good);
     let ready = card("OpenCode 1 is ready with OpenRouter (~anthropic/claude-sonnet-latest).");
-    assert!(
-        ready["text"].as_str().unwrap().contains(
-            "\nIts model list didn't load (HTTP 503), so it runs \
-             ~anthropic/claude-sonnet-latest. A routing rule can name another model."
-        ),
-        "{ready}"
-    );
     assert_eq!(
         keyboard_of(&ready),
         kb(&[&[("Routing →", "rtroute"), ("Done", "rtdone")]])
     );
 
     // Other…: any OpenAI-compatible server by its base URL and key, in one
-    // sealed form; its first listed model until the owner picks.
+    // sealed form; no default model, so a rule names one.
     press_on(157, list_tg, "rtkey:opencode-1:other");
     let other = edit_of(&rig, list_tg, 10);
     assert!(
@@ -5173,25 +5129,20 @@ fn opencode_sets_up_from_telegram_with_a_provider_key() {
         "web_app_data": {"data": sealed.text(), "button_text": "Open sealed form"}}}),
     );
     rig.stub.wait_confirmed(159);
-    let ready = card("OpenCode 1 is ready with Other (deepseek-flash).");
+    let ready = card("OpenCode 1 is ready with Other. It has no default model");
     assert_eq!(
-        keyboard_of(&ready)[0],
-        [(
-            "• deepseek-flash".to_string(),
-            "rtmodel:opencode-1:0".to_string()
-        )]
+        keyboard_of(&ready),
+        kb(&[&[("Routing →", "rtroute"), ("Done", "rtdone")]])
     );
     assert_eq!(
         std::fs::read_to_string(reg.join("opencode-1/login/OTHER_BASE_URL")).unwrap(),
         "https://llm.example.test/v1"
     );
+    // Declared in the config only before a run whose rule names its model
+    // (`Runtime::write_config_for`).
     let config = config_of();
-    assert_eq!(
-        config["provider"]["other"],
-        json!({"npm": "@ai-sdk/openai-compatible", "name": "Other", "env": ["OTHER_API_KEY"],
-               "options": {"baseURL": "https://llm.example.test/v1"},
-               "models": {"deepseek-flash": {}}})
-    );
+    assert!(config["provider"]["other"].is_null(), "{config}");
+    assert_eq!(config["model"], "deepseek/deepseek-flash");
 }
 
 /// Claude on another provider from Telegram (store doc
