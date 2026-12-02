@@ -67,6 +67,13 @@ jobs:
         run: cargo test --locked
       - name: Web API types are current
         run: cargo test --locked --features ts --test ts_bindings
+      # install.sh (POSIX sh): shellcheck, then an install of the debug
+      # binary from a local release fixture under dash (no network).
+      - name: Install script
+        run: |
+          shellcheck install.sh scripts/test_install.sh
+          cargo build --locked -p axe-os
+          scripts/test_install.sh target/debug/axe
       # Release gate only (full): the feature variants.
       - name: Clippy (no default features)
         if: inputs.full
