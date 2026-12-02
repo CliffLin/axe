@@ -19,9 +19,9 @@ key or a provider key is billed per use and shows the last 7 days' spend
 from axe's own cost records (`$1.84 this week`, `usage::runtime_spend`);
 Codex shows none. One button per runtime (marked
 `!` when it needs you), *Add runtime* and *Routing →*; with no runtime yet,
-"No runtime yet. Set up Claude, Codex, OpenCode, Pi or Antigravity to start your bots." and
-one button per tool, three a row (*Log in Claude*, *Log in Codex*, *Set up OpenCode*, *Set up Pi*,
-*Antigravity*: a label that would pass 16 characters is the tool's name alone), both from the harness rows
+"No runtime yet. Set up Claude, Codex, Antigravity, OpenCode or Pi to start your bots." and
+one button per tool, three a row (*Log in Claude*, *Log in Codex*, *Antigravity*, *Set up OpenCode*,
+*Set up Pi*: a label that would pass 16 characters is the tool's name alone), both from the harness rows
 (`runtime_views::tools`, `telegram::runtimes_screen`). Every button edits
 the same message in place (`Gateway::runtimes_press`); runtime screens
 never change what a bot or task runs on.
@@ -156,6 +156,14 @@ on the others.
   login is then checked with `agy usage --json`, and the card follows. One
   Google account serves one person's runtimes: Google's terms forbid sharing
   an Antigravity entitlement between users.
+
+One login attempt sends one sealed form: a new form for a runtime's login
+closes the one an earlier attempt left open (`Forms::supersede`), so the
+chat keyboard keeps only the new button. `axe runtimes login <runtime>
+--method device --bot <bot>` from the CLI works like the buttons: the bot
+sends the owner the sign-in link and instructions (and the form, when the
+page shows a code), and the CLI prints the same text, starting with who
+sent it.
 
 **Models.** A runtime stores no model of its own: routing rules choose
 models. A provider login runs its row's default model (`provider.rs`

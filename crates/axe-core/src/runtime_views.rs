@@ -973,7 +973,7 @@ mod tests {
     fn nouns_come_from_the_rows() {
         // The empty state and A3 name tools from the harness rows; runtime
         // is the noun, never "account".
-        assert_eq!(tools(), "Claude, Codex, OpenCode, Pi or Antigravity");
+        assert_eq!(tools(), "Claude, Codex, Antigravity, OpenCode or Pi");
         assert_eq!(add_text(), "Add a runtime\nWhich one?");
         // Claude takes the Anthropic-shaped provider rows: one step for them.
         assert_eq!(other_provider("claude-code"), Some("Other provider…"));

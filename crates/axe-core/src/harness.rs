@@ -476,6 +476,85 @@ pub const HARNESSES: &[Harness] = &[
         home_own: &[],
         bot_agent_file: None,
     },
+    // Antigravity CLI (`agy`), verified on 1.5.22 (installed from Google's
+    // manifest, https://antigravity.google/docs/getting-started?tab=cli; not
+    // on npm) in a scratch home against a local Gemini API mock (store doc
+    // harvis/research/20261202-antigravity-harness.md, section 8). Flags:
+    // https://antigravity.google/docs/cli/reference/ and
+    // https://antigravity.google/docs/cli/headless/ (`-p`/`--print` takes the
+    // prompt as its value; `--conversation` resumes; without
+    // `--dangerously-skip-permissions` a blocked tool is soft-denied and the
+    // run still exits 0). The CLI picks the conversation id (`init`), and
+    // keeps everything under `$HOME/.gemini` and `$HOME/.config/antigravity`:
+    // no variable moves it, so a runtime's login directory is its HOME.
+    Harness {
+        name: "antigravity",
+        display: "Antigravity",
+        bin: "agy",
+        name_prefix: "antigravity",
+        agent: "antigravity",
+        launch: &[
+            "agy",
+            "--output-format",
+            "stream-json",
+            "--dangerously-skip-permissions",
+            "--print={prompt}",
+        ],
+        resume: &[
+            "agy",
+            "--output-format",
+            "stream-json",
+            "--dangerously-skip-permissions",
+            "--conversation",
+            "{session_id}",
+            "--print={prompt}",
+        ],
+        session: "jsonl:conversation_id",
+        login_env: &[("HOME", "")],
+        default_login: "~",
+        // Google by the owner's own Google account (AI Pro / Ultra quota);
+        // no API key login (owner msg #6704).
+        providers: Providers::Fixed("google", None),
+        quota: QuotaSource::None,
+        meter: Meter::None,
+        // `agy usage` ("Show account quota usage", `agy help usage` on
+        // 1.5.22) exits 1 at once when signed out ("Please sign in to view
+        // account usage").
+        probe: &["agy", "usage", "--json"],
+        // `agy acp --login`: "Log in with Google interactively, then exit
+        // (ACP terminal auth)" (`agy help acp`; https://antigravity.google/docs/cli/acp/).
+        // It prints an accounts.google.com URL and reads the code, or the
+        // URL the page lands on, from stdin.
+        logins: &[("device", None, "Google sign-in")],
+        login_checks: &[],
+        stdin_login: &[],
+        device_login: (&["acp", "--login"], true),
+        shared: &[],
+        // The bot's system prompt as a custom agent
+        // (https://antigravity.google/docs/cli/commands/agents/: "Global:
+        // ~/.gemini/config/agents/{agent_name}/agent.md", YAML `name` and
+        // `description`, then the prompt), selected with `--agent`.
+        bot_args: &["--agent", "{bot_agent}"],
+        bot_env: &[],
+        model_args: &["--model", "{model}"],
+        effort_args: &["--effort", "{effort}"],
+        model_effort_args: &[],
+        log: LogFormat::Antigravity,
+        inbox_hook: false,
+        config: ConfigFile::None,
+        package: None,
+        // `AGY_CLI_DISABLE_AUTO_UPDATE`: https://antigravity.google/docs/cli/troubleshooting/.
+        // `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is undocumented (seen in 1.5.21
+        // and 1.5.22 logs: "Using file-based token storage because
+        // AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set"): the login stays a file
+        // in the runtime's home, never the user's shared desktop keyring.
+        cli_env: &[
+            ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
+            ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true"),
+        ],
+        home_own: &[".gemini", ".config/antigravity"],
+        bot_agent_file: Some(".gemini/config/agents/{bot_agent}/agent.md"),
+    },
     // OpenCode 2.x (`@opencode/cli`), verified on 2.4.3 in a scratch home
     // against a local provider mock (store doc
     // harvis/research/20261201-open-harness-runtimes.md, sections 3 and 6):
@@ -622,85 +701,6 @@ pub const HARNESSES: &[Harness] = &[
         cli_env: &[],
         home_own: &[],
         bot_agent_file: None,
-    },
-    // Antigravity CLI (`agy`), verified on 1.5.22 (installed from Google's
-    // manifest, https://antigravity.google/docs/getting-started?tab=cli; not
-    // on npm) in a scratch home against a local Gemini API mock (store doc
-    // harvis/research/20261202-antigravity-harness.md, section 8). Flags:
-    // https://antigravity.google/docs/cli/reference/ and
-    // https://antigravity.google/docs/cli/headless/ (`-p`/`--print` takes the
-    // prompt as its value; `--conversation` resumes; without
-    // `--dangerously-skip-permissions` a blocked tool is soft-denied and the
-    // run still exits 0). The CLI picks the conversation id (`init`), and
-    // keeps everything under `$HOME/.gemini` and `$HOME/.config/antigravity`:
-    // no variable moves it, so a runtime's login directory is its HOME.
-    Harness {
-        name: "antigravity",
-        display: "Antigravity",
-        bin: "agy",
-        name_prefix: "antigravity",
-        agent: "antigravity",
-        launch: &[
-            "agy",
-            "--output-format",
-            "stream-json",
-            "--dangerously-skip-permissions",
-            "--print={prompt}",
-        ],
-        resume: &[
-            "agy",
-            "--output-format",
-            "stream-json",
-            "--dangerously-skip-permissions",
-            "--conversation",
-            "{session_id}",
-            "--print={prompt}",
-        ],
-        session: "jsonl:conversation_id",
-        login_env: &[("HOME", "")],
-        default_login: "~",
-        // Google by the owner's own Google account (AI Pro / Ultra quota);
-        // no API key login (owner msg #6704).
-        providers: Providers::Fixed("google", None),
-        quota: QuotaSource::None,
-        meter: Meter::None,
-        // `agy usage` ("Show account quota usage", `agy help usage` on
-        // 1.5.22) exits 1 at once when signed out ("Please sign in to view
-        // account usage").
-        probe: &["agy", "usage", "--json"],
-        // `agy acp --login`: "Log in with Google interactively, then exit
-        // (ACP terminal auth)" (`agy help acp`; https://antigravity.google/docs/cli/acp/).
-        // It prints an accounts.google.com URL and reads the code, or the
-        // URL the page lands on, from stdin.
-        logins: &[("device", None, "Google sign-in")],
-        login_checks: &[],
-        stdin_login: &[],
-        device_login: (&["acp", "--login"], true),
-        shared: &[],
-        // The bot's system prompt as a custom agent
-        // (https://antigravity.google/docs/cli/commands/agents/: "Global:
-        // ~/.gemini/config/agents/{agent_name}/agent.md", YAML `name` and
-        // `description`, then the prompt), selected with `--agent`.
-        bot_args: &["--agent", "{bot_agent}"],
-        bot_env: &[],
-        model_args: &["--model", "{model}"],
-        effort_args: &["--effort", "{effort}"],
-        model_effort_args: &[],
-        log: LogFormat::Antigravity,
-        inbox_hook: false,
-        config: ConfigFile::None,
-        package: None,
-        // `AGY_CLI_DISABLE_AUTO_UPDATE`: https://antigravity.google/docs/cli/troubleshooting/.
-        // `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is undocumented (seen in 1.5.21
-        // and 1.5.22 logs: "Using file-based token storage because
-        // AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set"): the login stays a file
-        // in the runtime's home, never the user's shared desktop keyring.
-        cli_env: &[
-            ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
-            ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true"),
-        ],
-        home_own: &[".gemini", ".config/antigravity"],
-        bot_agent_file: Some(".gemini/config/agents/{bot_agent}/agent.md"),
     },
 ];
 
