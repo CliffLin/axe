@@ -1818,13 +1818,13 @@ fn owner_commands_are_handled_without_waking_the_bot() {
         let t = axe::remote::epoch();
         axe::schedule::add(&mut conn, &axe::db::Actor::new("t"), "cos", &sched, "w", t).unwrap();
     }
-    let cmds = ["/status", "/stop", "/pause", "/resume", "/reset@cos_bot"];
+    let cmds = ["/status", "/stop", "/pause", "/resume@cos_bot"];
     for (i, c) in cmds.iter().enumerate() {
         rig.stub
             .push(text_msg(100 + i as i64, 200 + i as i64, OWNER, OWNER, c));
     }
-    rig.stub.wait_confirmed(104);
-    wait_for("5 replies", 20, || rig.sent_to(OWNER).len() >= 5);
+    rig.stub.wait_confirmed(103);
+    wait_for("4 replies", 20, || rig.sent_to(OWNER).len() >= 4);
     let replies: Vec<String> = rig
         .sent_to(OWNER)
         .iter()
@@ -1845,17 +1845,12 @@ fn owner_commands_are_handled_without_waking_the_bot() {
     assert!(replies[1].contains("stopping the live run"));
     assert!(replies[2].starts_with("paused"));
     assert_eq!(replies[3], "resumed");
-    assert!(
-        replies[4].contains("has a live run; stop it first"),
-        "{}",
-        replies[4]
-    );
     let replied_to: Vec<i64> = rig
         .sent_to(OWNER)
         .iter()
         .map(|p| p["reply_parameters"]["message_id"].as_i64().unwrap())
         .collect();
-    assert_eq!(replied_to, [200, 201, 202, 203, 204]);
+    assert_eq!(replied_to, [200, 201, 202, 203]);
 
     assert!(
         rig.inbound().is_empty(),
@@ -1897,7 +1892,6 @@ fn owner_commands_are_handled_without_waking_the_bot() {
             r#"{"command":"stop"}"#,
             r#"{"command":"pause"}"#,
             r#"{"command":"resume"}"#,
-            r#"{"command":"reset"}"#,
         ]
     );
     assert!(
@@ -1905,7 +1899,7 @@ fn owner_commands_are_handled_without_waking_the_bot() {
         "commands are answered, not acked"
     );
     // Replies are part of the conversation history.
-    assert_eq!(rig.messages().len(), 5);
+    assert_eq!(rig.messages().len(), 4);
 }
 
 #[test]
@@ -6148,14 +6142,14 @@ fn command_menu_lists_the_routed_commands_for_the_owner_only() {
         .iter()
         .map(|(c, _)| *c)
         .collect();
-    assert_eq!(names.len(), 13, "{names:?}");
+    assert_eq!(names.len(), 12, "{names:?}");
     for c in [
         "runtimes", "node", "cost", "goals", "services", "routines", "board",
     ] {
         assert!(names.contains(&c), "{c} in {names:?}");
     }
-    // Retired (owner msg #5897).
-    for c in ["tasks", "task", "wake"] {
+    // Retired (owner msgs #5897, #6598).
+    for c in ["tasks", "task", "wake", "reset"] {
         assert!(!names.contains(&c), "{c} in {names:?}");
     }
 
@@ -6176,6 +6170,28 @@ fn command_menu_lists_the_routed_commands_for_the_owner_only() {
     });
     assert!(rig.inbound().is_empty(), "{:?}", rig.inbound());
     assert!(rig.message_wakes().is_empty());
+
+    // A retired command, like any unknown one, is a plain message to the
+    // bot: stored and waking it, with no command reply and no bot change.
+    let replies = rig.sent_to(OWNER).len();
+    rig.stub.push(text_msg(400, 500, OWNER, OWNER, "/reset"));
+    rig.stub.wait_confirmed(400);
+    wait_for("/reset stored", 20, || !rig.inbound().is_empty());
+    let texts: Vec<String> = rig.inbound().into_iter().map(|m| m.2).collect();
+    assert_eq!(texts, ["/reset"]);
+    wait_for("/reset wakes the bot", 20, || {
+        !rig.message_wakes().is_empty()
+    });
+    assert_eq!(rig.sent_to(OWNER).len(), replies, "no command reply");
+    let resets: i64 = rig
+        .db()
+        .query_row(
+            "SELECT COUNT(*) FROM bot_events WHERE kind='reset'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(resets, 0);
 }
 
 /// `/web` (task 2133): off by default, it is not in the `/` menu and says
@@ -6649,12 +6665,12 @@ fn owner_commands_and_their_api_twins_record_the_same_actions() {
     let tg = Rig::new();
     live_run(&tg);
     let tg_from = last_event(&tg);
-    for (i, c) in ["/stop", "/pause", "/resume", "/reset"].iter().enumerate() {
+    for (i, c) in ["/stop", "/pause", "/resume"].iter().enumerate() {
         tg.stub
             .push(text_msg(100 + i as i64, 200 + i as i64, OWNER, OWNER, c));
     }
-    tg.stub.wait_confirmed(103);
-    wait_for("4 replies", 20, || tg.sent_to(OWNER).len() >= 4);
+    tg.stub.wait_confirmed(102);
+    wait_for("3 replies", 20, || tg.sent_to(OWNER).len() >= 3);
     // The API.
     let api = Rig::new();
     live_run(&api);
@@ -6663,10 +6679,7 @@ fn owner_commands_and_their_api_twins_record_the_same_actions() {
         &["bot", "stop", "cos"][..],
         &["bot", "pause", "cos"],
         &["bot", "resume", "cos"],
-        &["bot", "reset", "cos"],
     ] {
-        // Like Telegram, a refused action (reset with a live run) is an
-        // answer, not a change.
         let _ = api.srv().run(a);
     }
     let want = owner_trace(&api, api_from);

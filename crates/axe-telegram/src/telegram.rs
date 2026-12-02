@@ -71,7 +71,7 @@ const UPDATE_ATTEMPTS: u32 = 3;
 /// is 1-32 lowercase letters, digits and underscores; the description 1-256
 /// characters. `/web` is listed only with `[telegram] web_login`
 /// ([`WEB_COMMAND`]).
-pub const OWNER_COMMANDS: [(&str, &str); 13] = [
+pub const OWNER_COMMANDS: [(&str, &str); 12] = [
     (
         "status",
         "This bot: state, live run, wakes, services, schedules",
@@ -90,7 +90,6 @@ pub const OWNER_COMMANDS: [(&str, &str); 13] = [
     ("stop", "Stop the live run; queued wakes are kept"),
     ("pause", "Pause: no new wakes, stop the live run"),
     ("resume", "Resume a paused bot"),
-    ("reset", "Clear the session; the next run starts fresh"),
     ("runtimes", "Runtimes, their logins, and routing"),
     (
         "board",
@@ -2541,7 +2540,7 @@ impl Gateway {
     }
 
     /// `/status`, `/node`, `/cost`, `/goals`, `/services`, `/routines`,
-    /// `/stop`, `/pause`, `/resume`, `/reset`, `/runtimes`, `/board`, `/web`:
+    /// `/stop`, `/pause`, `/resume`, `/runtimes`, `/board`, `/web`:
     /// handled here, never waking the bot, so they
     /// work with no agent runtime logged in. The reply is recorded.
     #[allow(clippy::too_many_arguments)]
@@ -2587,9 +2586,6 @@ impl Gateway {
                 "resume" => store
                     .bot_change(actor, &b.name(), "resume")
                     .map(|_| "resumed".to_string()),
-                "reset" => store
-                    .bot_change(actor, &b.name(), "reset")
-                    .map(|_| "session cleared; the next run starts fresh".to_string()),
                 "board" => {
                     self.board_command(b, store, actor, chat, m["message_thread_id"].as_i64(), arg)
                 }
