@@ -1515,6 +1515,102 @@ fn claude_code_on_a_provider_is_priced_from_the_table() {
     assert_eq!(both.models["deepseek/deepseek-flash"].input, 15);
 }
 
+/// Claude Code on OpenRouter: the model has no table row and Claude's own
+/// figure is not trusted, so the node prices it at OpenRouter's own price
+/// (`provider::ModelPrices`); each resumed run's delta keeps its share.
+#[test]
+fn claude_code_on_openrouter_is_priced_at_openrouters_price() {
+    let m = "openrouter/deepseek/deepseek-v4.1-flash";
+    // OpenRouter's `data.pricing` for the model on 20261202: no cache write.
+    let price = usage::catalog_price(&json!({
+        "prompt": "0.000000051", "completion": "0.000000567",
+        "input_cache_read": "0.000000018"
+    }))
+    .unwrap();
+    let per_m = (0.051, 0.018, 0.051, 0.567);
+    let mut asked = vec![];
+    let run = |input: i64, asked: &mut Vec<String>| {
+        known("s", &[("deepseek/deepseek-v4.1-flash", totals(input, 0.0))])
+            .on_provider(Some("openrouter"))
+            .priced_by(Some("openrouter"), |k| {
+                asked.push(k.to_string());
+                Some(price)
+            })
+    };
+    let (u1, u2) = (run(10_000, &mut asked), run(30_000, &mut asked));
+    assert_eq!(asked, [m, m]);
+    let (_d, c) = open();
+    seed_runs(&c, 2);
+    started(&c, 1, "2026-12-01T07:00:00Z");
+    started(&c, 2, "2026-12-01T08:00:00Z");
+    record(&c, 1, &u1);
+    record(&c, 2, &u2);
+    near(row(&c, 1, m).2, priced(&totals(10_000, 0.0), per_m));
+    near(row(&c, 2, m).2, priced(&totals(20_000, 0.0), per_m));
+    assert!(row(&c, 1, m).2.unwrap() > 0.0);
+
+    // A table row, a trusted figure and another provider are never looked up.
+    let mut asked = 0;
+    let other = known(
+        "t",
+        &[
+            ("deepseek-flash", totals(10, 0.0)),
+            ("deepseek/deepseek-v4-pro", totals(10, 0.0)),
+        ],
+    )
+    .on_provider(Some("deepseek"))
+    .priced_by(Some("deepseek"), |_| {
+        asked += 1;
+        None
+    });
+    let mine = known("t", &[("anthropic/claude-opus-5.5", totals(10, 0.3))])
+        .on_provider(Some("openrouter"))
+        .priced_by(Some("openrouter"), |_| {
+            asked += 1;
+            None
+        });
+    let none = known("t", &[("claude-opus-5-5", totals(10, 0.0))]).priced_by(None, |_| {
+        asked += 1;
+        None
+    });
+    assert_eq!(asked, 0);
+    assert_eq!(other.models["deepseek/deepseek-flash"].cost, 0.0);
+    assert_eq!(
+        mine.models["openrouter/anthropic/claude-opus-5.5"].cost,
+        0.3
+    );
+    assert_eq!(none.models["claude-opus-5-5"].cost, 0.0);
+    // No price found: the tokens stay, at $0 as before.
+    let unpriced = known("t", &[("x/y", totals(10, 0.0))])
+        .on_provider(Some("openrouter"))
+        .priced_by(Some("openrouter"), |_| None);
+    assert_eq!(unpriced.models["openrouter/x/y"].cost, 0.0);
+}
+
+#[test]
+fn a_catalog_price_is_per_token_in_usd() {
+    let p = usage::catalog_price(&json!({
+        "prompt": "0.000004", "completion": "0.00002",
+        "input_cache_read": "0.0000002", "input_cache_write": "0.000005",
+        "overrides": [{"min_prompt_tokens": 200000, "prompt": "0.000008"}]
+    }))
+    .unwrap();
+    let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} != {b}");
+    close(p.input, 4.0);
+    close(p.output, 20.0);
+    close(p.cached, 0.2);
+    close(p.cache_write, 5.0);
+    // Free, missing or negative ("-1": a router with no fixed price).
+    assert_eq!(
+        usage::catalog_price(&json!({"prompt": "0", "completion": "0"}))
+            .map(|p| p.input + p.output),
+        Some(0.0)
+    );
+    assert!(usage::catalog_price(&json!({"prompt": "-1", "completion": "-1"})).is_none());
+    assert!(usage::catalog_price(&json!({"prompt": "0.1"})).is_none());
+    assert!(usage::catalog_price(&Value::Null).is_none());
+}
+
 #[test]
 fn claude_list_cost_is_trusted_and_others_are_not() {
     let d = tempfile::tempdir().unwrap();

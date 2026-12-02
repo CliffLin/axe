@@ -75,12 +75,18 @@ at the window its run started in. A Claude run's cost is the `costUSD` that
 Claude Code reports when it priced the model from its list
 (`costBasis: "list"`); a figure it made up for a model it does not know
 counts as none. A run on a provider's login (Claude Code on DeepSeek) records
-its models as `provider/model`, without Claude Code's `[1m]` suffix. A Codex
+its models as `provider/model`, without Claude Code's `[1m]` suffix. A model
+on such a login with neither figure nor table row is priced by the node at
+its provider's own public price when the row has a price lookup
+(`Provider::model_price`; OpenRouter's `GET /api/v1/model/<id>`, kept an
+hour): its default-conditions price, without per-request overrides such as
+long-prompt tiers. A Codex
 run's tokens come from the running total in `codex exec --json`. Its model
 comes from the Codex session transcript in the runtime's login directory. Its
 cost is estimated from the table's OpenAI Standard API prices
 (`usage::openai_price`). Neither Claude's nor Codex's figure is what a
-subscription plan bills. A model with no figure and no table row keeps its
+subscription plan bills. A model with no figure, no table row and no
+provider price (the lookup failed or the provider has none) keeps its
 tokens at $0; a Codex run whose transcript is gone does so under the model
 `codex`. `axe usage backfill` reads Codex transcripts from the node's
 runtimes. An OpenCode run's tokens and cost are the sum of its

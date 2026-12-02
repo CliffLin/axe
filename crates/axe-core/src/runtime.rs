@@ -197,8 +197,9 @@ impl Default for Health {
 }
 
 /// Sends provider key checks to `http://host:port` + each check's path
-/// instead of the provider ([`Registry::with_key_check_base`]): a node in a
-/// test or scratch run against a local provider mock.
+/// instead of the provider ([`Registry::with_key_check_base`]), and its
+/// model price lookups too (`provider::ModelPrices`): a node in a test or
+/// scratch run against a local provider mock.
 pub const KEY_CHECK_BASE_ENV: &str = "AXE_KEY_CHECK_BASE";
 
 /// The node's registry as its main loop last saw it (`managed`, runtimes),
@@ -348,8 +349,9 @@ fn base_url_file(p: &crate::provider::Provider) -> &'static str {
 /// Anthropic-Messages endpoint with `key` as a bearer token, and those it
 /// must not see: an Anthropic key would be sent along to the provider
 /// (`x-api-key`), and a setup token would be read ahead of the login dir.
-/// `url` is `Other…`'s base URL; it has no tier models, so a rule names
-/// its model ([`tier_env`]).
+/// A run no rule names a model for runs the row's `default_model`
+/// (`ANTHROPIC_MODEL`). `url` is `Other…`'s base URL; it has no default or
+/// tier models, so a rule names its model ([`tier_env`]).
 fn anthropic_env(p: &crate::provider::Provider, key: String, url: Option<String>) -> LoginEnv {
     let mut set = vec![
         (
@@ -363,6 +365,12 @@ fn anthropic_env(p: &crate::provider::Provider, key: String, url: Option<String>
         ("ANTHROPIC_API_KEY", String::new()),
         ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1".into()),
     ];
+    // The row's default model when no rule names one (`--model` wins over
+    // it): Claude Code's own default is its Opus alias, which on OpenRouter
+    // is the row's Opus tier.
+    if !p.default_model.is_empty() {
+        set.push(("ANTHROPIC_MODEL", p.default_model.to_string()));
+    }
     if let Some(m) = &p.claude_models {
         set.extend([
             ("ANTHROPIC_DEFAULT_OPUS_MODEL", m.opus.to_string()),
@@ -2617,6 +2625,8 @@ exit 2
         assert_eq!(get("ANTHROPIC_DEFAULT_HAIKU_MODEL"), Some("deepseek-flash"));
         assert_eq!(get("CLAUDE_CODE_SUBAGENT_MODEL"), Some("deepseek-flash"));
         assert_eq!(get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"), Some("1"));
+        // No rule naming a model: the row's default, not Claude's Opus.
+        assert_eq!(get("ANTHROPIC_MODEL"), Some("deepseek-flash"));
         assert_eq!(get("DEEPSEEK_API_KEY"), None);
         assert_eq!(get("CLAUDE_CODE_OAUTH_TOKEN"), None);
         assert!(remove.contains(&"CLAUDE_CODE_OAUTH_TOKEN"), "{remove:?}");
@@ -2628,6 +2638,7 @@ exit 2
         let (set, _) = rt.env();
         assert!(set.contains(&("ANTHROPIC_BASE_URL", "https://openrouter.ai/api".into())));
         assert!(set.contains(&("ANTHROPIC_AUTH_TOKEN", or.clone())));
+        assert!(set.contains(&("ANTHROPIC_MODEL", "~anthropic/claude-sonnet-latest".into())));
         const KEY: &str = "sk-ant-api03-dummy1xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx";
         rt.login(&cfg, "api_key", None, KEY).unwrap();
         assert!(!login.join("OPENROUTER_API_KEY").exists());

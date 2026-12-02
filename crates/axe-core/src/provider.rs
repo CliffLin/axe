@@ -72,6 +72,11 @@ pub struct Provider {
     pub claude_models: Option<ClaudeModels>,
     /// Where people get a key.
     pub console: &'static str,
+    /// The provider's public price of one model: this URL with the model
+    /// appended, answered without a key ([`model_price`]). For a model the
+    /// run's tool does not price and axe's table has no row for
+    /// (`usage::PRICES`): Claude Code on OpenRouter.
+    pub model_price: Option<&'static str>,
 }
 
 pub const PROVIDERS: &[Provider] = &[
@@ -101,6 +106,7 @@ pub const PROVIDERS: &[Provider] = &[
             subagent: "deepseek-flash",
         }),
         console: "platform.deepseek.com",
+        model_price: None,
     },
     // https://openrouter.ai/docs/api-reference/api-keys/get-current-key
     // (GET /api/v1/key, bearer; 401 on a wrong key; `/api/v1/models` is a
@@ -129,6 +135,9 @@ pub const PROVIDERS: &[Provider] = &[
             subagent: "~anthropic/claude-opus-latest[1m]",
         }),
         console: "openrouter.ai/keys",
+        // https://openrouter.ai/docs/guides/overview/models: `data.pricing`
+        // in USD per token as strings, "0" free; public (no key, 20261202).
+        model_price: Some("https://openrouter.ai/api/v1/model/"),
     },
     // https://developers.openai.com/api/reference/resources/models/methods/list
     // (GET /v1/models, bearer; `data[]` of `{id, object, created,
@@ -153,6 +162,7 @@ pub const PROVIDERS: &[Provider] = &[
         anthropic_url: None,
         claude_models: None,
         console: "platform.openai.com/api-keys",
+        model_price: None,
     },
     // https://platform.claude.com/docs/en/api/models-list (GET /v1/models,
     // `limit` 1 to 1000, newest first; `data[]` of `{id, display_name,
@@ -180,6 +190,7 @@ pub const PROVIDERS: &[Provider] = &[
         anthropic_url: None,
         claude_models: None,
         console: "platform.claude.com/settings/keys",
+        model_price: None,
     },
     // https://aistudio.google.com/api-reference/models/list-models (GET
     // /v1beta/models, `pageSize` up to 1000; `models[]` of `{name:
@@ -205,6 +216,7 @@ pub const PROVIDERS: &[Provider] = &[
         anthropic_url: None,
         claude_models: None,
         console: "aistudio.google.com/apikey",
+        model_price: None,
     },
     // Any OpenAI-compatible server (`Other…`): the owner gives its base URL
     // with the key. Its key check is OpenAI's list models call on that URL
@@ -227,6 +239,7 @@ pub const PROVIDERS: &[Provider] = &[
         anthropic_url: None,
         claude_models: None,
         console: "",
+        model_price: None,
     },
 ];
 
@@ -257,6 +270,7 @@ const TEST_PROVIDERS: &[Provider] = &[
         anthropic_url: None,
         claude_models: None,
         console: "acme.test",
+        model_price: None,
     },
     Provider {
         id: "acme2",
@@ -274,6 +288,7 @@ const TEST_PROVIDERS: &[Provider] = &[
         anthropic_url: None,
         claude_models: None,
         console: "acme2.test",
+        model_price: None,
     },
 ];
 
@@ -477,6 +492,73 @@ pub fn check_key(call: &Call, key: &str, timeout: Duration) -> KeyCheck {
     }
 }
 
+/// How long a price lookup may take: it runs as a run's usage is read.
+pub const MODEL_PRICE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Provider `p`'s public price of `model` now ([`Provider::model_price`]),
+/// its URL's scheme and host on `base` when set (a mock). `Ok(None)`: the
+/// row has no price lookup, or the answer holds no usable price.
+pub fn model_price(
+    p: &Provider,
+    model: &str,
+    base: Option<&str>,
+) -> Result<Option<crate::usage::Price>, String> {
+    let Some(prefix) = p.model_price else {
+        return Ok(None);
+    };
+    let mut url = format!("{prefix}{model}");
+    if let Some(b) = base {
+        url = on_base(b, &url);
+    }
+    let agent = ureq::AgentBuilder::new()
+        .timeout(MODEL_PRICE_TIMEOUT)
+        .redirects(0)
+        .build();
+    let body: serde_json::Value = match agent.get(&url).set("Accept", "application/json").call() {
+        Ok(r) => r.into_json().map_err(|e| format!("{url}: {e}"))?,
+        Err(ureq::Error::Status(404, _)) => return Ok(None),
+        Err(e) => return Err(format!("{url}: {e}")),
+    };
+    Ok(crate::usage::catalog_price(&body["data"]["pricing"]))
+}
+
+/// A node's provider price lookups ([`model_price`]), kept an hour (ten
+/// minutes when the lookup failed), so a busy node asks once per model.
+#[derive(Default)]
+pub struct ModelPrices {
+    base: Option<String>,
+    seen: std::collections::HashMap<String, (std::time::Instant, Option<crate::usage::Price>)>,
+}
+
+impl ModelPrices {
+    /// Lookups go to `base` (`AXE_KEY_CHECK_BASE`, a provider mock) when set.
+    pub fn new(base: Option<String>) -> ModelPrices {
+        ModelPrices {
+            base: base.map(|b| b.trim_end_matches('/').to_string()),
+            ..Default::default()
+        }
+    }
+
+    /// `provider/model`'s price now, from its provider's lookup.
+    pub fn price(&mut self, key: &str) -> Option<crate::usage::Price> {
+        let (id, model) = key.split_once('/')?;
+        let p = get(id).filter(|p| p.model_price.is_some())?;
+        if let Some((at, price)) = self.seen.get(key) {
+            let ttl = if price.is_some() { 3600 } else { 600 };
+            if at.elapsed() < Duration::from_secs(ttl) {
+                return *price;
+            }
+        }
+        let price = model_price(p, model, self.base.as_deref()).unwrap_or_else(|e| {
+            eprintln!("axe node: no {} price for {model}: {e}", p.label);
+            None
+        });
+        self.seen
+            .insert(key.to_string(), (std::time::Instant::now(), price));
+        price
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -531,6 +613,47 @@ pub(crate) mod tests {
             }
         });
         (base, rx)
+    }
+
+    /// The price lookup asks OpenRouter's public model URL without a key,
+    /// once per model an hour; a row without one is never asked.
+    #[test]
+    fn a_model_price_is_looked_up_once_without_a_key() {
+        // The mock answers requests carrying the lookup's Accept header.
+        let (base, rx) = mock_with("application/json", |line| {
+            let body = match line.contains("/api/v1/model/deepseek/deepseek-v4.1-flash ") {
+                true => {
+                    r#"{"data":{"id":"deepseek/deepseek-v4.1-flash","pricing":{"prompt":"0.000000051","completion":"0.000000567","input_cache_read":"0.000000018"}}}"#
+                }
+                false => r#"{"error":{"code":404}}"#,
+            };
+            (
+                if body.contains("error") { 404 } else { 200 },
+                body.to_string(),
+            )
+        });
+        let mut prices = ModelPrices::new(Some(base));
+        let p = prices
+            .price("openrouter/deepseek/deepseek-v4.1-flash")
+            .unwrap();
+        assert!((p.input - 0.051).abs() < 1e-9 && (p.output - 0.567).abs() < 1e-9);
+        assert!((p.cached - 0.018).abs() < 1e-9 && (p.cache_write - 0.051).abs() < 1e-9);
+        let head = rx.recv().unwrap();
+        assert!(
+            head.starts_with("GET /api/v1/model/deepseek/deepseek-v4.1-flash HTTP"),
+            "{head}"
+        );
+        assert!(!head.to_lowercase().contains("authorization"), "{head}");
+        // Kept: no second request.
+        assert_eq!(
+            prices.price("openrouter/deepseek/deepseek-v4.1-flash"),
+            Some(p)
+        );
+        assert!(prices.price("openrouter/acme/none").is_none());
+        assert!(rx.recv().unwrap().contains("/acme/none"));
+        assert!(prices.price("deepseek/deepseek-flash").is_none());
+        assert!(prices.price("openrouter/acme/none").is_none());
+        assert!(rx.recv_timeout(Duration::from_millis(200)).is_err());
     }
 
     #[test]
