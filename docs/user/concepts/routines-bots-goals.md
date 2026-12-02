@@ -70,8 +70,9 @@ are an escalation's class (`axe task escalate --class`) and a task's workload.
 
 Run usage comes from the run log. A run's cost is the tool's own figure
 first, else axe's price table (`usage::PRICES`), keyed `provider/model` with
-time windows such as DeepSeek's peak hours: each run's new tokens are priced
-at the window its run started in. A Claude run's cost is the `costUSD` that
+time windows such as DeepSeek's peak hours and announced price changes
+such as Gemini 3.8 Flash's on 2027-01-01: each run's new tokens are priced
+at the price in force when its run started. A Claude run's cost is the `costUSD` that
 Claude Code reports when it priced the model from its list
 (`costBasis: "list"`); a figure it made up for a model it does not know
 counts as none. A run on a provider's login (Claude Code on DeepSeek) records

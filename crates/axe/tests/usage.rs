@@ -1424,6 +1424,72 @@ fn the_price_table_prices_by_provider_model_and_time_window() {
     assert_eq!(usage::openai_price("gpt-6-astra").unwrap().input, 10.0);
 }
 
+/// Gemini API Standard prices (aistudio.google.com/docs/pricing, 2026-12-02),
+/// the Flash rows doubling from 2027-01-01 as announced; an `agy` slug or
+/// label is priced as its Gemini API model.
+#[test]
+fn gemini_models_are_priced_from_googles_table() {
+    let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp();
+    let p = |k: &str, t: &str| {
+        let p = usage::price_at(k, at(t)).unwrap();
+        (p.input, p.cached, p.cache_write, p.output)
+    };
+    let now = "2026-12-02T00:00:00Z";
+    assert_eq!(p("google/gemini-4-neon", now), (3.00, 0.15, 3.00, 15.00));
+    assert_eq!(p("google/gemini-4-carbon", now), (4.00, 0.20, 4.00, 20.00));
+    assert_eq!(
+        p("google/gemini-4-hydrogen", now),
+        (1.50, 0.075, 1.50, 7.50)
+    );
+    assert_eq!(
+        p("google/gemini-3.5-flash-lite", now),
+        (0.30, 0.03, 0.30, 2.50)
+    );
+    for m in ["google/gemini-3.8-flash", "google/gemini-3.6-flash"] {
+        assert_eq!(p(m, "2026-12-31T23:59:59Z"), (0.75, 0.075, 0.75, 3.75));
+        assert_eq!(p(m, "2027-01-01T00:00:00Z"), (1.50, 0.15, 1.50, 7.50));
+    }
+    // The Gemini 4 rows keep one price.
+    assert_eq!(
+        p("google/gemini-4-neon", "2027-06-01T00:00:00Z"),
+        p("google/gemini-4-neon", now)
+    );
+    for (slug, key) in [
+        ("gemini-4-neon-high", "google/gemini-4-neon"),
+        ("gemini-4-hydrogen-xhigh", "google/gemini-4-hydrogen"),
+        ("gemini-3.8-flash-low", "google/gemini-3.8-flash"),
+        ("gemini-3.8-flash", "google/gemini-3.8-flash"),
+        ("Gemini 4 Neon (High)", "google/gemini-4-neon"),
+        ("Gemini 4 Hydrogen", "google/gemini-4-hydrogen"),
+        (
+            "gemini-pro-orchestrator-neon",
+            "google/gemini-pro-orchestrator-neon",
+        ),
+    ] {
+        assert_eq!(usage::antigravity_model(slug), key, "{slug}");
+    }
+    assert!(usage::price_at("google/gemini-pro-orchestrator-neon", 0).is_none());
+}
+
+/// An Antigravity run is priced by hand from its steps' tokens: input
+/// without the cached ones, cached reads, output with thinking.
+#[test]
+fn an_antigravity_run_is_priced_as_its_gemini_model() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/antigravity");
+    let u = usage::parse_antigravity(std::path::Path::new(&format!(
+        "{dir}/antigravity-run.jsonl"
+    )));
+    let (model, t) = u.models.iter().next().unwrap();
+    assert_eq!(model, "google/gemini-3.8-flash");
+    let (_d, c) = open();
+    seed_runs(&c, 1);
+    started(&c, 1, "2026-12-02T23:00:00Z");
+    record(&c, 1, &u);
+    let want = (t.input as f64 * 0.75 + t.cache_read as f64 * 0.075 + t.output as f64 * 3.75) / 1e6;
+    assert!(want > 0.0);
+    near(row(&c, 1, model).2, want);
+}
+
 #[test]
 fn a_model_with_no_tool_cost_is_priced_per_run_at_its_own_window() {
     let (_d, c) = open();
