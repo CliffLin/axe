@@ -505,9 +505,19 @@ n: number, cpu_avg: number | null, cpu_max: number | null, mem_used_avg: number 
 
 export type NodeSample = { at: number, 
 /**
- * Busy CPU percent since the previous sample; null on the first.
+ * Busy CPU percent of `cpu_cores` since the previous sample; null on
+ * the first.
  */
-cpu_percent: number | null, mem_used_bytes: number | null, mem_total_bytes: number | null, load1: number | null, load5: number | null, load15: number | null, 
+cpu_percent: number | null, 
+/**
+ * CPU capacity in cores: a cgroup CPU limit, else the host's online
+ * CPUs. Null from an older node.
+ */
+cpu_cores: number | null, 
+/**
+ * Cores in use since the previous sample; null on the first.
+ */
+cpu_used_cores: number | null, mem_used_bytes: number | null, mem_total_bytes: number | null, load1: number | null, load5: number | null, load15: number | null, 
 /**
  * Free and total bytes of the run workspaces' filesystem (`disk_path`).
  */

@@ -60,6 +60,8 @@ export function nodeSeries(range: string, now: number) {
     current: {
       at: now - 7,
       cpu_percent: 23.4,
+      cpu_cores: 8,
+      cpu_used_cores: 1.87,
       mem_used_bytes: 6.2 * GIB,
       mem_total_bytes: 16 * GIB,
       load1: 1.2,
