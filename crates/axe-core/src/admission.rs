@@ -19,6 +19,11 @@
 //! if it had been constrained, so it must reach its resume threshold. Admission
 //! is open only while every signal is clear.
 //!
+//! A node that started less than `cpu_window_seconds` ago has no CPU window
+//! yet: that unknown is reported as "node restarting", not as pressure, and the
+//! status carries `restarting` while it is the only cause (the server's pause
+//! wake ignores it, see `watch_pause`).
+//!
 //! Bot runs are not held by that pause. They stop only at a hard floor derived
 //! from the same thresholds: disk or memory below half its pause threshold, or
 //! unreadable. CPU never holds bots, and the floor has no hysteresis.
@@ -197,6 +202,9 @@ pub struct Status {
     pub admitting: bool,
     /// Why new sessions are paused; null while admitting.
     pub reason: Option<String>,
+    /// True while the only cause of the pause is the CPU window of a node
+    /// that just started ("node restarting"): not a pressure pause.
+    pub restarting: bool,
     /// Whether new bot runs may start (the hard floor, see the module docs).
     pub bots_admitting: bool,
     /// Why bot runs are held at the floor; null while admitting bots.
@@ -221,6 +229,7 @@ pub fn handle(resources: Option<&Resources>) -> Handle {
             enabled: false,
             admitting: true,
             reason: None,
+            restarting: false,
             bots_admitting: true,
             bots_reason: None,
             checked_at: None,
@@ -231,6 +240,7 @@ pub fn handle(resources: Option<&Resources>) -> Handle {
             enabled: true,
             admitting: false,
             reason: Some("not sampled yet".into()),
+            restarting: false,
             bots_admitting: false,
             bots_reason: Some("not sampled yet".into()),
             checked_at: None,
@@ -260,6 +270,7 @@ pub fn view(h: &Handle) -> Value {
             );
             status.admitting = false;
             status.reason = Some(stale.clone());
+            status.restarting = false;
             status.bots_admitting = false;
             status.bots_reason = Some(stale);
         }
@@ -301,6 +312,7 @@ pub fn reported(report: Option<&(Value, Instant)>) -> Value {
         let why = json!(format!("unknown: dispatcher last reported {since}s ago"));
         v["admitting"] = Value::Null;
         v["reason"] = why.clone();
+        v["restarting"] = json!(false);
         if bots {
             v["bots_admitting"] = Value::Null;
             v["bots_reason"] = why;
@@ -312,6 +324,7 @@ pub fn reported(report: Option<&(Value, Instant)>) -> Value {
                 let why = json!(format!("status stale: dispatcher last checked {age}s ago"));
                 v["admitting"] = json!(false);
                 v["reason"] = why.clone();
+                v["restarting"] = json!(false);
                 if bots {
                     v["bots_admitting"] = json!(false);
                     v["bots_reason"] = why;
@@ -523,6 +536,11 @@ impl Gate {
         let was = self.admitting;
         self.admitting = self.signals.iter().all(|s| s.level == Level::Clear);
         let reason = (!self.admitting).then(|| self.reason());
+        let restarting = !self.admitting
+            && self
+                .signals
+                .iter()
+                .all(|s| s.level == Level::Clear || self.restarting(s));
         let floor_was = self.bot_floor.is_none();
         self.bot_floor = self.floor_reason();
         for line in changes {
@@ -540,7 +558,13 @@ impl Gate {
                 None => (self.emit)("axe admission: admitting bot runs"),
             }
         }
-        self.publish(reason);
+        self.publish(reason, restarting);
+    }
+
+    /// Whether `s` is unknown only because the node started less than a CPU
+    /// window ago.
+    fn restarting(&self, s: &Signal) -> bool {
+        s.kind == Kind::Cpu && s.level == Level::Unknown && self.warming_up()
     }
 
     /// Why bot runs are held: disk or memory unreadable, or below half its
@@ -605,16 +629,27 @@ impl Gate {
         self.signals
             .iter()
             .filter(|s| s.level != Level::Clear)
-            .map(|s| describe(&self.cfg, s, &self.path))
+            .map(|s| {
+                if self.restarting(s) {
+                    format!(
+                        "node restarting: cpu window warming up ({} of {} s)",
+                        self.clock.now().saturating_sub(self.started).as_secs(),
+                        self.cfg.cpu_window_seconds
+                    )
+                } else {
+                    describe(&self.cfg, s, &self.path)
+                }
+            })
             .collect::<Vec<_>>()
             .join("; ")
     }
 
-    fn publish(&self, reason: Option<String>) {
+    fn publish(&self, reason: Option<String>, restarting: bool) {
         let status = Status {
             enabled: true,
             admitting: self.admitting,
             reason,
+            restarting,
             bots_admitting: self.bot_floor.is_none(),
             bots_reason: self.bot_floor.clone(),
             checked_at: Some(crate::db::now()),
@@ -929,7 +964,8 @@ pub fn remove_hold(path: &Path) -> Result<bool> {
 }
 
 /// Applies a hold to an admission view: `admitting` goes false with the hold
-/// first in `reason`; bot fields are untouched. Always sets `hold`.
+/// first in `reason` (so it is no longer a restart-only pause); bot fields
+/// are untouched. Always sets `hold`.
 pub fn apply_hold(view: &mut Value, hold: &HoldState) {
     view["hold"] = hold.json();
     if let Some(why) = hold.reason() {
@@ -942,5 +978,6 @@ pub fn apply_hold(view: &mut Value, hold: &HoldState) {
         };
         view["admitting"] = json!(false);
         view["reason"] = json!(reason);
+        view["restarting"] = json!(false);
     }
 }

@@ -66,6 +66,27 @@ impl NoPick {
     }
 }
 
+/// The admission reason while the node drains (SIGUSR1).
+fn drain_reason(unit: Option<&str>, since: &str) -> String {
+    match unit {
+        Some(u) => format!("node draining for a restart ({u}) since {since}"),
+        None => format!("node draining for a restart since {since}"),
+    }
+}
+
+/// This process's systemd unit (`axe-node.service`), from the last component
+/// of its cgroup v2 path; `None` outside a service.
+fn node_unit() -> Option<String> {
+    let text = std::fs::read_to_string("/proc/self/cgroup").ok()?;
+    unit_of_cgroup(&text)
+}
+
+fn unit_of_cgroup(text: &str) -> Option<String> {
+    let path = text.lines().find_map(|l| l.strip_prefix("0::"))?;
+    let last = path.trim_end().rsplit('/').next()?;
+    last.ends_with(".service").then(|| last.to_string())
+}
+
 fn now_unix() -> i64 {
     time::OffsetDateTime::now_utc().unix_timestamp()
 }
@@ -188,6 +209,8 @@ pub struct Dispatcher {
     /// The server refused bot operations (an older server); logged once.
     bots_unsupported: bool,
     drain: Option<Drain>,
+    /// When the admission report first saw the drain flag (RFC3339).
+    drain_since: Option<String>,
     /// The runtimes runs go to, with their health (`runtime.rs`).
     runtimes: Registry,
     /// Cards to the owner not yet accepted by the server.
@@ -447,6 +470,7 @@ impl Dispatcher {
             stt_dir: crate::transcribe::default_dir(),
             bots_unsupported: false,
             drain: None,
+            drain_since: None,
             runtimes,
             alerts: Vec::new(),
             alert_failed: false,
@@ -1151,17 +1175,20 @@ impl Dispatcher {
         let mut view = admission::view(&self.admission);
         admission::apply_hold(&mut view, &hold);
         if draining {
-            // A drain admits no new task session either: say so first.
-            let why = "node draining for a restart";
+            // A drain admits no new task session either: say so first, with
+            // the unit and since when, so it is not taken for pressure.
+            let since = self.drain_since.get_or_insert_with(db::now).clone();
+            let why = drain_reason(node_unit().as_deref(), &since);
             let reason = match view["reason"]
                 .as_str()
                 .filter(|_| view["admitting"] == false)
             {
                 Some(r) => format!("{why}; {r}"),
-                None => why.to_string(),
+                None => why,
             };
             view["admitting"] = json!(false);
             view["reason"] = json!(reason);
+            view["restarting"] = json!(false);
             view["draining"] = json!(true);
         }
         view["pools"] = self.pools();
@@ -2261,6 +2288,25 @@ mod tests {
 
     fn u(s: &str) -> Use {
         s.parse().unwrap()
+    }
+
+    /// The drain reason names the node's unit and since when it drains.
+    #[test]
+    fn drain_reason_names_the_unit_and_start() {
+        let cg = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/axe-node.service\n";
+        let unit = unit_of_cgroup(cg);
+        assert_eq!(unit.as_deref(), Some("axe-node.service"));
+        assert_eq!(
+            drain_reason(unit.as_deref(), "2026-12-01T23:31:12Z"),
+            "node draining for a restart (axe-node.service) since 2026-12-01T23:31:12Z"
+        );
+        // A shell or session scope is no unit name worth reporting.
+        assert_eq!(unit_of_cgroup("0::/user.slice/session-3.scope\n"), None);
+        assert_eq!(unit_of_cgroup("12:cpu:/x.service\n"), None);
+        assert_eq!(
+            drain_reason(None, "T"),
+            "node draining for a restart since T"
+        );
     }
 
     /// The argv a fresh, resumed and bot run of built-in agent `agent`

@@ -1130,6 +1130,12 @@ fn admission_wait(a: &Value) -> Option<String> {
     if a["enabled"] != true || a["admitting"] == true {
         return None;
     }
+    if a["restarting"] == true {
+        return Some(format!(
+            "{}; starts automatically once the node has a CPU window",
+            a["reason"].as_str().unwrap_or("node restarting")
+        ));
+    }
     Some(format!(
         "resource admission paused ({}); starts automatically when pressure clears",
         a["reason"].as_str().unwrap_or("unknown")

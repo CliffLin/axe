@@ -65,7 +65,10 @@ gate's hard floor, so a full task queue never delays a bot's reply. Waiting
 tasks stay `pending` and spend nothing. `axe admission show`, `axe task show` and
 `axe task list` show why; a pause or hold lasting past `[server]
 pause_wake_seconds` (10 min) wakes the owning bot of each ready task once per
-episode, naming the cause (`server.rs` `watch_pause`).
+episode, naming the cause (`server.rs` `watch_pause`). A draining node reports
+`node draining for a restart (<unit>) since <time>`; a node that just started
+waits one CPU window, reported as `node restarting`, which is not a pressure
+pause and wakes no bot.
 
 **Node observability.** The node samples host CPU, memory, load, the run
 volume's free disk and its running runs by kind (task runs per project, bot
