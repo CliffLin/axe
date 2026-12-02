@@ -28,7 +28,8 @@ lines it writes for you, with what needs your decision first. Heavy work it hand
 | `axe bot show NAME` / `axe bot log NAME` / `axe bot show NAME --notes` | State, history, notebook |
 | `axe bot board show` | What the owner should see (`--bot NAME`) |
 | `axe bot set NAME …` | Change identity, conduct, repos or runtime (with `--why`) |
-| `axe bot pause` / `resume` / `stop` / `reset` | Control its runs and session |
+| `axe bot pause` / `resume` / `stop` | Control its runs (also Telegram `/pause`, `/resume`, `/stop`) |
+| `axe bot reset NAME` | Operator only: clear its agent session so the next run starts fresh |
 
 Telegram owner commands (`/status`, `/node`, `/cost`, `/runtimes`,
 `/board`, ...) are answered by the server without waking the bot. Each one is
