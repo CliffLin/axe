@@ -566,7 +566,8 @@ fn the_protocol_and_the_shipped_bundle_build_the_golden_system_prompt() {
     assert!(
         golden.contains("Owner preferences and standing rules live in your conduct, not in notes.")
             && golden.contains("notes hold only what axe")
-            && golden.contains("\"Owner preferences\" section"),
+            && golden.contains("\"Owner preferences\" section")
+            && golden.contains("When you add or update an owner preference, sweep your schedules"),
         "the protocol carries the preferences-in-conduct rule"
     );
 }
