@@ -1,6 +1,6 @@
 ---
 title: "Runtimes"
-description: "A runtime is a harness plus its logins on the node: one per provider. Claude, Codex, OpenCode, Pi and Antigravity."
+description: "A runtime is a harness plus its logins on the node: one per provider. Claude, Codex, Antigravity, OpenCode and Pi."
 ---
 
 Paths in `crates/axe-core/src/`, `crates/axe-telegram/src/`, `crates/axe-node/src/`, `crates/axe-server/src/` or `crates/axe/src/` (a file is in one) unless noted.

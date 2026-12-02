@@ -2684,7 +2684,8 @@ enum RuntimesCmd {
         json: bool,
     },
     /// Log a runtime in: the owner gets a sealed form (token, API key) or
-    /// the device code from --bot on Telegram
+    /// the device login's link (and one form for its code) from --bot on
+    /// Telegram; a new form replaces one an earlier attempt left open
     Login {
         runtime: String,
         /// A login method of its harness (device, token, api_key)

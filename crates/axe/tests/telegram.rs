@@ -4890,10 +4890,10 @@ fn opencode_sets_up_from_telegram_with_a_provider_key() {
     let list = rig.sent_to(OWNER).pop().unwrap();
     assert_eq!(
         list["text"],
-        "Runtimes\nNo runtime yet. Set up Claude, Codex, OpenCode, Pi or Antigravity to start your bots."
+        "Runtimes\nNo runtime yet. Set up Claude, Codex, Antigravity, OpenCode or Pi to start your bots."
     );
     assert_eq!(
-        keyboard_of(&list)[0][2],
+        keyboard_of(&list)[1][0],
         ("Set up OpenCode".to_string(), "rtadd:opencode".to_string())
     );
     wait_for("the list recorded", 20, || rig.messages().len() == 1);
@@ -6404,7 +6404,7 @@ fn runtimes_log_in_first_and_routing_is_view_only() {
     let list = next("the /runtimes reply", 0);
     assert_eq!(
         list["text"],
-        "Runtimes\nNo runtime yet. Set up Claude, Codex, OpenCode, Pi or Antigravity to start your bots."
+        "Runtimes\nNo runtime yet. Set up Claude, Codex, Antigravity, OpenCode or Pi to start your bots."
     );
     assert_eq!(
         keyboard_of(&list),
@@ -6412,11 +6412,11 @@ fn runtimes_log_in_first_and_routing_is_view_only() {
             &[
                 ("Log in Claude", "rtadd:claude-code"),
                 ("Log in Codex", "rtadd:codex"),
-                ("Set up OpenCode", "rtadd:opencode")
+                ("Antigravity", "rtadd:antigravity")
             ],
             &[
-                ("Set up Pi", "rtadd:pi"),
-                ("Antigravity", "rtadd:antigravity")
+                ("Set up OpenCode", "rtadd:opencode"),
+                ("Set up Pi", "rtadd:pi")
             ]
         ])
     );
@@ -6440,7 +6440,7 @@ fn runtimes_log_in_first_and_routing_is_view_only() {
         .push_to(AUX_TOKEN, text_msg(102, 201, OWNER, OWNER, "/runtimes"));
     assert_eq!(
         next("the list while logging in", n)["text"],
-        "Runtimes\nNo runtime yet. Set up Claude, Codex, OpenCode, Pi or Antigravity to start your bots."
+        "Runtimes\nNo runtime yet. Set up Claude, Codex, Antigravity, OpenCode or Pi to start your bots."
     );
 
     // Web sign-in: the claude.ai link on the screen, a sealed form for the code.
@@ -7019,4 +7019,143 @@ fn a_board_press_is_checked_against_the_owner() {
     });
     assert_eq!(board_events(), before, "a press changes nothing");
     assert!(board_ok(&rig, &["show"]).contains("Log retention cap"));
+}
+
+/// A fake `claude` whose web sign-in prints the claude.ai URL, waits for a
+/// code a moment and gives up, so a second attempt can follow; never logged in.
+const FAKE_GIVE_UP_LOGIN: &str = r#"#!/bin/sh
+case "$(basename "$0") $1 $2" in
+"claude auth login")
+  echo "If the browser didn't open, visit: https://claude.ai/oauth/authorize?code=true&state=t"
+  printf 'Paste code here if prompted > '
+  sleep 1
+  exit 1 ;;
+"claude auth status") echo "Not logged in"; exit 1 ;;
+*) exit 2 ;;
+esac
+"#;
+
+/// `axe runtimes login --method device --bot X` (task 2526): the owner, not
+/// only the CLI caller, gets the sign-in link from X together with one form
+/// for the code; a second attempt replaces the form the first left open.
+#[test]
+fn a_cli_device_login_sends_the_owner_the_link_and_one_form() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let p = bin.join("claude");
+    std::fs::write(&p, FAKE_GIVE_UP_LOGIN).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let reg = dir.path().join("runtimes");
+    std::fs::create_dir_all(&reg).unwrap();
+    let rig = Rig::with(&format!(
+        "{}[runtimes]\ndir = \"{}\"\n[agents.claude]\ncmd = [\"claude\"]\nharness = \"claude-code\"\nbot_args = []\n",
+        extra_bots(dir.path()),
+        reg.display()
+    ));
+    rig.srv().ok(&["bot", "pause", "cos"]);
+    rig.add_bot("aux");
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let _disp = rig.srv().dispatcher(&[], &[("PATH", &path)]);
+    wait_for("the empty report", 30, || {
+        rig.srv()
+            .ok(&["runtimes", "list"])
+            .contains("none reported")
+    });
+    rig.srv().ok(&["runtimes", "add", "claude-code"]);
+    wait_for("claude-1 reported", 30, || {
+        rig.srv().ok(&["runtimes", "list"]).contains("claude-1")
+    });
+    const URL: &str = "https://claude.ai/oauth/authorize?code=true&state=t";
+    let prompts = |from: usize| -> Vec<Value> {
+        rig.sent_to(OWNER)[from..]
+            .iter()
+            .filter(|p| p["reply_markup"]["keyboard"].is_array())
+            .cloned()
+            .collect()
+    };
+    let links = |from: usize| -> Vec<Value> {
+        rig.sent_to(OWNER)[from..]
+            .iter()
+            .filter(|p| p["text"].as_str().is_some_and(|t| t.contains(URL)))
+            .cloned()
+            .collect()
+    };
+    let login = || {
+        rig.srv().run(&[
+            "runtimes", "login", "claude-1", "--method", "device", "--bot", "aux",
+        ])
+    };
+
+    // First attempt: the caller and the owner both get the link; the
+    // owner gets one form for the code.
+    let n = rig.sent_to(OWNER).len();
+    let out = login();
+    assert!(out.status.success(), "{out:?}");
+    let said = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        said.starts_with("Sent the owner the sign-in link from aux.") && said.contains(URL),
+        "{said}"
+    );
+    wait_for("the link to the owner", 20, || !links(n).is_empty());
+    let link = links(n).remove(0);
+    let text = link["text"].as_str().unwrap();
+    assert!(
+        text.contains("open the link below and sign in, then paste the code the page shows")
+            && !text.starts_with("Sent the owner"),
+        "{text}"
+    );
+    let first = prompts(n);
+    assert_eq!(first.len(), 1, "{first:?}");
+    let first_link = first[0]["reply_markup"]["keyboard"][0][0]["web_app"]["url"].clone();
+    assert_eq!(
+        form_spec(&json!({ "link": first_link })).target,
+        axe::sealed::Target::Runtime {
+            runtime: "claude-1".into(),
+            login: "code".into(),
+            provider: None,
+        }
+    );
+
+    // The CLI gave up with the first form still open. A second attempt
+    // (once the node has let the first go) replaces that form: the new
+    // prompt's keyboard holds only its own button.
+    let n = rig.sent_to(OWNER).len();
+    let mut out = login();
+    let end = Instant::now() + Duration::from_secs(30);
+    while !out.status.success() && Instant::now() < end {
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("already in progress"),
+            "{out:?}"
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        out = login();
+    }
+    assert!(out.status.success(), "{out:?}");
+    wait_for("the second link", 20, || !links(n).is_empty());
+    let second = prompts(n);
+    assert_eq!(second.len(), 1, "{second:?}");
+    let keyboard = second[0]["reply_markup"]["keyboard"].as_array().unwrap();
+    assert_eq!(keyboard.len(), 1, "{keyboard:?}");
+    assert_ne!(keyboard[0][0]["web_app"]["url"], first_link);
+    let open: Vec<Value> = rig
+        .srv()
+        .get("/api/forms")
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["state"] == "open")
+        .cloned()
+        .collect();
+    assert_eq!(open.len(), 1, "{open:?}");
+    // Replaced in aux's own chat: no extra "not delivered" message there.
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(
+        !rig.sent_to(OWNER).iter().any(|p| p["text"]
+            .as_str()
+            .is_some_and(|t| t.contains("replaced by a newer login form"))),
+        "{:?}",
+        rig.sent_to(OWNER)
+    );
 }

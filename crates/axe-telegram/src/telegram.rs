@@ -4131,14 +4131,14 @@ mod tests {
             let s = runtimes_screen(&none, &c);
             assert_eq!(
                 check(&s),
-                "Runtimes\nNo runtime yet. Set up Claude, Codex, OpenCode, Pi or Antigravity to start \
+                "Runtimes\nNo runtime yet. Set up Claude, Codex, Antigravity, OpenCode or Pi to start \
                  your bots."
             );
             assert_eq!(
                 labels(&s.1),
                 [
-                    vec!["Log in Claude", "Log in Codex", "Set up OpenCode"],
-                    vec!["Set up Pi", "Antigravity"]
+                    vec!["Log in Claude", "Log in Codex", "Antigravity"],
+                    vec!["Set up OpenCode", "Set up Pi"]
                 ]
             );
             assert_eq!(
@@ -4146,9 +4146,9 @@ mod tests {
                 [
                     "rtadd:claude-code",
                     "rtadd:codex",
+                    "rtadd:antigravity",
                     "rtadd:opencode",
-                    "rtadd:pi",
-                    "rtadd:antigravity"
+                    "rtadd:pi"
                 ]
             );
             // A pilot with one runtime.
@@ -4223,8 +4223,8 @@ mod tests {
             assert_eq!(
                 labels(&s.1),
                 [
-                    vec!["Claude", "Codex", "OpenCode"],
-                    vec!["Pi", "Antigravity"],
+                    vec!["Claude", "Codex", "Antigravity"],
+                    vec!["OpenCode", "Pi"],
                     vec!["Cancel"]
                 ]
             );
@@ -4233,9 +4233,9 @@ mod tests {
                 [
                     "rtadd:claude-code",
                     "rtadd:codex",
+                    "rtadd:antigravity",
                     "rtadd:opencode",
                     "rtadd:pi",
-                    "rtadd:antigravity",
                     "runtimes"
                 ]
             );

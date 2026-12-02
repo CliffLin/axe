@@ -180,7 +180,8 @@ impl crate::core::Axe for State {
         method: &str,
         provider: Option<&str>,
     ) -> Result<String> {
-        runtime_login(self, bot, runtime, method, provider)
+        // Telegram shows the returned text on the owner's own screen.
+        runtime_login(self, bot, runtime, method, provider, false)
     }
     fn runtime_add(&self, actor: &db::Actor, harness: &str, bot: Option<&str>) -> Result<String> {
         let v = runtime_add(self, actor, harness, bot)?;
@@ -2899,7 +2900,8 @@ fn route(st: &State, req: &Request) -> Result<Response> {
         }
         ("POST", ["api", "runtimes", name, "login"]) => {
             let b: RuntimeLoginBody = req.json()?;
-            let text = runtime_login(st, &b.bot, name, &b.method, b.provider.as_deref())?;
+            // From the CLI: the owner gets the sign-in link from the bot.
+            let text = runtime_login(st, &b.bot, name, &b.method, b.provider.as_deref(), true)?;
             ok(200, &json!({"runtime": name, "text": text}))
         }
         // Checks a runtime's login now (Check on an out-of-credit card).
@@ -4467,15 +4469,19 @@ fn sign_form(st: &State, req: &crate::sealed::Request, now: i64) -> Result<form:
         .map_err(|e| HttpError(502, format!("{e:#}")))?)
 }
 
-/// A login of a node runtime started from the owner's Telegram: a
-/// sealed form for a credential, or the device code the CLI printed. With
-/// `provider`, the form asks for that provider's API key.
+/// A login of a node runtime: a sealed form for a credential, or the
+/// device code the CLI printed. With `provider`, the form asks for that
+/// provider's API key. Started from the owner's Telegram, the returned text
+/// is shown there; started elsewhere (`tell_owner`, the CLI), `bot` also
+/// sends the owner a device login's link and instructions, since the
+/// caller is not the one who signs in.
 fn runtime_login(
     st: &State,
     bot: &str,
     runtime: &str,
     method: &str,
     provider: Option<&str>,
+    tell_owner: bool,
 ) -> Result<String> {
     let view = crate::runtime::view(&st.admission());
     let harness = view["runtimes"]
@@ -4531,26 +4537,42 @@ fn runtime_login(
         }
         eprintln!("axe server: runtime {runtime}: device login started");
         let output = v["output"].as_str().unwrap_or("");
-        if v["code"] != true {
-            return Ok(format!(
+        let text = if v["code"] != true {
+            format!(
                 "Log in runtime {runtime} ({harness}) with a device code: open the link below \
                  and enter the code. The runtime is ok again at its next login check.\n\n{output}"
-            ));
+            )
+        } else {
+            // The CLI waits for the code the page shows: a sealed form takes it.
+            let sent = login_form(
+                st,
+                bot,
+                runtime,
+                &harness,
+                "code",
+                None,
+                "code from the sign-in page",
+            )?;
+            format!(
+                "Log in runtime {runtime} ({harness}): open the link below and sign in, then \
+                 paste the code the page shows into the sealed form ({sent}).\n\n{output}"
+            )
+        };
+        if !tell_owner {
+            return Ok(text);
         }
-        // The CLI waits for the code the page shows: a sealed form takes it.
-        let sent = login_form(
-            st,
-            bot,
-            runtime,
-            &harness,
-            "code",
-            None,
-            "code from the sign-in page",
-        )?;
-        return Ok(format!(
-            "Log in runtime {runtime} ({harness}): open the link below and sign in, then paste \
-             the code the page shows into the sealed form ({sent}).\n\n{output}"
-        ));
+        let told = owner_alert(st, bot, &text);
+        return Ok(match told["sent"].as_bool() {
+            Some(true) => format!(
+                "Sent the owner the sign-in link from {}.\n\n{text}",
+                told["bot"].as_str().unwrap_or(bot)
+            ),
+            _ => format!(
+                "The sign-in link could not be sent to the owner ({}): pass it on yourself.\n\n\
+                 {text}",
+                told["reason"].as_str().unwrap_or("unknown")
+            ),
+        });
     }
     login_form(st, bot, runtime, &harness, method, None, label)?;
     Ok(format!(
@@ -4614,7 +4636,12 @@ fn login_form(
         ttl: None,
         from: "/runtimes".into(),
     };
-    let f = sign_form(st, &req, remote::epoch())?;
+    let now = remote::epoch();
+    let f = sign_form(st, &req, now)?;
+    // One open form per runtime login: this one replaces an earlier one.
+    for old in st.forms.supersede(&f.spec.form, bot, now) {
+        eprintln!("axe server: form {old}: replaced by form {}", f.spec.form);
+    }
     let sent = form_prompt(st, &f, bot);
     eprintln!(
         "axe server: form {}: asked for {}",

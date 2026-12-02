@@ -335,6 +335,42 @@ impl Forms {
         open_prompts_in(&forms, at)
     }
 
+    /// Closes the open forms other than `keep` that ask for the same
+    /// runtime login (runtime and provider) as `keep`: a new login attempt
+    /// replaces the form an earlier one left open, so the owner never holds
+    /// two. A replaced form prompted by `bot` is closed without a message
+    /// (the new prompt's keyboard, sent there next, drops its button);
+    /// elsewhere the server closes its prompt as for any finished form.
+    /// Returns the replaced forms' ids.
+    pub fn supersede(&self, keep: &str, bot: &str, now: i64) -> Vec<String> {
+        let mut forms = self.lock();
+        let Some(sealed::Target::Runtime {
+            runtime, provider, ..
+        }) = forms.get(keep).map(|f| f.spec.target.clone())
+        else {
+            return vec![];
+        };
+        let mut out = vec![];
+        for f in forms.values_mut() {
+            let same = matches!(&f.spec.target, sealed::Target::Runtime {
+                runtime: r, provider: p, ..
+            } if *r == runtime && *p == provider);
+            if f.spec.form == keep || f.state != OPEN || !same {
+                continue;
+            }
+            f.state = EXPIRED;
+            f.error = Some("replaced by a newer login form".into());
+            f.finished = Some(now);
+            f.closed = f.prompt.as_ref().is_none_or(|p| p.bot == bot);
+            out.push(f.spec.form.clone());
+        }
+        if !out.is_empty() {
+            self.save(&forms);
+            self.cv.notify_all();
+        }
+        out
+    }
+
     /// Forgets a prompt that could not be sent.
     pub fn clear_prompt(&self, form: &str) {
         let mut forms = self.lock();
@@ -845,5 +881,69 @@ mod tests {
         let (t, _) = prompt(&r, None, 0);
         assert!(t.contains("\nFor willy · closes in 1h\n"), "{t}");
         assert!(!t.contains("Sealed form"), "{t}");
+    }
+
+    #[test]
+    fn a_new_login_form_replaces_the_open_one_for_that_runtime() {
+        let forms = Forms::default();
+        let key = crate::sealed::Key::random();
+        let login = |runtime: &str, login: &str, provider: Option<&str>| Request {
+            purpose: "Log in".into(),
+            target: Target::Runtime {
+                runtime: runtime.into(),
+                login: login.into(),
+                provider: provider.map(String::from),
+            },
+            fields: vec![Field::parse("secret:secret:required").unwrap()],
+            ttl: Some(900),
+            from: "/runtimes".into(),
+        };
+        let add = |r: &Request| {
+            let (_, s) = key.sign("d", r, 0).unwrap();
+            forms.add(r, s, 0).unwrap().spec.form
+        };
+        let at = |bot: &str| Prompt {
+            bot: bot.into(),
+            chat: 7,
+        };
+        let first = add(&login("agy-1", "code", None));
+        forms.prompt_at(&first, &at("aux"));
+        let elsewhere = add(&login("agy-1", "token", None));
+        forms.prompt_at(&elsewhere, &at("grp"));
+        let other_runtime = add(&login("agy-2", "code", None));
+        let other_provider = add(&login("agy-1", "api_key", Some("deepseek")));
+        let task = add(&req());
+        let second = add(&login("agy-1", "code", None));
+
+        let mut replaced = forms.supersede(&second, "aux", 5);
+        replaced.sort();
+        let mut want = vec![first.clone(), elsewhere.clone()];
+        want.sort();
+        assert_eq!(replaced, want);
+        for f in [&first, &elsewhere] {
+            let f = forms.get(f, 5).unwrap();
+            assert_eq!(f.state, EXPIRED);
+            assert_eq!(f.error.as_deref(), Some("replaced by a newer login form"));
+        }
+        for f in [&second, &other_runtime, &other_provider, &task] {
+            assert_eq!(forms.get(f, 5).unwrap().state, OPEN, "{f}");
+        }
+        // The new prompt in aux's chat holds only the new form's button.
+        let open: Vec<String> = forms
+            .prompt_at(&second, &at("aux"))
+            .into_iter()
+            .map(|f| f.spec.form)
+            .collect();
+        assert_eq!(open, std::slice::from_ref(&second));
+        // The one prompted by another bot is closed there by the server;
+        // the one in aux's chat needs no message.
+        let closing: Vec<String> = forms
+            .take_closing(10)
+            .into_iter()
+            .map(|(f, _)| f.spec.form)
+            .collect();
+        assert_eq!(closing, [elsewhere]);
+        // A replaced form takes no reply; nothing to replace twice.
+        assert!(forms.supersede(&second, "aux", 11).is_empty());
     }
 }
