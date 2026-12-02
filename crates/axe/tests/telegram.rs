@@ -4890,7 +4890,7 @@ fn opencode_sets_up_from_telegram_with_a_provider_key() {
     let list = rig.sent_to(OWNER).pop().unwrap();
     assert_eq!(
         list["text"],
-        "Runtimes\nNo runtime yet. Set up Claude, Codex, OpenCode or Pi to start your bots."
+        "Runtimes\nNo runtime yet. Set up Claude, Codex, OpenCode, Pi or Antigravity to start your bots."
     );
     assert_eq!(
         keyboard_of(&list)[0][2],
@@ -6404,7 +6404,7 @@ fn runtimes_log_in_first_and_routing_is_view_only() {
     let list = next("the /runtimes reply", 0);
     assert_eq!(
         list["text"],
-        "Runtimes\nNo runtime yet. Set up Claude, Codex, OpenCode or Pi to start your bots."
+        "Runtimes\nNo runtime yet. Set up Claude, Codex, OpenCode, Pi or Antigravity to start your bots."
     );
     assert_eq!(
         keyboard_of(&list),
@@ -6414,7 +6414,10 @@ fn runtimes_log_in_first_and_routing_is_view_only() {
                 ("Log in Codex", "rtadd:codex"),
                 ("Set up OpenCode", "rtadd:opencode")
             ],
-            &[("Set up Pi", "rtadd:pi")]
+            &[
+                ("Set up Pi", "rtadd:pi"),
+                ("Antigravity", "rtadd:antigravity")
+            ]
         ])
     );
     let list_tg = recorded("the list recorded", "Runtimes\nNo runtime yet");
@@ -6437,7 +6440,7 @@ fn runtimes_log_in_first_and_routing_is_view_only() {
         .push_to(AUX_TOKEN, text_msg(102, 201, OWNER, OWNER, "/runtimes"));
     assert_eq!(
         next("the list while logging in", n)["text"],
-        "Runtimes\nNo runtime yet. Set up Claude, Codex, OpenCode or Pi to start your bots."
+        "Runtimes\nNo runtime yet. Set up Claude, Codex, OpenCode, Pi or Antigravity to start your bots."
     );
 
     // Web sign-in: the claude.ai link on the screen, a sealed form for the code.

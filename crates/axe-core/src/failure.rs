@@ -2,8 +2,9 @@
 //! (`log_format::LogFormat::failure`): Claude Code stream-json
 //! (`claude -p --output-format stream-json`, [`claude`]), Codex JSONL
 //! (`codex exec --json`, [`codex`]), OpenCode JSON lines
-//! (`opencode run --format json`, [`opencode`]) or Pi JSON lines
-//! (`pi --mode json`, [`pi`]).
+//! (`opencode run --format json`, [`opencode`]), Pi JSON lines
+//! (`pi --mode json`, [`pi`]) or Antigravity stream-json
+//! (`agy -p --output-format stream-json`, [`antigravity`]).
 //!
 //! Four classes are not the task's fault, so the node retries them later
 //! instead of escalating: an exhausted usage quota, an exhausted prepaid
@@ -302,6 +303,62 @@ pub fn pi(path: &Path) -> Option<Failure> {
         402 => OUT_OF_CREDIT,
         401 => AUTH_INVALID,
         s if transient_status(s) => PROVIDER_UNAVAILABLE,
+        _ => return None,
+    };
+    Some(Failure {
+        class,
+        status,
+        message,
+        retry_at: None,
+    })
+}
+
+/// Antigravity `agy -p --output-format stream-json`: the failure of the
+/// run's `result` (`status: "ERROR"`). A failed model call also writes
+/// `AGY_ERROR: {json}` to stderr, with the HTTP `error_code` and the API's
+/// `status` (`UNAUTHENTICATED`, `RESOURCE_EXHAUSTED`); the CLI retries a
+/// `retryable` one itself (about two minutes for a 429) before it writes
+/// it. A run that is not signed in waits 60 s for a sign-in nobody gives,
+/// then fails "authentication failed or timed out". As seen from 1.5.22
+/// against a Gemini API mock answering 401, 429 and 503, and signed out
+/// (`tests/fixtures/antigravity/`).
+pub fn antigravity(path: &Path) -> Option<Failure> {
+    let mut agy_error: Option<Value> = None;
+    let mut result: Option<Value> = None;
+    scan(
+        path,
+        &["\"event\":\"result\""],
+        |t| t.starts_with("AGY_ERROR: "),
+        |text, v| {
+            if let Some(json) = text.trim().strip_prefix("AGY_ERROR: ") {
+                agy_error = serde_json::from_str(json).ok();
+                return;
+            }
+            let Some(v) = v else { return };
+            if v["event"] == "result" {
+                result = Some(v["result"].clone());
+            }
+        },
+    )?;
+    let r = result?;
+    if r["status"] != "ERROR" {
+        return None;
+    }
+    let message = r["error"].as_str().unwrap_or("").to_string();
+    let lower = message.to_lowercase();
+    if lower.starts_with("authentication failed") || lower.contains("authentication required") {
+        return Some(Failure {
+            class: AUTH_INVALID,
+            status: None,
+            message,
+            retry_at: None,
+        });
+    }
+    let e = agy_error?;
+    let status = e["error_code"].as_i64();
+    let class = match (e["status"].as_str().unwrap_or(""), status) {
+        ("UNAUTHENTICATED", _) | (_, Some(401)) => AUTH_INVALID,
+        (_, Some(s)) if transient_status(s) => PROVIDER_UNAVAILABLE,
         _ => return None,
     };
     Some(Failure {

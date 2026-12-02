@@ -99,6 +99,13 @@ A Pi run's are the sum of its assistant `message_end` lines in
 `pi --mode json` (also its own model calls only, `Parsed::per_run`), each
 naming its provider and model (`provider/model`) and carrying the cost Pi
 priced; its output tokens include its reasoning (`usage::parse_pi`).
+An Antigravity run's are the sum of its `agent_response` steps' `usage` in
+`agy --output-format stream-json` (its own calls only, `Parsed::per_run`:
+the `result`'s total runs across the conversation's resumes); its output
+tokens include its thinking, its model is `init.model` (the agy name, such
+as `gemini-3.8-flash-low`) or else the rule's, and it reports no cost, so
+its tokens stay at $0 until axe's table prices `agy` models
+(`usage::parse_antigravity`).
 
 Cost covers the whole install by default: the dashboard's Cost view and a
 bot's Telegram `/cost` (last 7 days) total every bot run and task run. Their

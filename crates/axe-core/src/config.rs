@@ -1572,12 +1572,15 @@ session = "none"
 /// Extra placeholders only `bot_args` may use. `system_prompt_toml` and
 /// `hooks_toml` are the system prompt and the inbox
 /// hooks as TOML values, for CLIs that take them as config overrides (Codex
-/// `-c key=value`).
-pub const BOT_VARS: [&str; 4] = [
+/// `-c key=value`); `bot_agent` is the name of the agent file a bot run
+/// writes its system prompt to, for CLIs that read it from one
+/// (`harness::Harness::bot_agent_file`, Antigravity `--agent`).
+pub const BOT_VARS: [&str; 5] = [
     "system_prompt_file",
     "settings_file",
     "system_prompt_toml",
     "hooks_toml",
+    "bot_agent",
 ];
 
 /// Rejects `{name}` placeholders that are not in [`TEMPLATE_VARS`] or `extra`.

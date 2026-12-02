@@ -264,10 +264,11 @@ fn runtimes_screen(r: &Routing, c: &Clock) -> Screen {
             .iter()
             .map(|h| {
                 let verb = if h.accumulates() { "Set up" } else { "Log in" };
-                button(
-                    format!("{verb} {}", h.display),
-                    format!("{ADD_BUTTON}{}", h.name),
-                )
+                // A long name alone (`Antigravity`): buttons stay 16 wide.
+                let label = Some(format!("{verb} {}", h.display))
+                    .filter(|l| l.chars().count() <= 16)
+                    .unwrap_or_else(|| h.display.to_string());
+                button(label, format!("{ADD_BUTTON}{}", h.name))
             })
             .collect();
         return (text, fit(buttons.chunks(3).map(<[_]>::to_vec).collect()));
@@ -401,6 +402,8 @@ fn first_login_screen(name: &str, harness: &str) -> Screen {
 fn method_label(method: &str, label: &str) -> String {
     match method {
         "device" if label == "web sign-in" => "Sign in on web".into(),
+        // `Google sign-in` (Antigravity) as it is.
+        "device" if label.ends_with(" sign-in") => capitalize(label),
         "device" => "Device code".into(),
         "token" => "Paste token".into(),
         "api_key" => "Paste API key".into(),
@@ -4128,13 +4131,14 @@ mod tests {
             let s = runtimes_screen(&none, &c);
             assert_eq!(
                 check(&s),
-                "Runtimes\nNo runtime yet. Set up Claude, Codex, OpenCode or Pi to start your bots."
+                "Runtimes\nNo runtime yet. Set up Claude, Codex, OpenCode, Pi or Antigravity to start \
+                 your bots."
             );
             assert_eq!(
                 labels(&s.1),
                 [
                     vec!["Log in Claude", "Log in Codex", "Set up OpenCode"],
-                    vec!["Set up Pi"]
+                    vec!["Set up Pi", "Antigravity"]
                 ]
             );
             assert_eq!(
@@ -4143,7 +4147,8 @@ mod tests {
                     "rtadd:claude-code",
                     "rtadd:codex",
                     "rtadd:opencode",
-                    "rtadd:pi"
+                    "rtadd:pi",
+                    "rtadd:antigravity"
                 ]
             );
             // A pilot with one runtime.
@@ -4219,7 +4224,7 @@ mod tests {
                 labels(&s.1),
                 [
                     vec!["Claude", "Codex", "OpenCode"],
-                    vec!["Pi"],
+                    vec!["Pi", "Antigravity"],
                     vec!["Cancel"]
                 ]
             );
@@ -4230,6 +4235,7 @@ mod tests {
                     "rtadd:codex",
                     "rtadd:opencode",
                     "rtadd:pi",
+                    "rtadd:antigravity",
                     "runtimes"
                 ]
             );
@@ -4544,6 +4550,23 @@ mod tests {
             let s = key_screen("pi-1", "pi", "openrouter");
             assert!(check(&s).starts_with("Pi 1 · OpenRouter\n"), "{}", s.0);
             assert_eq!(data(&s.1), ["rtlogin:pi-1:api_key:openrouter", "rtx:pi-1"]);
+        }
+
+        /// Antigravity logs in with the owner's Google account only (owner
+        /// msg #6704): one sign-in button, no key, no other provider.
+        #[test]
+        fn antigravity_signs_in_with_google() {
+            let s = first_login_screen("antigravity-1", "antigravity");
+            assert_eq!(
+                check(&s),
+                "Log in Antigravity 1\nPick how. A token or key goes through a sealed form \
+                 that only your node can read."
+            );
+            assert_eq!(labels(&s.1), [vec!["Google sign-in"], vec!["Cancel"]]);
+            assert_eq!(
+                data(&s.1),
+                ["rtlogin:antigravity-1:device", "rtx:antigravity-1"]
+            );
         }
 
         /// Claude on another provider (store doc

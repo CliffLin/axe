@@ -226,6 +226,48 @@ fn parses_codex_jsonl_session() {
     assert_eq!(parse_jsonl_session("plain text\n", "thread_id"), None);
 }
 
+/// Antigravity's `init` names the conversation; a run that failed before
+/// one (an unknown model) prints an empty id, which is no session.
+#[test]
+fn parses_antigravity_conversation_id() {
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/antigravity");
+    let read = |f: &str| std::fs::read_to_string(format!("{dir}/{f}")).unwrap();
+    assert_eq!(
+        parse_jsonl_session(&read("antigravity-resume.jsonl"), "conversation_id").as_deref(),
+        Some("6e595917-88a2-46eb-b80e-857069356051")
+    );
+    for f in [
+        "antigravity-bad-model.jsonl",
+        "antigravity-signed-out.jsonl",
+    ] {
+        assert_eq!(
+            parse_jsonl_session(&read(f), "conversation_id"),
+            None,
+            "{f}"
+        );
+    }
+}
+
+/// A bot on Antigravity gets its system prompt as a custom agent file
+/// (https://antigravity.google/docs/cli/commands/agents/), rewritten only
+/// when it changed.
+#[test]
+fn a_bot_system_prompt_is_an_antigravity_agent_file() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join(".gemini/config/agents/axe-os/agent.md");
+    axe::dispatch::write_bot_agent(&path, "axe-os", "os", "You are os.\n").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "---\nname: axe-os\ndescription: axe bot os\n---\n\nYou are os.\n"
+    );
+    let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+    axe::dispatch::write_bot_agent(&path, "axe-os", "os", "You are os.\n").unwrap();
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().modified().unwrap(),
+        before
+    );
+}
+
 #[test]
 fn render_substitutes_once() {
     let vars = BTreeMap::from([

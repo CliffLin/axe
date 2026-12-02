@@ -1,6 +1,6 @@
 ---
 title: "Runtimes"
-description: "A runtime is a harness plus its logins on the node: one per provider. Claude, Codex, OpenCode and Pi."
+description: "A runtime is a harness plus its logins on the node: one per provider. Claude, Codex, OpenCode, Pi and Antigravity."
 ---
 
 Paths in `crates/axe-core/src/`, `crates/axe-telegram/src/`, `crates/axe-node/src/`, `crates/axe-server/src/` or `crates/axe/src/` (a file is in one) unless noted.
@@ -134,6 +134,40 @@ status) gives 401 as a login failure, 402 out of credit, and 429 or 5xx an
 unavailable provider (`failure::pi`). Its session transcripts
 (`agent/sessions/<cwd>/<time>_<session>.jsonl`) are pruned by retention like
 Claude's (`retention::scan_pi`).
+
+**Antigravity.** The `antigravity` row runs Google's Antigravity CLI
+(`agy`, verified on 1.5.22; not on npm, installed from Google's release
+manifest by hand) as `agy --output-format stream-json
+--dangerously-skip-permissions --print=<prompt>`, and resumes with
+`--conversation <id>`, the id its `init` line printed (`jsonl:conversation_id`;
+an empty one, from a run that failed before a conversation, is none). Tools
+never ask: without that flag a blocked tool is soft-denied and the run still
+exits 0. It logs in only with the owner's Google account (AI Pro or Ultra
+quota), never an API key: *Google sign-in* runs `agy acp --login`, relays the
+accounts.google.com link, and passes the code (or the full URL of the page you
+land on) from a sealed form to its stdin, as Claude's web sign-in does; the
+probe is `agy usage --json`, which exits 1 at once when signed out. `agy`
+keeps its login and state under `$HOME/.gemini` and
+`$HOME/.config/antigravity`, and no variable moves them, so a runtime's login
+directory is its `HOME` (`<dir>/<name>/home`); every other entry of the node
+user's home is linked into it before each launch (`runtime::link_home`,
+`Harness::home_own`), so git, gh, axe and caches work as usual in its runs.
+Every launch sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` (axe pins the version)
+and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` (undocumented: the login is a file
+in that home, never the user's desktop keyring; `Harness::cli_env`). A bot's
+system prompt is a custom agent, `.gemini/config/agents/axe-<bot>/agent.md` in
+the runtime's home, run with `--agent axe-<bot>` (`Harness::bot_agent_file`).
+A rule's model goes in as `--model` (`antigravity:gemini-4-neon-high`, the
+names `agy models` lists) and its effort as `--effort`. Usage is each
+`agent_response` step's tokens (the `result` total runs across resumes);
+no cost is reported, and the meter is none for now. Failures come from the
+`result` and its `AGY_ERROR` line: 401 or a run that is not signed in (it
+waits 60 s for a sign-in, then fails) is a login failure, 429 and 5xx (after
+the CLI's own two minutes of retries) an unavailable provider
+(`failure::antigravity`). Its conversations
+(`.gemini/antigravity-cli/conversations/<id>.db` and the files beside them)
+are pruned by retention like Claude's transcripts
+(`retention::scan_antigravity`).
 
 **Picking by provider.** A rule's model may name its provider:
 `axe rule add --default --use claude-code:deepseek/deepseek-flash:high` (a

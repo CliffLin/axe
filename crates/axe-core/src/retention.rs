@@ -136,7 +136,7 @@ impl Item {
 /// Sorts the log or transcript ahead of the files beside it.
 fn main_rank(p: &Path) -> (u8, PathBuf) {
     let name = p.file_name().unwrap_or_default().to_string_lossy();
-    let rank = if name.ends_with(".log") || name.ends_with(".jsonl") {
+    let rank = if name.ends_with(".log") || name.ends_with(".jsonl") || name.ends_with(".db") {
         0
     } else {
         1
@@ -319,6 +319,41 @@ pub fn scan_pi(login: &Path) -> Vec<Item> {
                 ));
             }
         }
+    }
+    items
+}
+
+/// Antigravity conversations under a runtime's home (its login directory):
+/// `<home>/.gemini/antigravity-cli/conversations/<id>.db` (with its
+/// `-wal` and `-shm`), the `brain/<id>/` folder and `presence/<id>.lock`
+/// beside them (seen on 1.5.22).
+pub fn scan_antigravity(login: &Path) -> Vec<Item> {
+    let app = login.join(".gemini").join("antigravity-cli");
+    let mut items = Vec::new();
+    for entry in fs::read_dir(app.join("conversations"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(id) = name.strip_suffix(".db").filter(|id| session_id(id)) else {
+            continue;
+        };
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let mut paths = vec![entry.path()];
+        for p in [
+            app.join("conversations").join(format!("{id}.db-wal")),
+            app.join("conversations").join(format!("{id}.db-shm")),
+            app.join("brain").join(id),
+            app.join("presence").join(format!("{id}.lock")),
+        ] {
+            if fs::symlink_metadata(&p).is_ok() {
+                paths.push(p);
+            }
+        }
+        items.extend(Item::new(Kind::Session, paths, Some(id.to_string())));
     }
     items
 }
@@ -764,5 +799,35 @@ mod tests {
         assert_eq!(items.len(), 1, "{items:?}");
         assert_eq!(items[0].session.as_deref(), Some(id));
         assert_eq!(items[0].kind, Kind::Session);
+    }
+    /// Antigravity keeps one SQLite file per conversation under the runtime
+    /// home, with its WAL, a `brain/<id>/` folder and a presence lock beside
+    /// it; all of them go together, the database first.
+    #[test]
+    fn antigravity_conversations_are_found_in_the_runtime_home() {
+        let d = tempfile::tempdir().unwrap();
+        let app = d.path().join(".gemini/antigravity-cli");
+        let id = "6e595917-88a2-46eb-b80e-857069356051";
+        for dir in ["conversations", "presence", "brain"] {
+            fs::create_dir_all(app.join(dir)).unwrap();
+        }
+        fs::create_dir_all(app.join("brain").join(id)).unwrap();
+        for f in [
+            format!("conversations/{id}.db"),
+            format!("conversations/{id}.db-wal"),
+            format!("presence/{id}.lock"),
+            "conversations/notes.db".into(),
+            format!("conversations/{id}.json"),
+        ] {
+            fs::write(app.join(f), "x").unwrap();
+        }
+        let items = crate::log_format::LogFormat::Antigravity.sessions(d.path());
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].session.as_deref(), Some(id));
+        assert_eq!(
+            items[0].paths[0],
+            app.join(format!("conversations/{id}.db"))
+        );
+        assert_eq!(items[0].paths.len(), 4, "{:?}", items[0].paths);
     }
 }
