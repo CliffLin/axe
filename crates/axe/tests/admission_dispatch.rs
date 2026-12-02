@@ -811,13 +811,13 @@ fn deferred_fallback_slot_is_held_and_released_on_resolution_or_shutdown() {
         (&false.into(), &true.into()),
         "{a}"
     );
+    let reason = a["reason"].as_str().unwrap();
     assert!(
-        a["reason"]
-            .as_str()
-            .unwrap()
-            .starts_with("node draining for a restart; disk "),
+        reason.starts_with("node draining for a restart") && reason.contains(" since 20"),
         "{a}"
     );
+    assert!(reason.contains("; disk "), "{a}");
+    assert_eq!(a["restarting"], false, "{a}");
     let t = task(&env, id4);
     assert_eq!((t.state.as_str(), t.claimed_by), ("escalated", None));
     let _ = id;
@@ -1320,6 +1320,77 @@ fn a_lapsed_hold_tells_its_holder_task_and_bot() {
     rig.advance(10);
     d.poll().unwrap();
     assert!(!hold_file(&env).exists());
+    env.go();
+    d.shutdown().unwrap();
+}
+
+/// A node that just started waits for its CPU window ("node restarting"):
+/// not a pressure pause, so however long it lasts no bot is woken; a real
+/// cause on top of it is one and wakes.
+#[test]
+fn a_restarting_node_is_no_pause_episode() {
+    let (env, cfg) = env(
+        1,
+        &format!("bots = 1\n{BOT_AGENTS}\n[server]\npause_wake_seconds = 1"),
+    );
+    let mut conn = env.conn();
+    add_bot(&env, "b1");
+    let t1 = add(&mut conn, "pending", &[]);
+    let c = db::Changes {
+        owner: Some("bot:b1".into()),
+        ..Default::default()
+    };
+    db::set_task(&mut conn, &Actor::new("human"), t1, &c).unwrap();
+    let rig = Rig::default();
+    // A window far longer than the test: the node stays restarting.
+    let mut res = defaults();
+    res.cpu_window_seconds = 100_000;
+    let gate = rig.gate(res);
+    let mut d = live(&env, cfg, gate);
+    let pause_wakes = || -> Vec<String> {
+        axe::bot::wakes(&env.conn(), "b1", false, 100)
+            .unwrap()
+            .into_iter()
+            .map(|w| w.body)
+            .filter(|b| b.starts_with("Task admission paused for "))
+            .collect()
+    };
+    let pass = |d: &mut Live, millis: u64| {
+        let end = Instant::now() + Duration::from_millis(millis);
+        while Instant::now() < end {
+            rig.advance(10);
+            d.poll().unwrap();
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    pass(&mut d, 3000);
+    let a = d.srv.get("/api/admission");
+    assert_eq!(
+        (&a["admitting"], &a["restarting"]),
+        (&false.into(), &true.into()),
+        "{a}"
+    );
+    assert!(
+        a["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("node restarting: cpu window warming up ("),
+        "{a}"
+    );
+    assert!(admissions(&conn).is_empty());
+    assert!(pause_wakes().is_empty(), "{:?}", pause_wakes());
+    // `axe task show` says why the task waits.
+    let show = d.srv.ok(&["task", "show", &t1.to_string()]);
+    assert!(
+        show.contains("\nwaiting: node restarting: cpu window warming up ("),
+        "{show}"
+    );
+    rig.set_disk(Ok(10 * GIB));
+    pass(&mut d, 3000);
+    let w = pause_wakes();
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].contains("disk /fake/workspace 10.0 GiB free"), "{w:?}");
+    assert!(w[0].contains("node restarting"), "{w:?}");
     env.go();
     d.shutdown().unwrap();
 }

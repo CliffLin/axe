@@ -304,10 +304,14 @@ fn startup_is_unknown_until_a_full_cpu_window_and_band_values_must_recover() {
     assert!(!g.check());
     assert_eq!(level(&g, "cpu"), "unknown");
     assert_eq!(level(&g, "memory"), "constrained");
-    assert!(admission::view(&g.handle())["reason"]
-        .as_str()
-        .unwrap()
-        .contains("warming up (0 of 60 s window)"));
+    let v = admission::view(&g.handle());
+    assert_eq!(
+        v["reason"],
+        "memory 17.0% available (pause < 15% available, resume > 20% available); \
+         node restarting: cpu window warming up (0 of 60 s)"
+    );
+    // Memory in its band is a real pause, not only a restart.
+    assert_eq!(v["restarting"], false);
     rig.run(&mut g, 50, 10);
     assert_eq!(level(&g, "cpu"), "unknown");
     rig.run(&mut g, 10, 10);
@@ -317,6 +321,90 @@ fn startup_is_unknown_until_a_full_cpu_window_and_band_values_must_recover() {
     rig.set_memory(Ok(21.0));
     rig.run(&mut g, 10, 10);
     assert!(g.admitting());
+}
+
+/// A node that just started pauses for its first CPU window, reported as
+/// "node restarting" (not pressure) until the window is full.
+#[test]
+fn startup_warm_up_reads_node_restarting_not_pressure() {
+    let rig = Rig::default();
+    let mut g = rig.gate(defaults());
+    assert!(!g.check());
+    let v = admission::view(&g.handle());
+    assert_eq!(
+        (&v["admitting"], &v["restarting"], &v["reason"]),
+        (
+            &false.into(),
+            &true.into(),
+            &"node restarting: cpu window warming up (0 of 60 s)".into()
+        )
+    );
+    // The signal row keeps its own reading.
+    assert_eq!(v["signals"][2]["reading"], "warming up (0 of 60 s window)");
+    rig.run(&mut g, 30, 10);
+    let v = admission::view(&g.handle());
+    assert_eq!(v["restarting"], true);
+    assert_eq!(
+        v["reason"],
+        "node restarting: cpu window warming up (30 of 60 s)"
+    );
+    // A real cause during the warm-up makes it a pressure pause again.
+    rig.set_disk(Ok(GIB));
+    rig.run(&mut g, 10, 10);
+    let v = admission::view(&g.handle());
+    assert_eq!(v["restarting"], false);
+    assert!(
+        v["reason"]
+            .as_str()
+            .unwrap()
+            .ends_with("; node restarting: cpu window warming up (40 of 60 s)"),
+        "{v}"
+    );
+    rig.set_disk(Ok(100 * GIB));
+    rig.run(&mut g, 20, 10);
+    let v = admission::view(&g.handle());
+    assert_eq!(
+        (&v["admitting"], &v["restarting"]),
+        (&true.into(), &false.into())
+    );
+    // Past the warm-up, a CPU gap is no restart.
+    rig.set_cpu_error(Some("no /proc/stat"));
+    rig.run(&mut g, 10, 10);
+    let v = admission::view(&g.handle());
+    assert_eq!(
+        (&v["admitting"], &v["restarting"]),
+        (&false.into(), &false.into())
+    );
+    assert!(
+        v["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("cpu unknown: unavailable"),
+        "{v}"
+    );
+}
+
+/// A hold on a restarting node is not a restart-only pause.
+#[test]
+fn a_hold_clears_restarting() {
+    let rig = Rig::default();
+    let mut g = rig.gate(defaults());
+    g.check();
+    let mut v = admission::view(&g.handle());
+    assert_eq!(v["restarting"], true);
+    let hold = admission::HoldState::Active(admission::Hold {
+        until: "2999-01-01T00:00:00Z".into(),
+        reason: Some("roll".into()),
+        set_at: None,
+        set_by: None,
+        task: Some(7),
+    });
+    admission::apply_hold(&mut v, &hold);
+    assert_eq!(v["restarting"], false);
+    assert!(v["reason"]
+        .as_str()
+        .unwrap()
+        .starts_with("admission hold until 2999-01-01T00:00:00Z (roll); node restarting"));
 }
 
 #[test]
@@ -442,7 +530,7 @@ fn repeated_samples_log_transitions_only() {
         [
             "axe admission: disk unknown -> clear: disk /fake/workspace 100.0 GiB free (pause < 15 GiB free)",
             "axe admission: memory unknown -> clear: memory 50.0% available (pause < 15% available)",
-            "axe admission: paused new sessions: cpu unknown: warming up (0 of 60 s window) (resume < 80% busy over 60 s)",
+            "axe admission: paused new sessions: node restarting: cpu window warming up (0 of 60 s)",
             // CPU warming up never holds bot runs.
             "axe admission: admitting bot runs",
             "axe admission: cpu unknown -> clear: cpu 10.0% busy over 60 s (pause > 90% busy over 60 s)",

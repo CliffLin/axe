@@ -2040,7 +2040,10 @@ const PAUSE_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
 /// task once for the episode (a keyed wake), naming the cause.
 fn watch_pause(st: &State) -> Result<()> {
     let view = st.admission();
-    let paused = view["admitting"] == false;
+    // A node that just started has no CPU window yet ("node restarting"): it
+    // is not a pressure pause, so it neither starts nor continues an episode
+    // (a drain's episode ends there instead of waking with the warm-up text).
+    let paused = view["admitting"] == false && view["restarting"] != true;
     let due = {
         let mut p = st.pause.lock().unwrap_or_else(|e| e.into_inner());
         if !paused {
