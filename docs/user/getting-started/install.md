@@ -4,6 +4,18 @@ description: "Install axe, verify a release, and keep the binary and its agent s
 ---
 
 ```sh
+curl -fsSL https://axe-os.io/install.sh | sh
+```
+
+Then ask your coding agent to set up axe: the installer also installs the
+agent skill it follows. [`install.sh`](../../../install.sh) (the
+release asset `https://github.com/popodidi/axe/releases/latest/download/install.sh`,
+which that URL redirects to) installs the Linux x86_64 or macOS arm64 release
+binary to `~/.local/bin` after checking it against the release's
+`SHA256SUMS`, then runs `axe skill install`; its header lists the settings
+(`AXE_VERSION`, `AXE_INSTALL_DIR`). Other platforms, or a build from source:
+
+```sh
 cargo install --locked --git https://github.com/popodidi/axe axe-os   # binary `axe`
 ```
 
