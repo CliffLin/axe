@@ -51,6 +51,13 @@ pub const DOWNLOAD_LIMIT: u64 = 20 * 1024 * 1024;
 const TOAST_LIMIT: usize = 200;
 /// `typing` lasts 5 s or less; a live run's chats get it again this often.
 const TYPING_REFRESH: Duration = Duration::from_secs(4);
+/// `[telegram] thinking_status`: the `sendRichMessageDraft` id of the
+/// status line (non-zero; one per chat, so a change of text is animated).
+const THINKING_DRAFT: i64 = 1;
+/// The status line from an accepted owner message until its run starts.
+pub const THINKING_WAKING: &str = "Waking up…";
+/// The status line while the woken run is live and has not answered.
+pub const THINKING_WORKING: &str = "Working…";
 /// Reaction set on every accepted owner message.
 pub const ACK_EMOJI: &str = "👀";
 /// About one message per second per chat.
@@ -573,6 +580,8 @@ pub struct Api {
     token: String,
     agent: ureq::Agent,
     poll_agent: ureq::Agent,
+    /// When a message last went out to each chat ([`Api::note_sent`]).
+    sent: Mutex<HashMap<i64, Instant>>,
 }
 
 impl Api {
@@ -588,7 +597,27 @@ impl Api {
             token: token.to_string(),
             agent: agent(120),
             poll_agent: agent(poll_timeout + 15),
+            sent: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// Records a successful `send*` of a message to `chat` (not a chat
+    /// action or a draft): Telegram clears a draft when the bot sends one.
+    fn note_sent(&self, method: &str, chat: Option<i64>) {
+        let draft = matches!(
+            method,
+            "sendChatAction" | "sendMessageDraft" | "sendRichMessageDraft"
+        );
+        if let (true, false, Some(c)) = (method.starts_with("send"), draft, chat) {
+            let mut m = self.sent.lock().unwrap_or_else(|e| e.into_inner());
+            m.insert(c, Instant::now());
+        }
+    }
+
+    /// When a message last went out to `chat` from this process.
+    fn last_sent(&self, chat: i64) -> Option<Instant> {
+        let m = self.sent.lock().unwrap_or_else(|e| e.into_inner());
+        m.get(&chat).copied()
     }
 
     fn clean(&self, s: &str) -> String {
@@ -651,7 +680,11 @@ impl Api {
         } else {
             &self.agent
         };
-        self.finish(method, agent.post(&url).send_json(params.clone()))
+        let r = self.finish(method, agent.post(&url).send_json(params.clone()));
+        if r.is_ok() {
+            self.note_sent(method, params["chat_id"].as_i64());
+        }
+        r
     }
 
     /// Uploads one file with multipart/form-data.
@@ -686,7 +719,7 @@ impl Api {
         body.extend_from_slice(bytes);
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
         let url = format!("{}/bot{}/{method}", self.base, self.token);
-        self.finish(
+        let r = self.finish(
             method,
             self.agent
                 .post(&url)
@@ -695,7 +728,12 @@ impl Api {
                     &format!("multipart/form-data; boundary={boundary}"),
                 )
                 .send_bytes(&body),
-        )
+        );
+        if r.is_ok() {
+            let chat = fields.iter().find(|(k, _)| *k == "chat_id");
+            self.note_sent(method, chat.and_then(|(_, v)| v.parse().ok()));
+        }
+        r
     }
 
     /// Downloads `file_path` from `getFile`, refusing more than `limit` bytes.
@@ -756,6 +794,11 @@ pub struct TgBot {
     web: Option<String>,
     /// `[telegram] web_login`: `/web` replies with a login link.
     web_login: bool,
+    /// `[telegram] thinking_status`: a draft status line besides `typing`.
+    thinking: bool,
+    /// When the owner's last accepted message or press in each chat (and
+    /// thread) arrived; its status line shows until the bot next sends there.
+    woke: Mutex<HashMap<(i64, Option<i64>), Instant>>,
 }
 
 #[derive(Default)]
@@ -963,6 +1006,8 @@ impl Gateway {
                     id: Mutex::new(None),
                     web: web.clone(),
                     web_login: cfg.web_login,
+                    thinking: cfg.thinking_status,
+                    woke: Mutex::new(HashMap::new()),
                 }),
             );
         }
@@ -1488,7 +1533,7 @@ impl Gateway {
                     voice_ack(b, store, chat, m["message_thread_id"].as_i64(), tg_id, msg);
                 }
             }
-            b.typing(chat, m["message_thread_id"].as_i64());
+            b.accepted(store, chat, m["message_thread_id"].as_i64());
         }
         Ok(())
     }
@@ -1565,7 +1610,7 @@ impl Gateway {
         if let Some(t) = tg_msg {
             self.mark_selected(b, store, chat, t, target.as_ref(), &label);
         }
-        b.typing(chat, thread);
+        b.accepted(store, chat, thread);
         Ok(())
     }
 
@@ -3073,10 +3118,20 @@ impl Gateway {
     }
 }
 
+/// The `sendRichMessageDraft` parameters of the status line `text` (plain
+/// text, escaped here) in `chat`.
+pub fn thinking_draft(chat: i64, text: &str) -> Value {
+    let html = format!("<tg-thinking>{}</tg-thinking>", html_escape(text));
+    json!({"chat_id": chat, "draft_id": THINKING_DRAFT, "rich_message": {"html": html}})
+}
+
 /// Keeps `typing` showing while the bot has a live run: about every
 /// [`TYPING_REFRESH`] in each chat whose message or button woke that run
 /// (wakes claimed at start or delivered through the hook). It stops when the
 /// run ends; runs without a chat wake (schedules, self-wakes) show nothing.
+/// With `[telegram] thinking_status` each refresh also streams the
+/// [`THINKING_WORKING`] status line to a private chat still awaiting the
+/// bot's reply ([`TgBot::awaits_reply`]).
 fn typing_loop(b: &TgBot, store: &dyn Axe) {
     let mut last: HashMap<(i64, Option<i64>), Instant> = HashMap::new();
     while !store.stopping() {
@@ -3092,6 +3147,9 @@ fn typing_loop(b: &TgBot, store: &dyn Axe) {
                 .is_none_or(|t| t.elapsed() >= TYPING_REFRESH);
             if due {
                 b.typing(chat, thread);
+                if b.awaits_reply(chat, thread) {
+                    b.thinking(chat, thread, THINKING_WORKING);
+                }
                 last.insert((chat, thread), Instant::now());
             }
         }
@@ -3872,6 +3930,52 @@ impl TgBot {
             .into());
         }
         Ok(())
+    }
+
+    /// An owner message or press was accepted in `chat`: `typing`, and with
+    /// `[telegram] thinking_status` the status line in a private chat
+    /// ([`THINKING_WORKING`] when a run for it is already live).
+    fn accepted(&self, store: &dyn Axe, chat: i64, thread: Option<i64>) {
+        self.typing(chat, thread);
+        if !self.thinking || chat <= 0 {
+            return;
+        }
+        let mut woke = self.woke.lock().unwrap_or_else(|e| e.into_inner());
+        woke.insert((chat, thread), Instant::now());
+        drop(woke);
+        let live = store.live_chats(&self.name()).unwrap_or_default();
+        let text = if live.contains(&(chat, thread)) {
+            THINKING_WORKING
+        } else {
+            THINKING_WAKING
+        };
+        self.thinking(chat, thread, text);
+    }
+
+    /// With `[telegram] thinking_status`: the owner's last message or press
+    /// in this private chat came after the bot's last message there.
+    fn awaits_reply(&self, chat: i64, thread: Option<i64>) -> bool {
+        if !self.thinking || chat <= 0 {
+            return false;
+        }
+        let woke = self.woke.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(w) = woke.get(&(chat, thread)).copied() else {
+            return false;
+        };
+        self.api.last_sent(chat).is_none_or(|s| s < w)
+    }
+
+    /// The status line: a `sendRichMessageDraft` (private chats only, a
+    /// 30-second preview Telegram clears when the bot sends a message) of
+    /// one `<tg-thinking>` block, best effort. `text` is plain (no markup).
+    fn thinking(&self, chat: i64, thread: Option<i64>, text: &str) {
+        let mut p = thinking_draft(chat, text);
+        if let Some(t) = thread {
+            p["message_thread_id"] = json!(t);
+        }
+        if let Err(e) = self.api.call("sendRichMessageDraft", &p) {
+            eprintln!("telegram: bot {}: {e}", self.name());
+        }
     }
 
     /// `sendChatAction typing`, best effort.

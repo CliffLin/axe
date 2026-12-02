@@ -39,6 +39,12 @@ Links to the web portal in Telegram (command replies, goal and task links
 on the board pin, a form's task) appear only with `[telegram] web_login` on;
 off, the default, none do. Blob links and sealed form buttons are not portal
 links. One gate: `Gateway::new` in `crates/axe-telegram/src/telegram.rs`.
+While a bot works on the owner's message, the chat shows Telegram's `typing`
+status. With `[telegram] thinking_status = true` (off by default), the
+owner's private chat also shows an animated status line, "Waking up…" and
+then "Working…", until the bot's next message there. Groups get `typing`
+only, and a client without draft support shows `typing` only. See
+`TgBot::accepted` and `typing_loop` in `crates/axe-telegram/src/telegram.rs`.
 
 The bot protocol (runs, wakes, memory, authority, Telegram) is built in;
 bundles in the [store](store.md) only add opinions.

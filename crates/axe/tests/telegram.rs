@@ -971,6 +971,92 @@ fn typing_is_refreshed_while_a_woken_run_is_live() {
     assert_eq!(rig.stub.calls("sendChatAction").len(), n, "typing stopped");
 }
 
+/// Claims bot `cos`'s due wake: its run is live until [`bot::finish`].
+fn start_run(rig: &Rig) -> (rusqlite::Connection, i64) {
+    let mut conn = rig.db();
+    let tx = conn.transaction().unwrap();
+    let c = bot::claim(&tx, "cos", None, "c1", "d", "g", axe::remote::epoch() + 30)
+        .unwrap()
+        .expect("the message wake is due");
+    tx.commit().unwrap();
+    (conn, c.run)
+}
+
+#[test]
+fn thinking_status_off_sends_typing_only() {
+    let rig = Rig::new();
+    rig.stub.push(text_msg(30, 50, OWNER, OWNER, "hello"));
+    rig.stub.wait_confirmed(30);
+    let _run = start_run(&rig);
+    wait_for("typing refreshes", 30, || {
+        rig.stub.calls("sendChatAction").len() >= 3
+    });
+    // Today's calls, unchanged: the exact typing payload and no draft.
+    for c in rig.stub.calls("sendChatAction") {
+        assert_eq!(c.params, json!({"chat_id": OWNER, "action": "typing"}));
+    }
+    assert!(rig.stub.calls("sendRichMessageDraft").is_empty());
+    assert!(rig.stub.calls("sendMessageDraft").is_empty());
+}
+
+#[test]
+fn thinking_status_on_streams_a_thinking_draft_until_the_bot_replies() {
+    let rig = Rig::with("thinking_status = true");
+    let drafts = || rig.stub.calls("sendRichMessageDraft");
+    let draft = |text: &str| {
+        json!({"chat_id": OWNER, "draft_id": 1,
+            "rich_message": {"html": format!("<tg-thinking>{text}</tg-thinking>")}})
+    };
+    // Accepted: typing as before, plus the waking status line.
+    rig.stub.push(text_msg(30, 50, OWNER, OWNER, "hello"));
+    rig.stub.wait_confirmed(30);
+    wait_for("waking draft", 20, || drafts().len() == 1);
+    assert_eq!(drafts()[0].params, draft("Waking up…"));
+    assert_eq!(rig.stub.calls("sendChatAction").len(), 1);
+
+    // The live run: each typing refresh also streams the working line.
+    let (conn, run) = start_run(&rig);
+    wait_for("working drafts", 30, || drafts().len() >= 3);
+    for c in &drafts()[1..] {
+        assert_eq!(c.params, draft("Working…"));
+    }
+    for c in rig.stub.calls("sendChatAction") {
+        assert_eq!(c.params, json!({"chat_id": OWNER, "action": "typing"}));
+    }
+
+    // The bot answers: Telegram clears the draft, and no new one follows
+    // while typing goes on.
+    rig.tg_ok(&["send", "done"]);
+    let n = drafts().len();
+    let t = rig.stub.calls("sendChatAction").len();
+    wait_for("typing goes on", 30, || {
+        rig.stub.calls("sendChatAction").len() >= t + 2
+    });
+    assert_eq!(drafts().len(), n, "no draft after the reply");
+
+    // A group gets typing only: drafts are for private chats.
+    rig.stub
+        .push(text_msg(31, 51, OWNER, GROUP, "in the group"));
+    rig.stub.wait_confirmed(31);
+    wait_for("group typing", 20, || {
+        rig.stub
+            .calls("sendChatAction")
+            .iter()
+            .any(|c| c.params["chat_id"] == GROUP)
+    });
+    assert!(drafts().iter().all(|c| c.params["chat_id"] == OWNER));
+    bot::finish(
+        &conn,
+        run,
+        Some(0),
+        "exit",
+        None,
+        None,
+        axe::remote::epoch(),
+    )
+    .unwrap();
+}
+
 #[test]
 fn unauthorized_group_membership_makes_the_bot_leave() {
     let rig = Rig::new();
