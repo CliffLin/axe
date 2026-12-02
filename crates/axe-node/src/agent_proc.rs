@@ -55,15 +55,22 @@ pub fn command(
 }
 
 /// The argv recorded in a `run_start` event: arguments longer than
-/// [`MAX_LOGGED_ARG`] (the prompt) are replaced by `@<prompt file>`.
+/// [`MAX_LOGGED_ARG`] (the prompt) are replaced by `@<prompt file>`, after
+/// the flag of a `--flag=<prompt>` argument (Antigravity `--print=`).
 pub fn logged_cmd(argv: &[String], prompt_path: &Path) -> Vec<String> {
     let prompt_ref = format!("@{}", prompt_path.display());
     argv.iter()
         .map(|a| {
-            if a.chars().count() > MAX_LOGGED_ARG {
-                prompt_ref.clone()
-            } else {
-                a.clone()
+            if a.chars().count() <= MAX_LOGGED_ARG {
+                return a.clone();
+            }
+            match a.split_once('=') {
+                Some((flag, _))
+                    if flag.starts_with("--") && !flag.contains(char::is_whitespace) =>
+                {
+                    format!("{flag}={prompt_ref}")
+                }
+                _ => prompt_ref.clone(),
             }
         })
         .collect()
@@ -75,7 +82,10 @@ pub fn parse_jsonl_session(text: &str, key: &str) -> Option<String> {
     let find = |k: &str| {
         text.lines().find_map(|line| {
             let v: serde_json::Value = serde_json::from_str(line.trim()).ok()?;
-            v.get(k)?.as_str().map(String::from)
+            v.get(k)?
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(String::from)
         })
     };
     find(key).or_else(|| find("session_id"))
@@ -280,4 +290,35 @@ pub fn kill_child(child: &mut Child) {
         libc::kill(-(child.id() as i32), libc::SIGKILL);
     }
     let _ = child.wait();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A long prompt is logged as its file, after the flag it is the value
+    /// of (`agy --print=<prompt>`).
+    #[test]
+    fn a_logged_prompt_keeps_its_flag() {
+        let long = "x ".repeat(MAX_LOGGED_ARG);
+        let argv = [
+            "agy".to_string(),
+            "--conversation".into(),
+            "c-1".into(),
+            format!("--print={long}"),
+        ];
+        let p = Path::new("/l/1.prompt.md");
+        assert_eq!(
+            logged_cmd(&argv, p),
+            ["agy", "--conversation", "c-1", "--print=@/l/1.prompt.md"]
+        );
+        assert_eq!(
+            logged_cmd(&["claude".into(), long.clone()], p),
+            ["claude", "@/l/1.prompt.md"]
+        );
+        assert_eq!(
+            logged_cmd(&["x".into(), format!("--a b={long}")], p),
+            ["x", "@/l/1.prompt.md"]
+        );
+    }
 }

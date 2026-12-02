@@ -1,8 +1,9 @@
 //! Per-run token usage and estimated cost, read from a run's log by its
 //! harness's parser (`log_format::LogFormat::usage`): `claude -p` stream-json
 //! ([`parse_claude`]), `codex exec --json` ([`parse_codex`]),
-//! `opencode run --format json` ([`parse_opencode`]) or `pi --mode json`
-//! ([`parse_pi`]).
+//! `opencode run --format json` ([`parse_opencode`]), `pi --mode json`
+//! ([`parse_pi`]) or `agy -p --output-format stream-json`
+//! ([`parse_antigravity`]).
 //!
 //! `modelUsage` in a `result` event is a running total for the whole session, across
 //! resumes; the top-level `usage` covers only that one result and is not used. Each
@@ -334,6 +335,11 @@ fn rollout_model(path: &Path) -> Option<String> {
 /// ([`Parsed::with_model`]): its log does not say which model ran.
 pub const OPENCODE_UNKNOWN_MODEL: &str = "opencode";
 
+/// The model key of an Antigravity run whose log names no model (no
+/// `--model`: the CLI's default), replaced by the rule's model when it
+/// names one ([`Parsed::with_model`]).
+pub const ANTIGRAVITY_UNKNOWN_MODEL: &str = "antigravity";
+
 /// Reads one finished `opencode run --format json` log (OpenCode 2.x).
 /// Each `step_finish` is one model call: its `tokens` (`input` without the
 /// cached tokens, `output` without `reasoning`, `cache.read`,
@@ -468,6 +474,82 @@ pub fn parse_pi(path: &Path) -> Parsed {
         context_tokens: calls.last().map(|(_, t)| context(t)),
         cache_start: Some(
             match first.cache_read < first.cache_write {
+                true => "cold",
+                false => "warm",
+            }
+            .into(),
+        ),
+        per_run: true,
+        ..Default::default()
+    }
+}
+
+/// Reads one finished `agy -p --output-format stream-json` log (Antigravity
+/// CLI 1.5, https://antigravity.google/docs/cli/headless/). Each
+/// `agent_response` step is one model call with its `usage`
+/// (`input_tokens` without the cached ones, `output_tokens` with
+/// `thinking_tokens`, `cache_read_tokens`); the `result`'s `usage` is the
+/// conversation's running total across resumes, so the run's usage is the
+/// sum of its own steps ([`Parsed::per_run`]). The model is `init.model`
+/// when the run named one, else [`ANTIGRAVITY_UNKNOWN_MODEL`]; the session
+/// is `init`'s `conversation_id` (empty when the run failed before one,
+/// e.g. an unknown model). No cost: axe prices the tokens.
+pub fn parse_antigravity(path: &Path) -> Parsed {
+    let mut session = None;
+    let mut model = None;
+    let mut calls: Vec<Totals> = Vec::new();
+    let scanned = scan(path, &["\"event\":\"init\"", "\"agent_response\""], |v| {
+        match v["event"].as_str() {
+            Some("init") if session.is_none() => {
+                session = v["conversation_id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty())
+                    .map(str::to_owned);
+                model = v["init"]["model"]
+                    .as_str()
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_owned);
+            }
+            Some("step_update") => {
+                let step = &v["step_update"];
+                let u = &step["usage"];
+                if step["step_type"] == "agent_response" && u.is_object() {
+                    calls.push(Totals {
+                        input: count(u, "input_tokens"),
+                        output: count(u, "output_tokens"),
+                        thinking: count(u, "thinking_tokens"),
+                        cache_read: count(u, "cache_read_tokens"),
+                        cache_write: 0,
+                        cost: 0.0,
+                    });
+                }
+            }
+            _ => {}
+        }
+        !calls.is_empty()
+    });
+    if let Err(reason) = scanned {
+        return Parsed::unknown(reason);
+    }
+    if calls.is_empty() {
+        return Parsed::unknown(NO_RESULT);
+    }
+    let mut total = Totals::default();
+    for t in &calls {
+        total.input += t.input;
+        total.output += t.output;
+        total.thinking += t.thinking;
+        total.cache_read += t.cache_read;
+    }
+    let model = model.unwrap_or_else(|| ANTIGRAVITY_UNKNOWN_MODEL.to_owned());
+    Parsed {
+        unknown: None,
+        session_id: session,
+        models: BTreeMap::from([(model, total)]),
+        turns: Some(calls.len() as i64),
+        context_tokens: calls.last().map(|t| t.input + t.cache_read),
+        cache_start: Some(
+            match calls[0].cache_read == 0 {
                 true => "cold",
                 false => "warm",
             }
@@ -676,8 +758,10 @@ impl Parsed {
         let Some(model) = model else {
             return self;
         };
-        if let Some(t) = self.models.remove(OPENCODE_UNKNOWN_MODEL) {
-            self.models.insert(model.to_owned(), t);
+        for unknown in [OPENCODE_UNKNOWN_MODEL, ANTIGRAVITY_UNKNOWN_MODEL] {
+            if let Some(t) = self.models.remove(unknown) {
+                self.models.insert(model.to_owned(), t);
+            }
         }
         self
     }

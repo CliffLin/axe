@@ -1,4 +1,252 @@
 {
+  "antigravity/antigravity-401.jsonl": {
+    "activity": "error: agent executor error: generating and executing: Error 401, Message: mock 401, Status: UNAUTHENTICATED, Details: […",
+    "failure": {
+      "class": "auth_invalid",
+      "message": "auth_invalid: agent executor error: generating and executing: Error 401, Message: mock 401, Status: UNAUTHENTICATED, Details: []",
+      "retry_at": null,
+      "status": 401
+    },
+    "lines": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      "error: agent executor error: generating and executing: Error 401, Message: mock 401, Status: UNAUTHENTICATED, Details: […"
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_result"
+    }
+  },
+  "antigravity/antigravity-429.jsonl": {
+    "activity": "error: agent executor error: generating and executing: Error 429, Message: mock 429, Status: RESOURCE_EXHAUSTED, Details…",
+    "failure": {
+      "class": "provider_unavailable",
+      "message": "provider_unavailable: agent executor error: generating and executing: Error 429, Message: mock 429, Status: RESOURCE_EXHAUSTED, Details: []",
+      "retry_at": null,
+      "status": 429
+    },
+    "lines": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      "error: agent executor error: generating and executing: Error 429, Message: mock 429, Status: RESOURCE_EXHAUSTED, Details…"
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_result"
+    }
+  },
+  "antigravity/antigravity-503.jsonl": {
+    "activity": "error: agent executor error: generating and executing: Error 503, Message: mock 503, Status: UNAVAILABLE, Details: []",
+    "failure": {
+      "class": "provider_unavailable",
+      "message": "provider_unavailable: agent executor error: generating and executing: Error 503, Message: mock 503, Status: UNAVAILABLE, Details: []",
+      "retry_at": null,
+      "status": 503
+    },
+    "lines": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      "error: agent executor error: generating and executing: Error 503, Message: mock 503, Status: UNAVAILABLE, Details: []"
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_result"
+    }
+  },
+  "antigravity/antigravity-bad-model.jsonl": {
+    "activity": "error: invalid model selection (--model \"no-such-model\" --effort \"\"): model no-such-model is not recognized as a known m…",
+    "failure": null,
+    "lines": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      "error: invalid model selection (--model \"no-such-model\" --effort \"\"): model no-such-model is not recognized as a known m…"
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_result"
+    }
+  },
+  "antigravity/antigravity-resume.jsonl": {
+    "activity": "says: MOCK-REPLY users=4",
+    "failure": null,
+    "lines": [
+      null,
+      null,
+      null,
+      "says: MOCK-REPLY users=4",
+      null
+    ],
+    "usage": {
+      "cache_start": "warm",
+      "context_tokens": 120,
+      "models": {
+        "gemini-3.8-flash-low": {
+          "cache_read": 100,
+          "cache_write": 0,
+          "cost": 0.0,
+          "input": 20,
+          "output": 12,
+          "thinking": 5
+        }
+      },
+      "per_run": true,
+      "session_id": "6e595917-88a2-46eb-b80e-857069356051",
+      "turns": 1,
+      "unknown": null
+    }
+  },
+  "antigravity/antigravity-run.jsonl": {
+    "activity": "says: MOCK-REPLY users=2",
+    "failure": null,
+    "lines": [
+      null,
+      null,
+      "says: MOCK-REPLY users=2",
+      null
+    ],
+    "usage": {
+      "cache_start": "warm",
+      "context_tokens": 120,
+      "models": {
+        "gemini-3.8-flash-low": {
+          "cache_read": 100,
+          "cache_write": 0,
+          "cost": 0.0,
+          "input": 20,
+          "output": 12,
+          "thinking": 5
+        }
+      },
+      "per_run": true,
+      "session_id": "6e595917-88a2-46eb-b80e-857069356051",
+      "turns": 1,
+      "unknown": null
+    }
+  },
+  "antigravity/antigravity-signed-out.jsonl": {
+    "activity": "error: authentication failed or timed out",
+    "failure": {
+      "class": "auth_invalid",
+      "message": "auth_invalid: authentication failed or timed out",
+      "retry_at": null,
+      "status": null
+    },
+    "lines": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      "error: authentication failed or timed out"
+    ],
+    "usage": {
+      "cache_start": null,
+      "context_tokens": null,
+      "models": {},
+      "session_id": null,
+      "turns": null,
+      "unknown": "no_result"
+    }
+  },
+  "antigravity/antigravity-tool.jsonl": {
+    "activity": "says: MOCK-REPLY users=2",
+    "failure": null,
+    "lines": [
+      null,
+      null,
+      null,
+      "list_dir: .",
+      null,
+      "says: MOCK-REPLY users=2",
+      null
+    ],
+    "usage": {
+      "cache_start": "warm",
+      "context_tokens": 120,
+      "models": {
+        "antigravity": {
+          "cache_read": 200,
+          "cache_write": 0,
+          "cost": 0.0,
+          "input": 40,
+          "output": 24,
+          "thinking": 10
+        }
+      },
+      "per_run": true,
+      "session_id": "0deaeba9-39e4-4453-bf45-b0949eb1c504",
+      "turns": 2,
+      "unknown": null
+    }
+  },
   "claude-provider/deepseek-401.jsonl": {
     "activity": "result: Not logged in · Please run /login",
     "failure": {

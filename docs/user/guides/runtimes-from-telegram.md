@@ -19,8 +19,9 @@ key or a provider key is billed per use and shows the last 7 days' spend
 from axe's own cost records (`$1.84 this week`, `usage::runtime_spend`);
 Codex shows none. One button per runtime (marked
 `!` when it needs you), *Add runtime* and *Routing →*; with no runtime yet,
-"No runtime yet. Set up Claude, Codex, OpenCode or Pi to start your bots." and
-one button per tool, three a row (*Log in Claude*, *Log in Codex*, *Set up OpenCode*, *Set up Pi*), both from the harness rows
+"No runtime yet. Set up Claude, Codex, OpenCode, Pi or Antigravity to start your bots." and
+one button per tool, three a row (*Log in Claude*, *Log in Codex*, *Set up OpenCode*, *Set up Pi*,
+*Antigravity*: a label that would pass 16 characters is the tool's name alone), both from the harness rows
 (`runtime_views::tools`, `telegram::runtimes_screen`). Every button edits
 the same message in place (`Gateway::runtimes_press`); runtime screens
 never change what a bot or task runs on.
@@ -146,6 +147,15 @@ on the others.
 - **Pi** works the same way as OpenCode (*Set up Pi*, `Pi 1`, the same
   provider and key screens); the node rewrites the runtime's Pi
   `settings.json` instead.
+- **Antigravity.** *Google sign-in* is its only login (no API key, no other
+  provider): the node runs `agy acp --login` in the runtime's own home, relays
+  the accounts.google.com link, and you sign in with your own Google account
+  (AI Pro or Ultra), then paste the code the page shows, or the full URL of
+  the page you land on, into the sealed form; it goes to that login's stdin,
+  as for Claude's web sign-in (same two-minute and one-hour limits). The
+  login is then checked with `agy usage --json`, and the card follows. One
+  Google account serves one person's runtimes: Google's terms forbid sharing
+  an Antigravity entitlement between users.
 
 **Models.** A runtime stores no model of its own: routing rules choose
 models. A provider login runs its row's default model (`provider.rs`

@@ -9,8 +9,11 @@
 //! 429, plus `opencode-live-*`: the real DeepSeek and OpenRouter 401 for a
 //! wrong key, captured on hlab), and the Pi logs (`pi/`, written by Pi
 //! 1.7.0 against the same mock: DeepSeek and OpenRouter, fresh and resumed,
-//! a tool call, thinking, 401, 402 and 429). `AXE_GOLDEN_WRITE=1` rewrites
-//! it.
+//! a tool call, thinking, 401, 402 and 429), and the Antigravity logs
+//! (`antigravity/`, written by `agy` 1.5.22 against a local Gemini API mock:
+//! fresh and resumed, a tool call, 401, 429 and 503 after its own retries,
+//! an unknown model, and a run that is not signed in).
+//! `AXE_GOLDEN_WRITE=1` rewrites it.
 use std::path::{Path, PathBuf};
 
 use axe::activity;
@@ -32,6 +35,7 @@ fn logs() -> Vec<String> {
         "codex-usage",
         "opencode",
         "pi",
+        "antigravity",
     ] {
         for e in std::fs::read_dir(Path::new(FIXTURES).join(dir)).unwrap() {
             let name = e.unwrap().file_name().to_string_lossy().to_string();
@@ -69,6 +73,8 @@ fn harness_of(name: &str) -> &'static harness::Harness {
             "opencode"
         } else if file.starts_with("pi-") {
             "pi"
+        } else if file.starts_with("antigravity-") {
+            "antigravity"
         } else {
             "claude-code"
         },

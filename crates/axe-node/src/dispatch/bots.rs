@@ -4,7 +4,7 @@
 //! the resource gate holds them only at its hard floor (`admission.rs`).
 use std::collections::BTreeMap;
 use std::fs::OpenOptions;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::mpsc;
 
@@ -95,6 +95,21 @@ pub fn transcribe_voices(
             (id, t)
         })
         .collect()
+}
+
+/// Writes bot `bot`'s system prompt as custom agent `name` at `path`
+/// (https://antigravity.google/docs/cli/commands/agents/: YAML `name` and
+/// `description`, then the prompt), when it changed.
+pub fn write_bot_agent(path: &Path, name: &str, bot: &str, system: &str) -> Result<()> {
+    let text = format!("---\nname: {name}\ndescription: axe bot {bot}\n---\n\n{system}");
+    if std::fs::read_to_string(path).ok().as_deref() == Some(text.as_str()) {
+        return Ok(());
+    }
+    let dir = path.parent().context("agent file has a folder")?;
+    std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    let tmp = path.with_extension("md.tmp");
+    std::fs::write(&tmp, &text).with_context(|| format!("write {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("write {}", path.display()))
 }
 
 /// Splices `bot_args` in before the first argument that holds `{prompt}`, or
@@ -395,6 +410,16 @@ impl Dispatcher {
         std::fs::write(&settings_file, bot::settings_json(exe))
             .with_context(|| format!("write {}", settings_file.display()))?;
 
+        // A CLI that reads a bot's system prompt from an agent file
+        // (Antigravity `--agent`): that file in the runtime's login directory.
+        let bot_agent = format!("axe-{}", b.home());
+        if let (Some(rel), Some(root)) = (
+            crate::harness::get(&rt.harness).and_then(|h| h.bot_agent_file),
+            rt.login_root(),
+        ) {
+            let path = root.join(rel.replace("{bot_agent}", &bot_agent));
+            write_bot_agent(&path, &bot_agent, &b.name, &system)?;
+        }
         let session_id = resume.map(|s| s.session_id.clone()).or_else(|| {
             (session_mode == SessionMode::Preset).then(|| uuid::Uuid::new_v4().to_string())
         });
@@ -413,6 +438,7 @@ impl Dispatcher {
             ("settings_file", settings_file.display().to_string()),
             ("system_prompt_toml", bot::toml_string(&system)),
             ("hooks_toml", bot::hooks_toml(exe)),
+            ("bot_agent", bot_agent),
         ]);
         let template = match resume {
             Some(_) => agent.resume_cmd.as_ref().expect("resume template checked"),

@@ -32,7 +32,11 @@ fn missing_file_uses_builtin_defaults() {
     let cfg = Config::load(&dir.path().join("nope.toml")).unwrap();
     assert_eq!(
         cfg.agents.keys().collect::<Vec<_>>(),
-        ["claude", "codex", "opencode", "pi"]
+        ["antigravity", "claude", "codex", "opencode", "pi"]
+    );
+    assert_eq!(
+        cfg.agents["antigravity"].session_mode().unwrap(),
+        SessionMode::Jsonl("conversation_id".into())
     );
     assert_eq!(
         cfg.agents["opencode"].session_mode().unwrap(),
@@ -403,7 +407,7 @@ session = "jsonl:thread_id"
     // import still sees one agent per harness.
     assert_eq!(
         cfg.agents.keys().collect::<Vec<_>>(),
-        ["claude", "opencode", "pi", "x"]
+        ["antigravity", "claude", "opencode", "pi", "x"]
     );
     assert!(Config::parse("[agents.x]\ncmd = [\"sh\"]\nharness = \"claude\"").is_err());
 }

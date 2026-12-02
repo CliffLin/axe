@@ -309,6 +309,47 @@ fn default_login(harness: &str) -> Option<&'static str> {
     crate::harness::get(harness).map(|h| h.default_login)
 }
 
+/// Makes `login` (a runtime's own home) a view of the node user's home
+/// `real`: every entry of `real` is linked in, except the paths `own`
+/// (the CLI's login and state, [`crate::harness::Harness::home_own`]),
+/// which stay the runtime's; a directory holding one of them (`.config`
+/// for `.config/antigravity`) is a real directory whose other entries are
+/// linked. An entry already in `login` (a link, or a file a run made) is
+/// kept. Idempotent; nothing when `login` is `real`.
+pub fn link_home(login: &Path, real: &Path, own: &[&str]) -> Result<()> {
+    fn walk(login: &Path, real: &Path, rel: &Path, own: &[&Path]) -> Result<()> {
+        let dir = real.join(rel);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            return Ok(());
+        };
+        for e in entries.flatten() {
+            let r = rel.join(e.file_name());
+            if own.iter().any(|o| *o == r) {
+                continue;
+            }
+            let at = login.join(&r);
+            if own.iter().any(|o| o.starts_with(&r)) {
+                if !at.is_dir() {
+                    std::fs::create_dir_all(&at)
+                        .with_context(|| format!("create {}", at.display()))?;
+                }
+                walk(login, real, &r, own)?;
+                continue;
+            }
+            if std::fs::symlink_metadata(&at).is_err() {
+                std::os::unix::fs::symlink(e.path(), &at)
+                    .with_context(|| format!("link {}", at.display()))?;
+            }
+        }
+        Ok(())
+    }
+    if login == real || real.starts_with(login) {
+        return Ok(());
+    }
+    let own: Vec<&Path> = own.iter().map(Path::new).collect();
+    walk(login, real, Path::new(""), &own)
+}
+
 /// The provider `id` a runtime of `harness` can hold a key login for.
 pub fn login_provider(harness: &str, id: &str) -> Result<&'static crate::provider::Provider> {
     let Some(h) = crate::harness::get(harness) else {
@@ -509,17 +550,33 @@ impl Runtime {
 
     /// Variables to set and to remove in the CLI's environment: a runtime on
     /// the CLI's default directory removes the variables, so the CLI finds
-    /// its login exactly where it always has.
+    /// its login exactly where it always has (`HOME` stays: it is the
+    /// default). A runtime whose login directory is a home
+    /// ([`crate::harness::Harness::home_own`]) has its links to the node
+    /// user's home refreshed here, before every launch ([`link_home`]).
     pub fn env(&self) -> LoginEnv {
         let Some(h) = crate::harness::get(&self.harness) else {
             return (vec![], vec![]);
         };
-        let (mut set, mut remove) = (vec![], vec![]);
+        let (mut set, mut remove): (Vec<(&'static str, String)>, _) = (
+            h.cli_env.iter().map(|(k, v)| (*k, v.to_string())).collect(),
+            vec![],
+        );
         for (var, sub) in h.login_env {
             match &self.login_dir {
                 Some(d) if sub.is_empty() => set.push((*var, d.display().to_string())),
                 Some(d) => set.push((*var, d.join(sub).display().to_string())),
+                None if *var == "HOME" => {}
                 None => remove.push(*var),
+            }
+        }
+        if let (Some(d), false, Some(home)) = (
+            &self.login_dir,
+            h.home_own.is_empty(),
+            std::env::var_os("HOME").map(PathBuf::from),
+        ) {
+            if let Err(e) = link_home(d, &home, h.home_own) {
+                eprintln!("axe node: runtime {}: link its home: {e:#}", self.name);
             }
         }
         let Some(dir) = &self.login_secrets else {
@@ -1056,8 +1113,9 @@ impl Runtime {
     fn probe_output(&self) -> Option<String> {
         let text = std::fs::read_to_string(self.probe_log()?).ok()?;
         let mut text = strip_ansi(&text);
-        for (_, v) in self.env().0 {
-            if !v.is_empty() {
+        let fixed = crate::harness::get(&self.harness).map_or(&[][..], |h| h.cli_env);
+        for (k, v) in self.env().0 {
+            if !v.is_empty() && !fixed.iter().any(|(f, _)| *f == k) {
                 text = text.replace(&v, "<redacted>");
             }
         }
@@ -2286,6 +2344,25 @@ echo '{}' > "$CLAUDE_CONFIG_DIR/.credentials.json"
 echo "Login successful."
 "#;
 
+/// A fake `agy acp --login` (the text 1.5.21 prints, store doc
+/// harvis/research/20261202-antigravity-harness.md section 8): a Google
+/// link, then the code or landing URL on stdin; a good one is kept as a
+/// file token in `$HOME/.gemini` (file storage forced).
+#[cfg(test)]
+pub(crate) const FAKE_AGY_LOGIN: &str = r#"#!/bin/sh
+[ "$1 $2" = "acp --login" ] || exit 3
+[ "$AGY_CLI_FORCE_FILE_TOKEN_STORAGE" = true ] || exit 4
+[ "$AGY_CLI_DISABLE_AUTO_UPDATE" = true ] || exit 5
+echo "Open this link in a browser to log in with Google:"
+echo
+echo "  https://accounts.google.com/o/oauth2/auth?client_id=x&state=y"
+echo
+echo "Then paste the authorization code, or the full URL of the page you land on, and press Enter:"
+read code
+[ "$code" = "4/good-code" ] || { echo "error: invalid authorization code"; exit 1; }
+mkdir -p "$HOME/.gemini/antigravity-cli" && echo '{}' > "$HOME/.gemini/antigravity-cli/token"
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2499,6 +2576,141 @@ exit 2
                 .any(|(k, _)| *k == "CLAUDE_CODE_OAUTH_TOKEN"),
             "the stale token was removed"
         );
+    }
+
+    /// An Antigravity runtime from Add: its own home as `HOME` (the CLI
+    /// keeps its login under it), self-update off and file token storage on
+    /// every launch, and Google sign-in relayed as a link plus the pasted
+    /// code. A runtime on the default login keeps the node's `HOME`.
+    #[test]
+    fn an_antigravity_runtime_signs_in_with_google_in_its_own_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let agy = dir.join("fake-agy");
+        std::fs::write(&agy, super::FAKE_AGY_LOGIN).unwrap();
+        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cfg = Config::parse(&format!(
+            "[runtimes]\ndir = \"{}\"\n[agents.antigravity]\ncmd = [\"{}\"]\n\
+             session = \"jsonl:conversation_id\"\nharness = \"antigravity\"\n",
+            dir.join("runtimes").display(),
+            agy.display()
+        ))
+        .unwrap();
+        std::fs::create_dir_all(dir.join("runtimes")).unwrap();
+        let mut reg = Registry::load(&cfg).unwrap();
+        assert_eq!(reg.create(&cfg, "antigravity").unwrap(), "antigravity-1");
+        let rt = reg.get("antigravity-1").unwrap().clone();
+        let home = dir.join("runtimes/antigravity-1/home");
+        assert_eq!(rt.login_root(), Some(home.clone()));
+        let (set, remove) = rt.env();
+        assert!(remove.is_empty(), "{remove:?}");
+        for (k, v) in [
+            ("HOME", home.display().to_string()),
+            ("AGY_CLI_DISABLE_AUTO_UPDATE", "true".into()),
+            ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true".into()),
+        ] {
+            assert!(set.contains(&(k, v.clone())), "{k}={v} in {set:?}");
+        }
+        assert_eq!(rt.probe, ["agy", "usage", "--json"]);
+        assert_eq!(rt.meter(), crate::harness::Meter::None);
+        // No key, no provider: sign-in only (owner msg #6704).
+        assert!(rt
+            .login(&cfg, "api_key", None, "AIzaSyA-xxxxxxxxxxxxxxxxxxx")
+            .is_err());
+        assert!(rt
+            .login(
+                &cfg,
+                "api_key",
+                Some("google"),
+                "AIzaSyA-xxxxxxxxxxxxxxxxxxx"
+            )
+            .is_err());
+
+        let login = |code: &str| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let mut l = rt
+                .device_login(&cfg, Duration::from_millis(800), move |ok| {
+                    tx.send(ok).unwrap();
+                })
+                .unwrap();
+            assert_eq!(
+                l.output,
+                "Open this link in a browser to log in with Google:\n  \
+                 https://accounts.google.com/o/oauth2/auth?client_id=x&state=y\n\
+                 Then paste the authorization code, or the full URL of the page you land on, \
+                 and press Enter:"
+            );
+            let mut input = l.code.take().expect("agy reads the code on stdin");
+            input.pass(code, DEVICE_CODE_WAIT).unwrap();
+            rx.recv_timeout(Duration::from_secs(10)).unwrap()
+        };
+        assert!(!login("4/bad-code"), "a refused code fails the login");
+        assert!(login("4/good-code"));
+        assert!(home.join(".gemini/antigravity-cli/token").exists());
+
+        // The default login (`login_dir` the CLI's own, `~`): HOME stays.
+        std::fs::create_dir_all(dir.join("runtimes/antigravity-9")).unwrap();
+        std::fs::write(
+            dir.join("runtimes/antigravity-9/runtime.toml"),
+            "harness = \"antigravity\"\nlogin_dir = \"~\"\n",
+        )
+        .unwrap();
+        let reg = Registry::load(&cfg).unwrap();
+        let rt = reg.get("antigravity-9").unwrap();
+        let (set, remove) = rt.env();
+        assert!(
+            remove.is_empty() && !set.iter().any(|(k, _)| *k == "HOME"),
+            "{set:?}"
+        );
+        assert!(set.contains(&("AGY_CLI_DISABLE_AUTO_UPDATE", "true".into())));
+        assert_eq!(rt.login_root(), Some(expand_tilde("~")));
+    }
+
+    /// A runtime's own home links the node user's home, except what the CLI
+    /// keeps as its own: its login and state stay apart, while git, gh and
+    /// axe find their usual files. A file a run made is kept.
+    #[test]
+    fn a_runtime_home_links_the_user_home_except_the_cli_own() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (real, login) = (tmp.path().join("real"), tmp.path().join("rt/home"));
+        for f in [
+            ".gitconfig",
+            ".config/gh/hosts.yml",
+            ".config/axe/token",
+            ".config/antigravity/plugin-secrets.json",
+            ".gemini/antigravity-cli/token",
+            ".local/bin/agy",
+        ] {
+            std::fs::create_dir_all(real.join(f).parent().unwrap()).unwrap();
+            std::fs::write(real.join(f), f).unwrap();
+        }
+        std::fs::create_dir_all(&login).unwrap();
+        std::fs::write(login.join(".bash_history"), "mine").unwrap();
+        let own = [".gemini", ".config/antigravity"];
+        link_home(&login, &real, &own).unwrap();
+        link_home(&login, &real, &own).unwrap();
+        let link = |p: &str| std::fs::read_link(login.join(p)).ok();
+        assert_eq!(link(".gitconfig"), Some(real.join(".gitconfig")));
+        assert_eq!(link(".local"), Some(real.join(".local")));
+        assert!(login.join(".config").is_dir() && link(".config").is_none());
+        assert_eq!(link(".config/gh"), Some(real.join(".config/gh")));
+        assert_eq!(
+            std::fs::read_to_string(login.join(".config/axe/token")).unwrap(),
+            ".config/axe/token"
+        );
+        assert!(!login.join(".gemini").exists());
+        assert!(!login.join(".config/antigravity").exists());
+        assert_eq!(
+            std::fs::read_to_string(login.join(".bash_history")).unwrap(),
+            "mine"
+        );
+        // A new entry of the user's home shows up at the next launch.
+        std::fs::write(real.join(".npmrc"), "x").unwrap();
+        link_home(&login, &real, &own).unwrap();
+        assert_eq!(link(".npmrc"), Some(real.join(".npmrc")));
+        // Never a home inside itself.
+        link_home(&real, &real, &own).unwrap();
+        assert!(std::fs::read_link(real.join(".gitconfig")).is_err());
     }
 
     /// Collects `reg`'s probes until `f` holds or 10 seconds pass.

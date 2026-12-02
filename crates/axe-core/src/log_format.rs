@@ -32,6 +32,13 @@ pub enum LogFormat {
     /// `tool_execution_*`, `auto_retry_*`, and `agent_settled` last.
     /// Transcripts `<agent>/sessions/<cwd>/<time>_<session>.jsonl`.
     Pi,
+    /// `agy -p --output-format stream-json` (Antigravity CLI 1.5): one
+    /// `init` (with the `conversation_id`), `step_update`s (a model call's
+    /// `usage` on `agent_response`, tools on `tool`) and one `result`, each
+    /// `{"event":"<type>","<type>":{...}}`; failures also as an
+    /// `AGY_ERROR: {json}` line on stderr. Conversations are
+    /// `<home>/.gemini/antigravity-cli/conversations/<id>.db`.
+    Antigravity,
 }
 
 /// Top-level event types only one format writes.
@@ -53,6 +60,8 @@ const CODEX_EVENTS: &[&str] = &[
     "item.completed",
 ];
 const OPENCODE_EVENTS: &[&str] = &["step_start", "step_finish", "tool_use", "retry"];
+/// Antigravity's lines carry `event`, not `type`.
+const ANTIGRAVITY_EVENTS: &[&str] = &["init", "step_update", "result"];
 const PI_EVENTS: &[&str] = &[
     "agent_start",
     "turn_start",
@@ -79,12 +88,18 @@ impl LogFormat {
         for line in BufReader::new(file).split(b'\n') {
             let Ok(line) = line else { break };
             let text = String::from_utf8_lossy(&line);
-            if !text.contains("\"type\"") {
+            if !text.contains("\"type\"") && !text.contains("\"event\"") {
                 continue;
             }
             let Ok(v) = serde_json::from_str::<Value>(text.trim()) else {
                 continue;
             };
+            if v["event"]
+                .as_str()
+                .is_some_and(|e| ANTIGRAVITY_EVENTS.contains(&e) && v[e].is_object())
+            {
+                return LogFormat::Antigravity;
+            }
             match v["type"].as_str() {
                 Some(t) if CODEX_EVENTS.contains(&t) => return LogFormat::Codex,
                 Some(t) if CLAUDE_EVENTS.contains(&t) => return LogFormat::Claude,
@@ -110,6 +125,7 @@ impl LogFormat {
             LogFormat::Codex => crate::usage::parse_codex(path, transcript_logins),
             LogFormat::OpenCode => crate::usage::parse_opencode(path),
             LogFormat::Pi => crate::usage::parse_pi(path),
+            LogFormat::Antigravity => crate::usage::parse_antigravity(path),
         }
     }
 
@@ -120,6 +136,7 @@ impl LogFormat {
             LogFormat::Codex => crate::failure::codex(path),
             LogFormat::OpenCode => crate::failure::opencode(path),
             LogFormat::Pi => crate::failure::pi(path),
+            LogFormat::Antigravity => crate::failure::antigravity(path),
         }
     }
 
@@ -141,6 +158,7 @@ impl LogFormat {
             LogFormat::Codex => crate::activity::codex(v),
             LogFormat::OpenCode => crate::activity::opencode(v),
             LogFormat::Pi => crate::activity::pi(v),
+            LogFormat::Antigravity => crate::activity::antigravity(v),
         }
     }
 
@@ -152,6 +170,7 @@ impl LogFormat {
             // In the CLI's database: nothing for retention to prune as files.
             LogFormat::OpenCode => vec![],
             LogFormat::Pi => crate::retention::scan_pi(dir),
+            LogFormat::Antigravity => crate::retention::scan_antigravity(dir),
         }
     }
 

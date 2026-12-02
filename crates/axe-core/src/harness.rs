@@ -160,6 +160,20 @@ pub struct Harness {
     /// for installs (`npm install -g <package>@<version>`); `None`: the
     /// CLI is installed by hand.
     pub package: Option<(&'static str, &'static str)>,
+    /// Variables every launch of the CLI gets (runs, logins, probes), on
+    /// any login: Antigravity's self-update off, as axe pins the version.
+    pub cli_env: &'static [(&'static str, &'static str)],
+    /// For a CLI that keeps its login under `$HOME` (its [`Harness::login_env`]
+    /// is `HOME`): the paths under a home that are the CLI's own. A
+    /// runtime's own home links every other entry of the node user's home
+    /// ([`crate::runtime::link_home`]), so the tools a run uses (git, gh,
+    /// axe, caches) find their usual files; these stay the runtime's.
+    pub home_own: &'static [&'static str],
+    /// Where a bot run's system prompt goes for a CLI that reads it from an
+    /// agent file instead of an argument: that file under the runtime's
+    /// login directory, with `{bot_agent}` (`axe-<bot>`, which
+    /// [`Harness::bot_args`] names). Written before each bot run.
+    pub bot_agent_file: Option<&'static str>,
 }
 
 /// A config file axe writes for a runtime ([`Harness::config`]).
@@ -383,6 +397,9 @@ pub const HARNESSES: &[Harness] = &[
         inbox_hook: true,
         config: ConfigFile::None,
         package: None,
+        cli_env: &[],
+        home_own: &[],
+        bot_agent_file: None,
     },
     Harness {
         name: "codex",
@@ -455,6 +472,9 @@ pub const HARNESSES: &[Harness] = &[
         inbox_hook: false,
         config: ConfigFile::None,
         package: None,
+        cli_env: &[],
+        home_own: &[],
+        bot_agent_file: None,
     },
     // OpenCode 2.x (`@opencode/cli`), verified on 2.4.3 in a scratch home
     // against a local provider mock (store doc
@@ -531,6 +551,9 @@ pub const HARNESSES: &[Harness] = &[
         inbox_hook: false,
         config: ConfigFile::OpenCode,
         package: Some(("@opencode/cli", "2.4.3")),
+        cli_env: &[],
+        home_own: &[],
+        bot_agent_file: None,
     },
     // Pi (`@earendil-works/pi-coding-agent`), verified on 1.7.0 in a scratch
     // home against a local provider mock (store doc
@@ -596,6 +619,88 @@ pub const HARNESSES: &[Harness] = &[
         inbox_hook: false,
         config: ConfigFile::Pi,
         package: Some(("@earendil-works/pi-coding-agent", "1.7.0")),
+        cli_env: &[],
+        home_own: &[],
+        bot_agent_file: None,
+    },
+    // Antigravity CLI (`agy`), verified on 1.5.22 (installed from Google's
+    // manifest, https://antigravity.google/docs/getting-started?tab=cli; not
+    // on npm) in a scratch home against a local Gemini API mock (store doc
+    // harvis/research/20261202-antigravity-harness.md, section 8). Flags:
+    // https://antigravity.google/docs/cli/reference/ and
+    // https://antigravity.google/docs/cli/headless/ (`-p`/`--print` takes the
+    // prompt as its value; `--conversation` resumes; without
+    // `--dangerously-skip-permissions` a blocked tool is soft-denied and the
+    // run still exits 0). The CLI picks the conversation id (`init`), and
+    // keeps everything under `$HOME/.gemini` and `$HOME/.config/antigravity`:
+    // no variable moves it, so a runtime's login directory is its HOME.
+    Harness {
+        name: "antigravity",
+        display: "Antigravity",
+        bin: "agy",
+        name_prefix: "antigravity",
+        agent: "antigravity",
+        launch: &[
+            "agy",
+            "--output-format",
+            "stream-json",
+            "--dangerously-skip-permissions",
+            "--print={prompt}",
+        ],
+        resume: &[
+            "agy",
+            "--output-format",
+            "stream-json",
+            "--dangerously-skip-permissions",
+            "--conversation",
+            "{session_id}",
+            "--print={prompt}",
+        ],
+        session: "jsonl:conversation_id",
+        login_env: &[("HOME", "")],
+        default_login: "~",
+        // Google by the owner's own Google account (AI Pro / Ultra quota);
+        // no API key login (owner msg #6704).
+        providers: Providers::Fixed("google", None),
+        quota: QuotaSource::None,
+        meter: Meter::None,
+        // `agy usage` ("Show account quota usage", `agy help usage` on
+        // 1.5.22) exits 1 at once when signed out ("Please sign in to view
+        // account usage").
+        probe: &["agy", "usage", "--json"],
+        // `agy acp --login`: "Log in with Google interactively, then exit
+        // (ACP terminal auth)" (`agy help acp`; https://antigravity.google/docs/cli/acp/).
+        // It prints an accounts.google.com URL and reads the code, or the
+        // URL the page lands on, from stdin.
+        logins: &[("device", None, "Google sign-in")],
+        login_checks: &[],
+        stdin_login: &[],
+        device_login: (&["acp", "--login"], true),
+        shared: &[],
+        // The bot's system prompt as a custom agent
+        // (https://antigravity.google/docs/cli/commands/agents/: "Global:
+        // ~/.gemini/config/agents/{agent_name}/agent.md", YAML `name` and
+        // `description`, then the prompt), selected with `--agent`.
+        bot_args: &["--agent", "{bot_agent}"],
+        bot_env: &[],
+        model_args: &["--model", "{model}"],
+        effort_args: &["--effort", "{effort}"],
+        model_effort_args: &[],
+        log: LogFormat::Antigravity,
+        inbox_hook: false,
+        config: ConfigFile::None,
+        package: None,
+        // `AGY_CLI_DISABLE_AUTO_UPDATE`: https://antigravity.google/docs/cli/troubleshooting/.
+        // `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is undocumented (seen in 1.5.21
+        // and 1.5.22 logs: "Using file-based token storage because
+        // AGY_CLI_FORCE_FILE_TOKEN_STORAGE is set"): the login stays a file
+        // in the runtime's home, never the user's shared desktop keyring.
+        cli_env: &[
+            ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
+            ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true"),
+        ],
+        home_own: &[".gemini", ".config/antigravity"],
+        bot_agent_file: Some(".gemini/config/agents/{bot_agent}/agent.md"),
     },
 ];
 
@@ -672,6 +777,9 @@ const TEST_HARNESSES: &[Harness] = &[Harness {
     inbox_hook: false,
     config: ConfigFile::None,
     package: None,
+    cli_env: &[],
+    home_own: &[],
+    bot_agent_file: None,
 }];
 
 /// The harness whose CLI binary is `bin` (a file name).
@@ -744,7 +852,12 @@ mod tests {
             if !table {
                 assert_eq!(h.probe.first(), Some(&h.bin), "{n}: probe runs the CLI");
                 assert!(h.probe.len() > 1, "{n}: probe");
-                assert!(!h.shared.is_empty(), "{n}: shared");
+                // A CLI whose login is a home links the node user's home
+                // whole ([`Harness::home_own`]) instead of a few entries.
+                assert!(
+                    !h.shared.is_empty() || !h.home_own.is_empty(),
+                    "{n}: shared"
+                );
             } else {
                 assert!(
                     crate::provider::of_harness(n).count() >= 2,
@@ -769,7 +882,23 @@ mod tests {
             }
             // A bot's system prompt reaches the CLI one way or the other.
             let bot = h.bot_args.join(" ") + &h.bot_env.iter().map(|(_, v)| *v).collect::<String>();
-            assert!(bot.contains("{system_prompt"), "{n}: bot_args or bot_env");
+            match h.bot_agent_file {
+                Some(f) => {
+                    assert!(bot.contains("{bot_agent}"), "{n}: bot_args name the agent");
+                    assert!(f.contains("{bot_agent}") && !f.starts_with('/'), "{n}: {f}");
+                }
+                None => assert!(bot.contains("{system_prompt"), "{n}: bot_args or bot_env"),
+            }
+            for (var, value) in h.cli_env {
+                crate::sealed::check_env_name(var).unwrap();
+                assert!(!value.is_empty(), "{n}: {var}");
+            }
+            if !h.home_own.is_empty() {
+                assert_eq!(h.login_env, &[("HOME", "")], "{n}: home_own needs HOME");
+                for p in h.home_own {
+                    assert!(!p.starts_with('/') && !p.contains(".."), "{n}: {p}");
+                }
+            }
             for (var, _) in h.bot_env {
                 crate::sealed::check_env_name(var).unwrap();
             }
@@ -908,5 +1037,49 @@ mod tests {
             .args(),
             ["--model", "deepseek/deepseek-flash", "--thinking", "high"]
         );
+    }
+    /// Antigravity (`agy` 1.5.22): the prompt as `--print`'s value, so model,
+    /// effort and bot arguments go in ahead of it; resume by the
+    /// conversation id the CLI printed; tools never ask (a soft-denied tool
+    /// still exits 0); its home is its login; Google sign-in only.
+    #[test]
+    fn antigravity_runs_agy_headless_with_its_own_home() {
+        let h = get("antigravity").unwrap();
+        assert_eq!(by_bin("agy").map(|h| h.name), Some("antigravity"));
+        assert_eq!(
+            h.launch,
+            [
+                "agy",
+                "--output-format",
+                "stream-json",
+                "--dangerously-skip-permissions",
+                "--print={prompt}"
+            ]
+        );
+        assert_eq!(
+            &h.resume[4..],
+            ["--conversation", "{session_id}", "--print={prompt}"]
+        );
+        assert_eq!(h.session, "jsonl:conversation_id");
+        assert_eq!(h.login_env, &[("HOME", "")]);
+        assert_eq!(h.home_own, &[".gemini", ".config/antigravity"]);
+        assert_eq!(h.logins, &[("device", None, "Google sign-in")]);
+        assert_eq!(h.device_login, (&["acp", "--login"][..], true));
+        assert_eq!(crate::provider::of_harness("antigravity").count(), 0);
+        assert_eq!(
+            crate::rule::Use {
+                harness: "antigravity".into(),
+                model: Some("gemini-4-neon-high".into()),
+                effort: Some("high".into()),
+            }
+            .args(),
+            ["--model", "gemini-4-neon-high", "--effort", "high"]
+        );
+        assert_eq!(h.bot_args, ["--agent", "{bot_agent}"]);
+        assert_eq!(
+            fill(&[h.bot_agent_file.unwrap()], "bot_agent", "axe-os-bot"),
+            [".gemini/config/agents/axe-os-bot/agent.md"]
+        );
+        assert!(crate::sealed::check_env_name("HOME").is_err(), "reserved");
     }
 }

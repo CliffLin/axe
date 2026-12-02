@@ -1,7 +1,8 @@
 //! Short "what is the agent doing" text from agent JSONL output, read by the
 //! run's harness's parser (`LogFormat::activity`): claude
 //! `--output-format stream-json`, codex `exec --json`, opencode
-//! `run --format json` or pi `--mode json`.
+//! `run --format json`, pi `--mode json` or agy `-p --output-format
+//! stream-json`.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
@@ -116,6 +117,32 @@ pub(crate) fn pi(v: &Value) -> Option<String> {
                 })?
         }
         "auto_retry_start" => format!("retrying: {}", v["errorMessage"].as_str().unwrap_or("")),
+        _ => return None,
+    })
+}
+
+/// agy -p --output-format stream-json (Antigravity): a tool step as it
+/// starts, a model reply's text, a failed result.
+pub(crate) fn antigravity(v: &Value) -> Option<String> {
+    Some(match v.get("event")?.as_str()? {
+        "step_update" => {
+            let step = &v["step_update"];
+            match step["step_type"].as_str()? {
+                "tool" if step["state"] == "ACTIVE" => {
+                    let info = &step["tool_info"];
+                    let name = info["name"].as_str().or(step["tool_name"].as_str())?;
+                    match tool_arg(&info["parameters"]) {
+                        Some(arg) => format!("{name}: {arg}"),
+                        None => name.to_string(),
+                    }
+                }
+                "agent_response" => format!("says: {}", nonempty(&step["text_delta"])?),
+                _ => return None,
+            }
+        }
+        "result" if v["result"]["status"] == "ERROR" => {
+            format!("error: {}", v["result"]["error"].as_str().unwrap_or(""))
+        }
         _ => return None,
     })
 }
