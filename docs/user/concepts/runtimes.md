@@ -70,9 +70,11 @@ kept as `<name>/login/<VAR>` (`DEEPSEEK_API_KEY`) and checked at once with the
 key check, which is also the runtime's probe. On Claude a provider login
 replaces the last login like any other, and the run gets
 `ANTHROPIC_BASE_URL`, the key as `ANTHROPIC_AUTH_TOKEN` (a bearer), the row's
-model per tier (`ANTHROPIC_DEFAULT_*_MODEL`, `CLAUDE_CODE_SUBAGENT_MODEL`) and
-an empty `ANTHROPIC_API_KEY`, never an Anthropic credential
-(`Runtime::env`). A rule's model that is none of the row's tier models
+default model as `ANTHROPIC_MODEL` (a rule's model wins over it as
+`--model`; without it Claude Code's own default, its Opus alias, would run
+the row's Opus tier), the row's model per tier (`ANTHROPIC_DEFAULT_*_MODEL`,
+`CLAUDE_CODE_SUBAGENT_MODEL`) and an empty `ANTHROPIC_API_KEY`, never an
+Anthropic credential (`Runtime::env`). A rule's model that is none of the row's tier models
 (`claude-code:openrouter/deepseek/deepseek-v4-flash`) takes every tier, so
 Claude Code's background and subagent calls stay on it
 (`runtime::tier_env`). From Telegram this login is *Other provider…*

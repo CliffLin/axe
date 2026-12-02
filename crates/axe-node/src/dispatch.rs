@@ -148,6 +148,22 @@ pub(crate) fn run_model(rt: &runtime::Runtime, with: Option<&Use>) -> Option<Str
 }
 
 impl Dispatcher {
+    /// A run's usage on runtime `agent` as stored: its models as
+    /// `provider/model` on the provider that bills it ([`Self::priced_provider`]),
+    /// and a model nothing priced at that provider's own price
+    /// ([`crate::usage::Parsed::priced_by`]).
+    pub(crate) fn priced(
+        &mut self,
+        usage: crate::usage::Parsed,
+        agent: &str,
+        provider: Option<&'static str>,
+    ) -> crate::usage::Parsed {
+        let provider = self.priced_provider(agent, provider);
+        usage
+            .on_provider(provider)
+            .priced_by(provider, |m| self.prices.price(m))
+    }
+
     /// The provider that bills a run on runtime `agent`: its provider login
     /// (`provider`, on a runtime whose logins accumulate), else the one
     /// provider key the runtime holds (Claude Code on DeepSeek). `None` for
@@ -179,6 +195,8 @@ pub struct Dispatcher {
     store: Store,
     runs: Vec<Run>,
     server_url: Option<String>,
+    /// Provider prices of models axe's table does not hold (OpenRouter).
+    prices: crate::provider::ModelPrices,
     /// Resource admission; `None` when `[resources]` is not configured.
     gate: Option<Gate>,
     admission: admission::Handle,
@@ -461,6 +479,11 @@ impl Dispatcher {
             deferred: Vec::new(),
             pre_checks: Vec::new(),
             profiles_unsupported: false,
+            prices: crate::provider::ModelPrices::new(
+                std::env::var(crate::runtime::KEY_CHECK_BASE_ENV)
+                    .ok()
+                    .filter(|b| !b.is_empty()),
+            ),
             reported: None,
             hold_path: admission::hold_path(),
             hold_logged: None,
@@ -1882,8 +1905,8 @@ impl Dispatcher {
                 &run.log_path,
                 &crate::usage::transcript_logins(&self.runtimes.runtimes),
             )
-            .with_model(run.model.as_deref())
-            .on_provider(self.priced_provider(&run.pick.agent, run.provider));
+            .with_model(run.model.as_deref());
+        let usage = self.priced(usage, &run.pick.agent, run.provider);
         // Only a plain exit is classified (a zero one only for a CLI that
         // exits 0 on a failed model call); stops, drains and aborts keep their path.
         let failure = block_note

@@ -639,6 +639,28 @@ pub fn openai_price(model: &str) -> Option<Price> {
     price_at(&format!("openai/{model}"), 0)
 }
 
+/// A provider catalog's price (OpenRouter `data.pricing`: USD per token as
+/// strings), per million tokens: `prompt` and `completion`, cache reads and
+/// writes at `input_cache_read` and `input_cache_write` (the 5-minute write
+/// Claude Code asks for), else the prompt price. `None` without a prompt
+/// and completion price, or with a negative one. Conditional `overrides`
+/// (long prompts, time windows) are per request and not applied: the
+/// default-conditions price, an estimate like Claude's own `costUSD`.
+pub fn catalog_price(pricing: &Value) -> Option<Price> {
+    let per_m = |k: &str| -> Option<f64> {
+        let v = &pricing[k];
+        let n = v.as_str().map_or(v.as_f64(), |s| s.parse().ok())?;
+        (n >= 0.0).then_some(n * 1e6)
+    };
+    let input = per_m("prompt")?;
+    Some(Price {
+        input,
+        cached: per_m("input_cache_read").unwrap_or(input),
+        cache_write: per_m("input_cache_write").unwrap_or(input),
+        output: per_m("completion")?,
+    })
+}
+
 /// Whether the tool's own cost for a model stands: Claude Code's `costUSD`
 /// only when it priced the model from its list (`costBasis: "list"`); a log
 /// that names no basis (every other tool, older Claude Code) is taken as is.
@@ -656,6 +678,33 @@ impl Parsed {
         };
         if let Some(t) = self.models.remove(OPENCODE_UNKNOWN_MODEL) {
             self.models.insert(model.to_owned(), t);
+        }
+        self
+    }
+
+    /// Each `provider/model` of a run on a provider's login
+    /// ([`Parsed::on_provider`]) that its tool gave no trusted cost and
+    /// [`PRICES`] has no row for, priced at `price(model)`: its provider's
+    /// own price now (`provider::ModelPrices`, Claude Code on OpenRouter).
+    /// Its cost is then known, not $0. Runs that report their own cost
+    /// (OpenCode) and models the table prices keep theirs.
+    pub fn priced_by(
+        mut self,
+        provider: Option<&str>,
+        mut price: impl FnMut(&str) -> Option<Price>,
+    ) -> Parsed {
+        let Some(provider) = provider else {
+            return self;
+        };
+        let prefix = format!("{provider}/");
+        for (model, t) in self.models.iter_mut() {
+            if !model.starts_with(&prefix) || t.cost >= COST_EPSILON || price_at(model, 0).is_some()
+            {
+                continue;
+            }
+            if let Some(p) = price(model) {
+                t.cost = p.cost(t);
+            }
         }
         self
     }

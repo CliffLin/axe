@@ -630,8 +630,8 @@ impl Dispatcher {
                 &run.log_path,
                 &crate::usage::transcript_logins(&self.runtimes.runtimes),
             )
-            .with_model(run.model.as_deref())
-            .on_provider(self.priced_provider(&run.agent, run.provider));
+            .with_model(run.model.as_deref());
+        let usage = self.priced(usage, &run.agent, run.provider);
         // A failed exit caused by quota, credit, login or provider is not the
         // bot's failure (Pi exits 0 after a failed model call).
         let outage = (reason == "exit")
