@@ -377,17 +377,6 @@ pub fn provider_text(name: &str, harness: &str, first: bool) -> String {
     }
 }
 
-/// The card after the owner picked `model` as runtime `name`'s default
-/// model on provider `id`.
-pub fn model_set_text(name: &str, id: &str, model: &str) -> String {
-    format!(
-        "{} runs {} on {model} by default. A routing rule can still name another model; pick \
-         again below to change it.",
-        display(name),
-        provider_label(id)
-    )
-}
-
 /// Paste provider `id`'s API key for runtime `name` (O-b); `Other…` takes
 /// a base URL with it (`anthropic`: Claude Code's Anthropic-compatible one).
 pub fn key_text(name: &str, id: &str, anthropic: bool) -> String {
@@ -399,7 +388,7 @@ pub fn key_text(name: &str, id: &str, anthropic: bool) -> String {
         return format!(
             "{} · Other provider\nAny server with {api} that lists its models. Give its base \
              URL (https://…, or http://localhost for one on your node) and an API key in a sealed \
-             form that only your node can read. Then pick a model from its list.",
+             form that only your node can read.",
             display(name)
         );
     }
@@ -771,22 +760,21 @@ pub fn alert_text(a: &Value, r: &Routing, me: Option<&str>, c: &Clock) -> String
         }
         (Some(LOGIN_OK), _) if a["provider"].is_string() => {
             let id = a["provider"].as_str().unwrap_or_default();
-            let model = a["model"]
-                .as_str()
-                .unwrap_or_else(|| crate::provider::get(id).map_or("", |p| p.default_model));
-            let mut head = format!("{n} is ready with {} ({model}).", provider_label(id));
-            // The model pick (`telegram::model_rows`), or why there is none.
-            if a["models"].as_array().is_some_and(|m| m.len() > 1) {
-                head.push_str(&format!(
-                    "\nPick its default model below; {model} until you do. A routing rule can \
-                     still name another."
-                ));
-            } else if let Some(e) = a["models_error"].as_str() {
-                head.push_str(&format!(
-                    "\nIts model list didn't load ({e}), so it runs {model}. A routing rule can \
-                     name another model."
-                ));
-            }
+            let model = crate::provider::get(id).map_or("", |p| p.default_model);
+            // Models come from routing rules, which the owner sets by
+            // asking the bot; a row's default runs when a rule names none.
+            let head = match model {
+                "" => format!(
+                    "{n} is ready with {}. It has no default model: tell me which model to \
+                     run on it (e.g. \"run research tasks on {n} with model X\").",
+                    provider_label(id)
+                ),
+                m => format!(
+                    "{n} is ready with {} ({m}). For another model, tell me which (e.g. \"run \
+                     research tasks on {n} with model X\").",
+                    provider_label(id)
+                ),
+            };
             match r.used(name, harness) {
                 true => head,
                 false => format!(

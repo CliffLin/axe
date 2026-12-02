@@ -457,6 +457,12 @@ impl Dispatcher {
         }
         env.push(("AXE_WORKTREE", cwd.display().to_string()));
         let started_at = super::now_unix();
+        // A model the rule names is declared in the runtime's config first.
+        if with.as_ref().is_some_and(|u| u.model.is_some()) {
+            if let Err(e) = rt.write_config_for(with.as_ref()) {
+                eprintln!("axe node: runtime {}: config: {e:#}", rt.name);
+            }
+        }
         let (login, unset) = rt.env();
         env.extend(login);
         env.extend(crate::runtime::tier_env(with.as_ref()));

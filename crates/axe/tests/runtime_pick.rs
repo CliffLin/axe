@@ -937,3 +937,126 @@ agents = ["claude"]
         }
     }
 }
+
+/// Models come from rules only (task 2447): an OpenCode runtime on an
+/// OpenRouter key runs the model a rule names (`-m provider/model`,
+/// declared in its `opencode.json` first), and with a rule naming no model
+/// runs the provider row's default from its config; nothing about a model
+/// is stored with the runtime.
+#[test]
+fn opencode_runs_the_rules_model_else_the_providers_default() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let fake = bin.join("opencode");
+    std::fs::write(&fake, FAKE).unwrap();
+    std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let rt = dir.join("runtimes/opencode-1");
+    std::fs::create_dir_all(rt.join("home")).unwrap();
+    std::fs::create_dir_all(rt.join("login")).unwrap();
+    std::fs::write(
+        rt.join("runtime.toml"),
+        format!(
+            "harness = \"opencode\"\nagent = \"opencode\"\nlogin_dir = \"{}\"\nprobe = []\n",
+            rt.join("home").display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        rt.join("login/OPENROUTER_API_KEY"),
+        format!("sk-or-v1-{}", "2".repeat(64)),
+    )
+    .unwrap();
+    std::fs::write(
+        rt.join("state.json"),
+        json!({"state": "ok", "providers": {"openrouter": "ok"}}).to_string(),
+    )
+    .unwrap();
+    for p in ["a", "b"] {
+        std::fs::create_dir_all(dir.join("ws").join(p)).unwrap();
+    }
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    let cfg = format!(
+        r#"
+workspace_root = "{ws}"
+log_dir = "{logs}"
+poll_seconds = 1
+
+[pool]
+total = 4
+
+[worktrees]
+
+[runtimes]
+dir = "{runtimes}"
+
+[agents.opencode]
+cmd = ["{bin}/opencode", "run", "{{prompt}}"]
+session = "none"
+harness = "opencode"
+"#,
+        ws = dir.join("ws").display(),
+        logs = dir.join("logs").display(),
+        runtimes = dir.join("runtimes").display(),
+        bin = bin.display(),
+    );
+    let path = dir.join("config.toml");
+    std::fs::write(&path, cfg).unwrap();
+    let srv = Server::start_with(dir, &path, Some(TOKEN), &[], &[]);
+    let rig = Rig { _tmp: tmp, srv };
+    rig.ok(&["rule", "add", "--default", "--use", "opencode"]);
+    rig.ok(&[
+        "rule",
+        "add",
+        "--match",
+        "label=a",
+        "--use",
+        "opencode:openrouter/openai/gpt-6.2-sol",
+    ]);
+    let config = rig
+        .dir()
+        .join("runtimes/opencode-1/home/config/opencode/opencode.json");
+    let read = || -> Value { serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap() };
+
+    // No model in the rule: no -m, the config's default (the row's).
+    let id: i64 = rig
+        .ok(&["task", "add", "--title", "t", "--project", "b"])
+        .trim()
+        .parse()
+        .unwrap();
+    rig.dispatch_once();
+    let (runtime, rule, args) = rig.task_pick(id).expect("a run");
+    assert_eq!(
+        (runtime.as_str(), rule.as_str()),
+        ("opencode-1", "rule:1 (default)")
+    );
+    assert!(args.is_empty(), "{args:?}");
+    assert_eq!(
+        read()["model"],
+        "openrouter/~anthropic/claude-sonnet-latest"
+    );
+
+    // The rule's model: passed with -m and declared under its provider.
+    let id: i64 = rig
+        .ok(&["task", "add", "--title", "t", "--project", "a"])
+        .trim()
+        .parse()
+        .unwrap();
+    rig.dispatch_once();
+    let (runtime, rule, args) = rig.task_pick(id).expect("a run");
+    assert_eq!(
+        (runtime.as_str(), rule.as_str()),
+        ("opencode-1", "rule:2 (label=a)")
+    );
+    assert_eq!(args, ["-m", "openrouter/openai/gpt-6.2-sol"]);
+    let v = read();
+    assert_eq!(v["model"], "openrouter/~anthropic/claude-sonnet-latest");
+    assert_eq!(
+        v["provider"]["openrouter"]["models"],
+        json!({"~anthropic/claude-sonnet-latest": {}, "openai/gpt-6.2-sol": {}})
+    );
+    let state = std::fs::read_to_string(rig.dir().join("runtimes/opencode-1/state.json")).unwrap();
+    assert!(!state.contains("model"), "{state}");
+}

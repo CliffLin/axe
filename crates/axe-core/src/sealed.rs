@@ -1527,8 +1527,7 @@ impl Desk {
         self
     }
 
-    /// The desk handing registry changes (`runtime_add`, `runtime_remove`,
-    /// `runtime_model`)
+    /// The desk handing registry changes (`runtime_add`, `runtime_remove`)
     /// to the node, which applies them between picks and answers.
     pub fn with_runtime_jobs(mut self, jobs: RuntimeJobs) -> Desk {
         self.runtime_jobs = Some(jobs);
@@ -1586,7 +1585,7 @@ impl Desk {
             Some("form_sign") => self.sign(q, now),
             Some("form_deliver") => self.deliver(q, now),
             Some("runtime_login") => self.device_login(q),
-            Some("runtime_add" | "runtime_remove" | "runtime_model") => self.runtime_job(q),
+            Some("runtime_add" | "runtime_remove") => self.runtime_job(q),
             Some("runtime_check") => self.check(q),
             _ => Err(anyhow::anyhow!("unknown form job")),
         };

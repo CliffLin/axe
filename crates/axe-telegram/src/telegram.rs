@@ -122,10 +122,8 @@ const WEB_GROUP: &str = "A sign-in link goes only to my private chat: send /web 
 /// provider's key screen, `rtx:<runtime>` cancel a login (a new runtime that never
 /// logged in is dropped), `rtrm:<runtime>` confirm a removal (A6),
 /// `rtrm!:<runtime>` remove, `rtroute` the routing view (R1, read only),
-/// `rtcheck:<runtime>` check a login now (out of credit: after a top-up),
-/// `rtmodel:<runtime>:<i>` pick the `i`th model of a ready card's list (its
-/// `flags.models`, for its `flags.provider`), `rtmpage:<runtime>:<page>`
-/// turn that list's page, and `rtdone` close a card. On a screen a press edits it in place; on a card it
+/// `rtcheck:<runtime>` check a login now (out of credit: after a top-up) and
+/// `rtdone` close a card. On a screen a press edits it in place; on a card it
 /// replies with the screen. Routing has no buttons of its own: the owner
 /// asks the bot in free text.
 const RUNTIMES_BUTTON: &str = "runtimes";
@@ -141,13 +139,13 @@ const DONE_BUTTON: &str = "rtdone";
 const CHECK_BUTTON: &str = "rtcheck:";
 const PROVIDER_BUTTON: &str = "rtprov:";
 const KEY_BUTTON: &str = "rtkey:";
-const MODEL_BUTTON: &str = "rtmodel:";
-const MODEL_PAGE: &str = "rtmpage:";
-/// Models per page of a model pick: one a row, within Telegram's keyboard.
-const MODEL_PAGE_SIZE: usize = 8;
 /// Buttons of the retired mixed `/runtimes` row (primary, backup, no
-/// backup, cancel a removal): a press on an old message only gets a toast.
-const RETIRED_BUTTONS: &[&str] = &["rtpri:", "rtbak:", "rtbak-", "rtrm-"];
+/// backup, cancel a removal) and of the retired ready-card model pick
+/// (models come from routing rules): a press on an old message only gets
+/// a toast.
+const RETIRED_BUTTONS: &[&str] = &[
+    "rtpri:", "rtbak:", "rtbak-", "rtrm-", "rtmodel:", "rtmpage:",
+];
 const RETIRED_TOAST: &str =
     "This button is retired: /runtimes lists your runtimes; tell me to change routing.";
 /// Callback data prefix of the `/cost` reply's buttons: `cost:<group>`
@@ -176,10 +174,6 @@ enum RuntimePress<'a> {
     Confirm(&'a str),
     /// Check a login now: a passing check ends out of credit.
     Check(&'a str),
-    /// Pick a ready card's model: runtime, index in its list.
-    Model(&'a str, usize),
-    /// Turn a ready card's model list: runtime, page.
-    ModelPage(&'a str, usize),
     Routing,
     Done,
     Retired,
@@ -202,14 +196,6 @@ impl<'a> RuntimePress<'a> {
         }
         if let Some(n) = data.strip_prefix(CHECK_BUTTON) {
             return Some(RuntimePress::Check(n));
-        }
-        if let Some(m) = data.strip_prefix(MODEL_BUTTON) {
-            let (name, i) = m.rsplit_once(':')?;
-            return Some(RuntimePress::Model(name, i.parse().ok()?));
-        }
-        if let Some(m) = data.strip_prefix(MODEL_PAGE) {
-            let (name, page) = m.rsplit_once(':')?;
-            return Some(RuntimePress::ModelPage(name, page.parse().ok()?));
         }
         if let Some(n) = data.strip_prefix(LOGIN_CANCEL) {
             return Some(RuntimePress::CancelLogin(n));
@@ -461,60 +447,6 @@ fn routing_screen(r: &Routing, me: &str, c: &Clock) -> Screen {
         crate::runtime_views::routing_text(r, Some(me), c),
         vec![vec![button("← Runtimes", RUNTIMES_BUTTON)]],
     )
-}
-
-/// The model pick of runtime `name`'s ready card: page `page` of `models`
-/// (one a row, `current` marked), ‹ Back and More › between pages, then
-/// Routing and Done.
-fn model_rows(
-    name: &str,
-    models: &[String],
-    current: &str,
-    page: usize,
-) -> Vec<Vec<(String, String)>> {
-    let pages = models.len().div_ceil(MODEL_PAGE_SIZE).max(1);
-    let page = page.min(pages - 1);
-    let mut rows: Vec<Vec<(String, String)>> = models
-        .iter()
-        .enumerate()
-        .skip(page * MODEL_PAGE_SIZE)
-        .take(MODEL_PAGE_SIZE)
-        .map(|(i, m)| {
-            let label = match m == current {
-                true => format!("• {m}"),
-                false => m.clone(),
-            };
-            vec![button(label, format!("{MODEL_BUTTON}{name}:{i}"))]
-        })
-        .collect();
-    let mut nav = vec![];
-    if page > 0 {
-        nav.push(button("‹ Back", format!("{MODEL_PAGE}{name}:{}", page - 1)));
-    }
-    if page + 1 < pages {
-        nav.push(button(
-            format!("More › ({}/{pages})", page + 1),
-            format!("{MODEL_PAGE}{name}:{}", page + 1),
-        ));
-    }
-    if !nav.is_empty() {
-        rows.push(nav);
-    }
-    rows.push(vec![
-        button("Routing →", ROUTING_BUTTON),
-        button("Done", DONE_BUTTON),
-    ]);
-    fit(rows)
-}
-
-/// The models of ready card flags `f` (`flags.models`).
-fn card_models(f: &Value) -> Vec<String> {
-    f["models"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|m| m.as_str().map(String::from))
-        .collect()
 }
 
 /// A runtime card's buttons (A5, A7), and whether it is a state card that
@@ -1772,9 +1704,6 @@ impl Gateway {
         let card = f["runtime_alert"] == true || f["runtime_ready"] == true;
         let ours = match &press {
             RuntimePress::Done => card,
-            RuntimePress::Model(..) | RuntimePress::ModelPage(..) => {
-                f["runtime_ready"] == true && f["models"].is_array()
-            }
             RuntimePress::List
             | RuntimePress::Routing
             | RuntimePress::Menu(_)
@@ -1791,22 +1720,6 @@ impl Gateway {
         // (a passing one closes the out-of-credit card in place).
         let toast = match press {
             RuntimePress::Retired => Some(RETIRED_TOAST.to_string()),
-            RuntimePress::Model(name, i) => Some(match card_models(f).get(i) {
-                None => "That model is no longer on this card.".to_string(),
-                Some(model) => {
-                    let provider = f["provider"].as_str().unwrap_or_default();
-                    match store.runtime_model(name, provider, model) {
-                        Ok(()) => {
-                            store.set_flag(stored.id, "$.model", json!(model))?;
-                            format!("{} runs {model} by default", routing::display(name))
-                        }
-                        Err(e) => format!("The model was not set: {e:#}")
-                            .chars()
-                            .take(190)
-                            .collect(),
-                    }
-                }
-            }),
             RuntimePress::Check(name) => Some(match store.runtime_check(name) {
                 Ok(()) => {
                     self.login_started(name, &b.name(), chat);
@@ -1844,31 +1757,6 @@ impl Gateway {
         };
         let next: Screen = match press {
             RuntimePress::Retired | RuntimePress::Check(_) => return Ok(true),
-            // A ready card's model pick edits the card in place.
-            RuntimePress::Model(name, _) | RuntimePress::ModelPage(name, _) => {
-                let fresh = store.message_at(&b.name(), chat, tg_msg)?.unwrap_or(stored);
-                let models = card_models(&fresh.flags);
-                let current = fresh.flags["model"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_string();
-                let (text, page) = match press {
-                    RuntimePress::Model(_, i) if models.get(i) == Some(&current) => (
-                        crate::runtime_views::model_set_text(
-                            name,
-                            fresh.flags["provider"].as_str().unwrap_or_default(),
-                            &current,
-                        ),
-                        i / MODEL_PAGE_SIZE,
-                    ),
-                    RuntimePress::Model(_, i) => (fresh.text.clone(), i / MODEL_PAGE_SIZE),
-                    RuntimePress::ModelPage(_, p) => (fresh.text.clone(), p),
-                    _ => unreachable!(),
-                };
-                let rows = model_rows(name, &models, &current, page);
-                self.edit_screen(b, store, &fresh, &(text, rows));
-                return Ok(true);
-            }
             RuntimePress::Done => {
                 store.claim_close(stored.id, &stored.text, "done")?;
                 self.clear_buttons(b, chat, tg_msg);
@@ -2317,19 +2205,11 @@ impl Gateway {
         let clock = Clock::new(&store.bot_timezone(&name).unwrap_or_default(), now());
         let text = crate::runtime_views::alert_text(a, &r, Some(&name), &clock);
         let (buttons, state_card) = card_buttons(a, &r);
-        let mut opts = SendOpts {
+        let opts = SendOpts {
             chat,
             buttons,
             ..SendOpts::default()
         };
-        // A provider login that passed with its model list: the pick.
-        let models: Vec<String> = card_models(a);
-        let model = a["model"].as_str().unwrap_or_default();
-        let pick =
-            a["class"] == crate::runtime::LOGIN_OK && a["provider"].is_string() && models.len() > 1;
-        if pick {
-            (opts.buttons, opts.rows) = flat(&model_rows(runtime, &models, model, 0));
-        }
         let out = self.send(store, &name, &text, &opts)?;
         let id = out
             .last()
@@ -2341,11 +2221,6 @@ impl Gateway {
                 store.set_flag(id, "$.runtime_ready", json!(true))?;
                 store.set_flag(id, "$.runtime", json!(runtime))?;
             }
-        }
-        if pick {
-            store.set_flag(id, "$.provider", a["provider"].clone())?;
-            store.set_flag(id, "$.models", json!(models))?;
-            store.set_flag(id, "$.model", json!(model))?;
         }
         if let (true, Some(w)) = (nearly, window) {
             store.set_flag(id, "$.nearly_out", json!(w))?;
@@ -4740,7 +4615,7 @@ mod tests {
                 "Claude 2 · Other provider\nAny server with an Anthropic-compatible API \
                  (Messages) that lists its models. Give its base URL (https://…, or \
                  http://localhost for one on your node) and an API key in a sealed form that \
-                 only your node can read. Then pick a model from its list."
+                 only your node can read."
             );
             assert_eq!(labels(&s.1), [vec!["Paste URL + key", "Cancel"]]);
             assert_eq!(
@@ -4873,13 +4748,32 @@ mod tests {
             let ok = a("login_ok", "ok", "");
             assert_eq!(
                 crate::runtime_views::alert_text(&ok, &r, Some("tn-cos"), &c),
-                "OpenCode 1 is ready with DeepSeek (deepseek-flash).\nNot used yet. To use it, \
-                 tell me (e.g. \"run research tasks on OpenCode 1\"); Routing shows the result."
+                "OpenCode 1 is ready with DeepSeek (deepseek-flash). For another model, tell me \
+                 which (e.g. \"run research tasks on OpenCode 1 with model X\").\nNot used yet. \
+                 To use it, tell me (e.g. \"run research tasks on OpenCode 1\"); Routing shows \
+                 the result."
             );
+            // A ready card has no model buttons: rules choose models.
             assert_eq!(
                 card_buttons(&ok, &r).0,
                 [button("Routing →", "rtroute"), button("Done", "rtdone")]
             );
+            // `Other…` has no default model: a rule names it.
+            let mut other = ok.clone();
+            other["provider"] = json!("other");
+            assert_eq!(
+                crate::runtime_views::alert_text(&other, &r, Some("tn-cos"), &c)
+                    .lines()
+                    .next(),
+                Some(
+                    "OpenCode 1 is ready with Other. It has no default model: tell me which \
+                     model to run on it (e.g. \"run research tasks on OpenCode 1 with model X\")."
+                )
+            );
+            // An old card's model pick only gets a toast.
+            for d in ["rtmodel:opencode-1:3", "rtmpage:opencode-1:1"] {
+                assert_eq!(RuntimePress::parse(d), Some(RuntimePress::Retired), "{d}");
+            }
             let msg = "DeepSeek: wrong API key (HTTP 401) {\"error\":\"invalid key\"}";
             let failed = a("login_failed", "removed", msg);
             assert_eq!(
@@ -4907,79 +4801,6 @@ mod tests {
                     button("Done", "rtdone")
                 ]
             );
-
-            // Ready with its model list: the pick, the current model first.
-            let mut listed = a("login_ok", "ok", "");
-            listed["model"] = json!("deepseek-flash");
-            listed["models"] = json!(["deepseek-flash", "deepseek-v4-pro"]);
-            assert_eq!(
-                crate::runtime_views::alert_text(&listed, &r, Some("tn-cos"), &c),
-                "OpenCode 1 is ready with DeepSeek (deepseek-flash).\nPick its default model \
-                 below; deepseek-flash until you do. A routing rule can still name another.\nNot \
-                 used yet. To use it, tell me (e.g. \"run research tasks on OpenCode 1\"); \
-                 Routing shows the result."
-            );
-            // The list failed: it runs the row's default.
-            let mut failed = a("login_ok", "ok", "");
-            failed["model"] = json!("deepseek-flash");
-            failed["models_error"] = json!("HTTP 503");
-            assert!(crate::runtime_views::alert_text(&failed, &r, None, &c).starts_with(
-                "OpenCode 1 is ready with DeepSeek (deepseek-flash).\nIts model list didn't load \
-                 (HTTP 503), so it runs deepseek-flash. A routing rule can name another model."
-            ));
-        }
-
-        /// The model pick on a ready card (spec: "pick a model from that
-        /// provider's live model list ... paged"): eight a page, one a row,
-        /// the current one marked, Back and More between pages, then Routing
-        /// and Done; every callback within Telegram's 64 bytes.
-        #[test]
-        fn model_pick_pages() {
-            let models: Vec<String> = (0..20).map(|i| format!("vendor/model-{i}")).collect();
-            let rows = model_rows("opencode-1", &models, "vendor/model-0", 0);
-            let l = labels(&rows);
-            assert_eq!(l[0], ["• vendor/model-0"]);
-            assert_eq!(l[1], ["vendor/model-1"]);
-            assert_eq!(l[8], ["More › (1/3)"]);
-            assert_eq!(l[9], ["Routing →", "Done"]);
-            assert_eq!(rows.len(), 10);
-            assert_eq!(data(&rows)[1], "rtmodel:opencode-1:1");
-            assert_eq!(data(&rows)[8], "rtmpage:opencode-1:1");
-            let rows = model_rows("opencode-1", &models, "vendor/model-17", 2);
-            let l = labels(&rows);
-            assert_eq!(l[0], ["vendor/model-16"]);
-            assert_eq!(l[1], ["• vendor/model-17"]);
-            assert_eq!(l[4], ["‹ Back"]);
-            assert_eq!(data(&rows)[0], "rtmodel:opencode-1:16");
-            assert_eq!(data(&rows)[4], "rtmpage:opencode-1:1");
-            // A page past the end shows the last one.
-            assert_eq!(
-                model_rows("opencode-1", &models, "", 9),
-                rows_of(&models, 2)
-            );
-            let rows = model_rows("opencode-1", &models, "", 1);
-            assert_eq!(labels(&rows)[8], ["‹ Back", "More › (2/3)"]);
-            for (d, want) in [
-                (
-                    "rtmodel:opencode-1:12",
-                    RuntimePress::Model("opencode-1", 12),
-                ),
-                (
-                    "rtmpage:opencode-1:2",
-                    RuntimePress::ModelPage("opencode-1", 2),
-                ),
-            ] {
-                assert_eq!(RuntimePress::parse(d), Some(want), "{d}");
-            }
-            assert_eq!(RuntimePress::parse("rtmodel:opencode-1:x"), None);
-            assert_eq!(
-                crate::runtime_views::model_set_text("opencode-1", "openrouter", "z-ai/glm-5"),
-                "OpenCode 1 runs OpenRouter on z-ai/glm-5 by default. A routing rule can still \
-                 name another model; pick again below to change it."
-            );
-            fn rows_of(models: &[String], page: usize) -> Vec<Vec<(String, String)>> {
-                model_rows("opencode-1", models, "", page)
-            }
         }
 
         /// One meter slot per line (store doc

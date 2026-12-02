@@ -346,10 +346,6 @@ const TWINS: &[(&str, &str)] = &[
         "runtime_check",
         r#"("POST", ["api", "runtimes", name, "check"])"#,
     ),
-    (
-        "runtime_model",
-        r#"("POST", ["api", "runtimes", name, "model"])"#,
-    ),
     ("view", r#"("GET", ["api", "views", view])"#),
     ("form_submit", r#"("POST", ["api", "forms", id, "submit"])"#),
     ("task_exists", r#"("GET", ["api", "tasks", id])"#),

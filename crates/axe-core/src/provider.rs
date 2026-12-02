@@ -17,7 +17,7 @@ pub struct ClaudeModels {
     pub subagent: &'static str,
 }
 
-/// How a provider takes its key on the key check and the model list.
+/// How a provider takes its key on the key check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Auth {
     /// `Authorization: Bearer <key>`.
@@ -26,23 +26,8 @@ pub enum Auth {
     Header(&'static str),
 }
 
-/// The shape of a provider's model list ([`parse_models`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModelList {
-    /// OpenAI's: `{"data": [{"id", "created"?}]}` (OpenAI, DeepSeek,
-    /// OpenRouter, Anthropic, and OpenAI-compatible servers).
-    Data,
-    /// Gemini's: `{"models": [{"name": "models/<id>",
-    /// "supportedGenerationMethods"}]}`.
-    Gemini,
-}
-
 /// The id of the custom row (`Other…`).
 pub const OTHER: &str = "other";
-
-/// The most models a model pick offers: the suggested one, then the
-/// provider's list (newest first where it dates them).
-pub const MODELS_MAX: usize = 48;
 
 #[derive(Debug)]
 pub struct Provider {
@@ -61,27 +46,21 @@ pub struct Provider {
     /// [`Provider::bad_key`] a wrong one. The login check and the probe of
     /// a key login. Empty on a [`Provider::custom`] row: from its base URL.
     pub key_check: &'static str,
-    /// How the key goes with the key check and the model list.
+    /// How the key goes with the key check.
     pub auth: Auth,
     /// Other headers the provider's API requires on every call.
     pub headers: &'static [(&'static str, &'static str)],
     /// The statuses that mean a wrong key (401 and 403 for most; Gemini
     /// answers a wrong key with 400).
     pub bad_key: &'static [u16],
-    /// The provider's model list (`GET`, the key as for the key check),
-    /// for the model pick after a login; empty on a custom row.
-    pub models: &'static str,
-    /// The shape of that list.
-    pub list: ModelList,
     /// Any OpenAI-compatible base URL the owner gives with the key
-    /// (`Other…`): its key check and model list are `<base>/models`, or
-    /// `<base>/v1/models` for Claude Code's Anthropic-compatible URL.
+    /// (`Other…`): its key check is `<base>/models`, or `<base>/v1/models`
+    /// for Claude Code's Anthropic-compatible URL.
     pub custom: bool,
     /// The account's balance, when the provider has an endpoint for it.
     pub balance: Option<&'static str>,
-    /// The model a runtime with this provider uses when a rule names none
-    /// and the owner picked none ([`crate::runtime::Health::models`]); the
-    /// suggested first pick. Empty on a custom row: its first listed model.
+    /// The model a runtime with this provider uses when a rule names none.
+    /// Empty on a custom row: a rule names its model.
     pub default_model: &'static str,
     /// The harnesses ([`crate::harness::Harness::name`]) that can use it.
     pub tools: &'static [&'static str],
@@ -110,8 +89,6 @@ pub const PROVIDERS: &[Provider] = &[
         auth: Auth::Bearer,
         headers: &[],
         bad_key: &[401, 403],
-        models: "https://api.deepseek.com/models",
-        list: ModelList::Data,
         custom: false,
         balance: Some("https://api.deepseek.com/user/balance"),
         default_model: "deepseek-flash",
@@ -125,15 +102,12 @@ pub const PROVIDERS: &[Provider] = &[
         }),
         console: "platform.deepseek.com",
     },
-    // Model list: https://api-docs.deepseek.com/api/list-models.
     // https://openrouter.ai/docs/api-reference/api-keys/get-current-key
     // (GET /api/v1/key, bearer; 401 on a wrong key; `/api/v1/models` is a
     // public catalog, so no key check), key format `sk-or-v1-` and 64 hex
     // (https://openrouter.ai/docs/api_reference/authentication), credits
     // need a management key (no balance here). Claude Code:
     // https://openrouter.ai/docs/guides/guides/claude-code-integration
-    // Model list: https://openrouter.ai/docs/api-reference/models/get-models
-    // (`supported_parameters` filter, `data[].created`; newest first).
     Provider {
         id: "openrouter",
         label: "OpenRouter",
@@ -143,9 +117,6 @@ pub const PROVIDERS: &[Provider] = &[
         auth: Auth::Bearer,
         headers: &[],
         bad_key: &[401, 403],
-        // Only models that take tools: a coding agent calls tools.
-        models: "https://openrouter.ai/api/v1/models?supported_parameters=tools",
-        list: ModelList::Data,
         custom: false,
         balance: None,
         default_model: "~anthropic/claude-sonnet-latest",
@@ -175,8 +146,6 @@ pub const PROVIDERS: &[Provider] = &[
         auth: Auth::Bearer,
         headers: &[],
         bad_key: &[401, 403],
-        models: "https://api.openai.com/v1/models",
-        list: ModelList::Data,
         custom: false,
         balance: None,
         default_model: "gpt-6.2-sol",
@@ -204,8 +173,6 @@ pub const PROVIDERS: &[Provider] = &[
         auth: Auth::Bearer,
         headers: &[("anthropic-version", "2026-10-21")],
         bad_key: &[401, 403],
-        models: "https://api.anthropic.com/v1/models?limit=1000",
-        list: ModelList::Data,
         custom: false,
         balance: None,
         default_model: "claude-sonnet-5-5",
@@ -231,8 +198,6 @@ pub const PROVIDERS: &[Provider] = &[
         auth: Auth::Header("x-goog-api-key"),
         headers: &[],
         bad_key: &[400, 401, 403],
-        models: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1000",
-        list: ModelList::Gemini,
         custom: false,
         balance: None,
         default_model: "gemini-3.8-flash",
@@ -242,8 +207,8 @@ pub const PROVIDERS: &[Provider] = &[
         console: "aistudio.google.com/apikey",
     },
     // Any OpenAI-compatible server (`Other…`): the owner gives its base URL
-    // with the key. Its key check and model list are OpenAI's list models
-    // call on that URL (`<base>/models`, bearer, `data[].id`); for Claude
+    // with the key. Its key check is OpenAI's list models call on that URL
+    // (`<base>/models`, bearer); for Claude
     // Code an Anthropic-compatible base URL (`ANTHROPIC_BASE_URL`), checked
     // with Anthropic's (`<base>/v1/models`). Key format: any.
     Provider {
@@ -255,8 +220,6 @@ pub const PROVIDERS: &[Provider] = &[
         auth: Auth::Bearer,
         headers: &[],
         bad_key: &[401, 403],
-        models: "",
-        list: ModelList::Data,
         custom: true,
         balance: None,
         default_model: "",
@@ -287,8 +250,6 @@ const TEST_PROVIDERS: &[Provider] = &[
         auth: Auth::Bearer,
         headers: &[],
         bad_key: &[401, 403],
-        models: "https://api.acme.test/v1/models",
-        list: ModelList::Data,
         custom: false,
         balance: None,
         default_model: "acme-1",
@@ -306,8 +267,6 @@ const TEST_PROVIDERS: &[Provider] = &[
         auth: Auth::Bearer,
         headers: &[],
         bad_key: &[401, 403],
-        models: "https://acme2.test/models",
-        list: ModelList::Data,
         custom: false,
         balance: None,
         default_model: "big",
@@ -367,11 +326,10 @@ impl Provider {
         }
     }
 
-    /// The key check and the model list of this row for a runtime: a
-    /// custom row's from the owner's `base` URL (`anthropic`: Claude Code's
-    /// Anthropic-compatible one), else the row's own; `None` when a custom
-    /// row has no base URL.
-    pub fn calls(&self, base: Option<&str>, anthropic: bool) -> Option<(Call, Call)> {
+    /// The key check of this row for a runtime: a custom row's on the
+    /// owner's `base` URL (`anthropic`: Claude Code's Anthropic-compatible
+    /// one), else the row's own; `None` when a custom row has no base URL.
+    pub fn check_call(&self, base: Option<&str>, anthropic: bool) -> Option<Call> {
         let call = |url: String, headers: Vec<(&'static str, &'static str)>| Call {
             url,
             auth: self.auth,
@@ -379,11 +337,7 @@ impl Provider {
             bad_key: self.bad_key.to_vec(),
         };
         if !self.custom {
-            let h = self.headers.to_vec();
-            return Some((
-                call(self.key_check.into(), h.clone()),
-                call(self.models.into(), h),
-            ));
+            return Some(call(self.key_check.into(), self.headers.to_vec()));
         }
         let base = base?.trim_end_matches('/');
         // Anthropic's list models call and its version header (`claude`
@@ -395,7 +349,7 @@ impl Provider {
             ),
             false => (format!("{base}/models"), vec![]),
         };
-        Some((call(url.clone(), h.clone()), call(url, h)))
+        Some(call(url, h))
     }
 }
 
@@ -523,78 +477,6 @@ pub fn check_key(call: &Call, key: &str, timeout: Duration) -> KeyCheck {
     }
 }
 
-/// How long a model list may take (OpenRouter's is a few hundred models).
-pub const MODEL_LIST_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// The models `call` lists with `key`, in [`parse_models`] order; the
-/// error (never with the key) when the call or its body failed.
-pub fn list_models(
-    call: &Call,
-    list: ModelList,
-    key: &str,
-    timeout: Duration,
-) -> std::result::Result<Vec<String>, String> {
-    let body: serde_json::Value = match call.get(key, timeout) {
-        Ok(resp) => resp
-            .into_json()
-            .map_err(|e| redact(format!("unreadable model list: {e}"), key))?,
-        Err(ureq::Error::Status(code, _)) => return Err(format!("HTTP {code}")),
-        Err(e) => return Err(redact(format!("no answer: {e}"), key)),
-    };
-    let models = parse_models(list, &body);
-    match models.is_empty() {
-        true => Err("the list has no models".into()),
-        false => Ok(models),
-    }
-}
-
-/// The model ids of model list `body` of shape `list`: OpenAI's `data[].id`
-/// (newest first when every entry has `created`, else as listed), Gemini's
-/// `models[].name` without `models/` for models that generate content.
-/// Duplicates dropped.
-pub fn parse_models(list: ModelList, body: &serde_json::Value) -> Vec<String> {
-    let mut out: Vec<String> = match list {
-        ModelList::Data => {
-            let items = body["data"].as_array().cloned().unwrap_or_default();
-            let mut items: Vec<(Option<i64>, String)> = items
-                .iter()
-                .filter_map(|m| Some((m["created"].as_i64(), m["id"].as_str()?.to_string())))
-                .collect();
-            if items.iter().all(|(c, _)| c.is_some()) {
-                items.sort_by_key(|i| std::cmp::Reverse(i.0));
-            }
-            items.into_iter().map(|(_, id)| id).collect()
-        }
-        ModelList::Gemini => body["models"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|m| {
-                m["supportedGenerationMethods"]
-                    .as_array()
-                    .is_some_and(|g| g.iter().any(|x| x == "generateContent"))
-            })
-            .filter_map(|m| m["name"].as_str())
-            .map(|n| n.strip_prefix("models/").unwrap_or(n).to_string())
-            .collect(),
-    };
-    let mut seen = std::collections::BTreeSet::new();
-    out.retain(|m| !m.is_empty() && m.len() <= 200 && seen.insert(m.clone()));
-    out
-}
-
-/// The models a pick offers: `suggested` first (when set), then `listed`
-/// without it, at most [`MODELS_MAX`].
-pub fn choices(suggested: &str, listed: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    if !suggested.is_empty() {
-        out.push(suggested.to_string());
-    }
-    out.extend(listed.iter().filter(|m| *m != suggested).cloned());
-    out.truncate(MODELS_MAX);
-    out
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -662,16 +544,15 @@ pub(crate) mod tests {
             assert_eq!(p.custom, p.default_model.is_empty(), "{n}: default model");
             assert_eq!(p.custom, p.console.is_empty(), "{n}: console");
             assert_eq!(p.custom, p.key_check.is_empty(), "{n}: key check");
-            assert_eq!(p.custom, p.models.is_empty(), "{n}: model list");
             crate::sealed::check_env_name(p.env).unwrap();
             assert!(p.env.ends_with("_API_KEY"), "{n}: env");
             let (_, min, max) = p.key;
             assert!(0 < min && min < max, "{n}: key length");
-            for u in [p.balance, p.anthropic_url].into_iter().flatten().chain(
-                [p.key_check, p.models]
-                    .into_iter()
-                    .filter(|u| !u.is_empty()),
-            ) {
+            for u in [p.balance, p.anthropic_url]
+                .into_iter()
+                .flatten()
+                .chain([p.key_check].into_iter().filter(|u| !u.is_empty()))
+            {
                 assert!(u.starts_with("https://"), "{n}: {u}");
             }
             assert!(!p.bad_key.is_empty(), "{n}: bad key statuses");
@@ -690,7 +571,7 @@ pub(crate) mod tests {
         assert_eq!(get(OTHER).map(|p| p.custom), Some(true));
     }
 
-    /// Each row's key check and model list, against a local mock on the
+    /// Each row's key check, against a local mock on the
     /// row's own path: 200 is a working key, the row's wrong-key status a
     /// wrong one, and the key goes as the row says, with its headers.
     #[test]
@@ -701,8 +582,7 @@ pub(crate) mod tests {
                 true => (wrong, "{}".into()),
                 false => (200, r#"{"data":[],"models":[]}"#.into()),
             });
-            let (check, models) = p.calls(None, false).unwrap();
-            let check = check.on(Some(&base));
+            let check = p.check_call(None, false).unwrap().on(Some(&base));
             assert_eq!(
                 check_key(&check, "good-key-123", KEY_CHECK_TIMEOUT),
                 KeyCheck::Ok,
@@ -737,21 +617,6 @@ pub(crate) mod tests {
                 other => panic!("{}: {other:?}", p.id),
             }
             let _ = seen.recv();
-            // The model list goes to the row's own path, with the key.
-            let models = models.on(Some(&base));
-            let _ = list_models(&models, p.list, "good-key-123", KEY_CHECK_TIMEOUT);
-            let head = seen.recv().unwrap();
-            let path = p.models.splitn(4, '/').nth(3).unwrap();
-            assert!(
-                head.starts_with(&format!("GET /{path} HTTP/1.1")),
-                "{}: {head}",
-                p.id
-            );
-            assert!(
-                head.to_lowercase().contains(&auth.to_lowercase()),
-                "{}",
-                p.id
-            );
         }
         // Nobody answering says nothing about the key.
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -771,125 +636,33 @@ pub(crate) mod tests {
         let body = r#"{"error":{"code":400,"message":"API key not valid. Please pass a valid API key.","status":"INVALID_ARGUMENT","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID","domain":"googleapis.com"}]}}"#;
         let (base, _seen) = mock_with("k-123", move |_| (400, body.into()));
         let google = get("google").unwrap();
-        let (check, _) = google.calls(None, false).unwrap();
+        let check = google.check_call(None, false).unwrap();
         match check_key(&check.on(Some(&base)), "k-123", KEY_CHECK_TIMEOUT) {
             KeyCheck::Bad(m) => assert!(m.contains("wrong API key (HTTP 400)"), "{m}"),
             other => panic!("{other:?}"),
         }
-        let (check, _) = get("openai").unwrap().calls(None, false).unwrap();
+        let check = get("openai").unwrap().check_call(None, false).unwrap();
         assert!(matches!(
             check_key(&check.on(Some(&base)), "k-123", KEY_CHECK_TIMEOUT),
             KeyCheck::Unknown(_)
         ));
     }
 
-    /// Each row's model list, parsed from its provider's documented
-    /// example response.
-    #[test]
-    fn model_lists_parse_each_providers_documented_shape() {
-        let parse = |id: &str, body: &str| {
-            let p = get(id).unwrap();
-            parse_models(p.list, &serde_json::from_str(body).unwrap())
-        };
-        // https://api-docs.deepseek.com/api/list-models (example response,
-        // no `created`: kept as listed).
-        let deepseek = r#"{"object":"list","data":[
-            {"id":"deepseek-flash","object":"model","owned_by":"deepseek","name":"DeepSeek-V4.1-Flash","context_window":1048576},
-            {"id":"deepseek-v4-pro","object":"model","owned_by":"deepseek","name":"DeepSeek-V4-Pro"}]}"#;
-        assert_eq!(
-            parse("deepseek", deepseek),
-            ["deepseek-flash", "deepseek-v4-pro"]
-        );
-        // https://developers.openai.com/api/reference/resources/models/methods/list
-        // (example response): newest `created` first.
-        let openai = r#"{"object":"list","data":[
-            {"id":"model-id-0","object":"model","created":1686935002,"owned_by":"organization-owner","shutdown_date":null},
-            {"id":"model-id-1","object":"model","created":1686935004,"owned_by":"organization-owner","shutdown_date":null},
-            {"id":"model-id-2","object":"model","created":1686935003,"owned_by":"openai","shutdown_date":"2026-10-23"}]}"#;
-        assert_eq!(
-            parse("openai", openai),
-            ["model-id-1", "model-id-2", "model-id-0"]
-        );
-        // https://platform.claude.com/docs/en/api/models-list (example
-        // response; `created_at` is a date, the list is newest first).
-        let anthropic = r#"{"data":[
-            {"id":"claude-opus-5-5","created_at":"2026-09-21T00:00:00Z","display_name":"Claude Opus 5.5","lifecycle":"active","line":"opus","type":"model"},
-            {"id":"claude-sonnet-5-5","created_at":"2026-09-01T00:00:00Z","display_name":"Claude Sonnet 5.5","type":"model"}],
-            "first_id":"claude-opus-5-5","has_more":false,"last_id":"claude-sonnet-5-5"}"#;
-        assert_eq!(
-            parse("anthropic", anthropic),
-            ["claude-opus-5-5", "claude-sonnet-5-5"]
-        );
-        // https://aistudio.google.com/api-reference/models/list-models
-        // (Model: `name` "models/{model}", `supportedGenerationMethods`):
-        // only models that generate content, without `models/`.
-        let google = r#"{"models":[
-            {"name":"models/gemini-1.5-flash-001","baseModelId":"gemini-1.5-flash","version":"001","displayName":"Gemini 1.5 Flash","supportedGenerationMethods":["generateContent","countTokens"]},
-            {"name":"models/text-embedding-004","baseModelId":"text-embedding","version":"004","supportedGenerationMethods":["embedContent"]}],
-            "nextPageToken":"x"}"#;
-        assert_eq!(parse("google", google), ["gemini-1.5-flash-001"]);
-        // https://openrouter.ai/docs/api-reference/models/get-models
-        // (`data[]` with `id`, `created`, `supported_parameters`).
-        let openrouter = r#"{"data":[
-            {"id":"openai/gpt-4","canonical_slug":"openai/gpt-4","name":"GPT-4","created":1692901234,"supported_parameters":["tools","temperature"]},
-            {"id":"deepseek/deepseek-v4-flash","name":"DeepSeek V4 Flash","created":1792901234,"supported_parameters":["tools"]}]}"#;
-        assert_eq!(
-            parse("openrouter", openrouter),
-            ["deepseek/deepseek-v4-flash", "openai/gpt-4"]
-        );
-        // An OpenAI-compatible server (`Other…`) lists the OpenAI way.
-        let other = r#"{"object":"list","data":[{"id":"qwen2.5-coder:7b","object":"model"}]}"#;
-        assert_eq!(parse(OTHER, other), ["qwen2.5-coder:7b"]);
-        // Nothing to list.
-        assert!(parse("openai", r#"{"error":{}}"#).is_empty());
-    }
-
-    #[test]
-    fn a_pick_offers_the_suggested_model_first() {
-        let listed: Vec<String> = ["b", "a", "c"].iter().map(|s| s.to_string()).collect();
-        assert_eq!(choices("a", &listed), ["a", "b", "c"]);
-        assert_eq!(choices("z", &listed), ["z", "b", "a", "c"]);
-        assert_eq!(choices("", &listed), ["b", "a", "c"]);
-        let many: Vec<String> = (0..100).map(|i| format!("m{i}")).collect();
-        assert_eq!(choices("", &many).len(), MODELS_MAX);
-    }
-
-    /// A model list over the network: the listed models on 200, the
-    /// status when the provider refused, never the key.
-    #[test]
-    fn list_models_on_a_mock() {
-        let (base, _seen) = mock_with("good-key-123", |_| {
-            (
-                200,
-                r#"{"data":[{"id":"m1","created":1},{"id":"m2","created":2}]}"#.into(),
-            )
-        });
-        let call = Call::bearer(&format!("{base}/v1/models"));
-        assert_eq!(
-            list_models(&call, ModelList::Data, "good-key-123", KEY_CHECK_TIMEOUT).unwrap(),
-            ["m2", "m1"]
-        );
-        let e = list_models(&call, ModelList::Data, "bad-key-456", KEY_CHECK_TIMEOUT).unwrap_err();
-        assert_eq!(e, "HTTP 401");
-        let (base, _seen) = mock_with("good-key-123", |_| (200, "{}".into()));
-        let call = Call::bearer(&format!("{base}/models"));
-        assert!(list_models(&call, ModelList::Data, "good-key-123", KEY_CHECK_TIMEOUT).is_err());
-    }
-
-    /// `Other…`: the key check and model list on the owner's base URL,
+    /// `Other…`: the key check on the owner's base URL,
     /// OpenAI's `<base>/models` or, for Claude Code, Anthropic's
     /// `<base>/v1/models`; only https, or http to this node.
     #[test]
     fn other_takes_a_base_url() {
         let p = get(OTHER).unwrap();
-        assert!(p.calls(None, false).is_none());
-        let (check, models) = p.calls(Some("https://llm.example.com/v1/"), false).unwrap();
+        assert!(p.check_call(None, false).is_none());
+        let check = p
+            .check_call(Some("https://llm.example.com/v1/"), false)
+            .unwrap();
         assert_eq!(check.url, "https://llm.example.com/v1/models");
-        assert_eq!(models, check);
         assert_eq!(check.auth, Auth::Bearer);
         assert!(check.headers.is_empty());
-        let (check, _) = p
-            .calls(Some("https://gw.example.com/anthropic"), true)
+        let check = p
+            .check_call(Some("https://gw.example.com/anthropic"), true)
             .unwrap();
         assert_eq!(check.url, "https://gw.example.com/anthropic/v1/models");
         assert_eq!(check.headers, [("anthropic-version", "2026-10-21")]);
