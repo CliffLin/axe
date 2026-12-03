@@ -1288,7 +1288,7 @@ fn thinking_activity_adds_the_runs_activity_in_italic_on_a_second_line() {
 }
 
 #[test]
-fn thinking_activity_spinner_turns_every_half_second_and_holds_after_a_429() {
+fn thinking_activity_spinner_turns_every_second_and_holds_after_a_429() {
     let rig = Rig::with("thinking_status = true\nthinking_activity = true");
     let drafts = || rig.stub.calls("sendRichMessageDraft");
     let frame = |c: &Call| {
@@ -1302,8 +1302,8 @@ fn thinking_activity_spinner_turns_every_half_second_and_holds_after_a_429() {
     rig.stub.push(text_msg(30, 50, OWNER, OWNER, "hello"));
     rig.stub.wait_confirmed(30);
     // Before the run and in it, the frame turns ⠋ ⠙ ⠹ …, one frame per
-    // 0.5 s at most (task 2545), with a little slack.
-    wait_for("frames before the run", 20, || drafts().len() >= 4);
+    // second at most (owner msg #7006), with a little slack.
+    wait_for("frames before the run", 20, || drafts().len() >= 3);
     let (conn, run) = start_run(&rig);
     bot::set_activity(&conn, run, "Bash: cargo test").unwrap();
     let n = drafts().len();
@@ -1313,7 +1313,7 @@ fn thinking_activity_spinner_turns_every_half_second_and_holds_after_a_429() {
         assert_eq!(frame(c), i % SPINNER.len(), "{:?}", c.params);
     }
     for w in spun.windows(2) {
-        assert!(w[1].at - w[0].at >= Duration::from_millis(450), "too fast");
+        assert!(w[1].at - w[0].at >= Duration::from_millis(950), "too fast");
     }
     assert!(
         spun.iter().any(|c| c.params["rich_message"]["html"]
