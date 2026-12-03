@@ -170,6 +170,28 @@ pub fn finish(tx: &Transaction, actor: &Actor, run: i64, b: &Value) -> Result<Va
                 [r.task_id],
             )?;
         }
+    } else if !retry
+        && !aborted
+        && b["code"].as_i64() == Some(0)
+        && timed_wait(tx, r.task_id, &events, start)?
+    {
+        // The session scheduled its own next run (`axe task wait --until/--for`):
+        // a daily or polling task resumes on its clock, so these runs are not
+        // counted against max_runs. Crashes, failures, aborts, drains and runs
+        // ending any other way (done, escalated, `wait --on`, nothing) count.
+        let runs = db::get_task(tx, r.task_id)?.runs;
+        db::refund_run(tx, r.task_id)?;
+        db::write_event(
+            tx,
+            actor,
+            r.task_id,
+            "runs",
+            Some(&runs.to_string()),
+            Some(&(runs - 1).max(0).to_string()),
+            Some(&format!(
+                "run {run} ended in a timed wait; not counted against max_runs"
+            )),
+        )?;
     } else if !retry && !aborted {
         let changes = Changes {
             state: Some("escalated".into()),
@@ -183,6 +205,19 @@ pub fn finish(tx: &Transaction, actor: &Actor, run: i64, b: &Value) -> Result<Va
         db::apply_changes(tx, actor, r.task_id, &changes, Some(&r.claim))?;
     }
     Ok(json!(retry))
+}
+
+/// Whether the task is pending on a wake time its session set during the run
+/// starting after event `start` (a timed `axe task wait`), and still is.
+fn timed_wait(tx: &Transaction, id: i64, events: &[db::Event], start: i64) -> Result<bool> {
+    let task = db::get_task(tx, id)?;
+    if task.state != "pending" || task.not_before.is_none() {
+        return Ok(false);
+    }
+    Ok(events
+        .iter()
+        .rfind(|e| e.id > start && e.kind == "wake")
+        .is_some_and(|e| e.actor != "dispatcher" && e.to_value == task.not_before))
 }
 
 /// Seconds before a task retries after the run ended on `api_error` (a

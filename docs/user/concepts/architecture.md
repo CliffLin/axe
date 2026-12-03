@@ -57,6 +57,10 @@ SIGTERM. Each gets a block note. A run that a quota, prepaid credit, login
 or provider failure ended goes back to `pending` with a timed retry instead,
 its run refunded and the class named in its note (`failure.rs`, read by the
 harness row's log parser, `log_format.rs`).
+A run that exits cleanly after its own timed wait (`axe task wait --until`
+or `--for`) is refunded too, so a task that waits daily never reaches
+`max_runs`; crashes and runs that end any other way still count
+(`task_policy.rs`).
 
 **Admission.** A task session starts only when a pool slot is free, the
 optional resource gate is open, and no admission hold is set
