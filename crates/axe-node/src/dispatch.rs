@@ -52,7 +52,7 @@ struct Pick {
 /// Why no runtime was picked.
 #[derive(Debug)]
 enum NoPick {
-    /// Nothing configured can run it: the task escalates.
+    /// Nothing configured can run it: the task escalates; a bot waits.
     Missing(String),
     /// Runtimes exist but none is healthy now: the task waits until `until`.
     Unhealthy { until: i64, note: String },

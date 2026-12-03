@@ -795,21 +795,90 @@ fn failures_undeliver_then_start_fresh_then_pause() {
     assert_eq!(rig.bot()["failures"], 0);
 }
 
-/// A bot axe paused because its runtime does not exist yet (a fresh install
-/// before the first /runtimes login) resumes when it is given one, and its
-/// queued wake runs; a pause by the owner after that stays.
+/// A bot whose runtime does not exist yet (a fresh install before its first
+/// /runtimes login) waits: no run, no failure, no pause, no usage row, its
+/// wake still queued. Once the runtime is added, the wake runs.
+#[test]
+fn a_bot_without_a_runtime_waits_and_runs_once_one_is_added() {
+    let rig = Rig::new(1);
+    rig.create(json!({}));
+    rig.db()
+        .execute("UPDATE bots SET agent='claude-1' WHERE name='b'", [])
+        .unwrap();
+    // More single passes than the failures that pause a bot.
+    for _ in 0..4 {
+        let out = rig.dispatcher(true, "exit0").wait();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("bot b held: unknown agent claude-1"), "{err}");
+    }
+    assert!(rig.runs().is_empty(), "{:?}", rig.runs());
+    let b = rig.bot();
+    assert_eq!(b["state"], "active");
+    assert_eq!(b["failures"], 0);
+    assert_eq!(b["attention"], false);
+    let wakes = rig.wakes();
+    assert_eq!(wakes.len(), 1);
+    assert_eq!(wakes[0]["run_id"], Value::Null);
+    assert_eq!(wakes[0]["redelivered"], false);
+    let usage: i64 = rig
+        .db()
+        .query_row("SELECT COUNT(*) FROM run_usage", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(usage, 0);
+    // The runtime is added (here: an agent of that name in the node's config).
+    let cfg = rig.srv.config.clone();
+    let text = std::fs::read_to_string(&cfg).unwrap();
+    let fake = text
+        .split("[agents.fake]")
+        .nth(1)
+        .unwrap()
+        .split("\n\n")
+        .next()
+        .unwrap();
+    std::fs::write(&cfg, format!("{text}\n[agents.claude-1]{fake}\n")).unwrap();
+    rig.dispatcher(true, "exit0").wait();
+    let runs = rig.runs();
+    assert_eq!(runs.len(), 1, "{runs:?}");
+    assert_eq!(runs[0]["exit_code"], 0, "{runs:?}");
+    assert_eq!(runs[0]["agent"], "claude-1", "{runs:?}");
+    assert!(rig.file("prompt-1").contains("bot created"));
+    assert_eq!(rig.bot()["failures"], 0);
+    assert!(rig.wakes().iter().all(|w| !w["run_id"].is_null()));
+}
+
+/// Fails bot `b`'s runs as an older node did for a missing runtime ("unknown
+/// agent"), until axe pauses it.
+fn fail_for_missing_runtime(rig: &Rig) {
+    let mut conn = rig.db();
+    for n in 0..3 {
+        let now = remote::epoch() + n;
+        let c = claim(&mut conn, "b", now).expect("ready");
+        bot::finish(
+            &conn,
+            c.run,
+            None,
+            "error",
+            None,
+            Some("unknown agent claude-1"),
+            now,
+        )
+        .unwrap();
+    }
+    assert_eq!(rig.bot()["state"], "paused");
+}
+
+/// A bot an older node paused because its runtime did not exist yet resumes
+/// when it is given one, and its queued wake runs; a pause by the owner
+/// after that stays.
 #[test]
 fn paused_for_missing_runtime_resumes_when_given_one() {
     let rig = Rig::new(1);
     rig.create(json!({}));
-    // No runtime of that name: every run fails with "unknown agent".
     rig.db()
         .execute("UPDATE bots SET agent='claude-1' WHERE name='b'", [])
         .unwrap();
-    let d = rig.dispatcher(false, "exit0");
-    wait_for("paused", 30, || rig.bot()["state"] == "paused");
+    fail_for_missing_runtime(&rig);
     assert_eq!(rig.bot()["attention"], true);
-    assert_eq!(rig.runs().len(), 3);
     assert!(rig
         .srv
         .ok(&["bot", "log", "b"])
@@ -824,12 +893,13 @@ fn paused_for_missing_runtime_resumes_when_given_one() {
         "its first runtime",
     ]);
     assert_eq!(rig.bot()["state"], "active");
-    wait_for("the queued wake runs", 30, || {
-        rig.runs().len() == 4 && rig.runs()[3]["live"] == false
-    });
+    rig.dispatcher(true, "exit0").wait();
     let runs = rig.runs();
+    assert_eq!(runs.len(), 4, "{runs:?}");
     assert_eq!(runs[3]["exit_code"], 0, "{runs:?}");
-    assert!(rig.file("prompt-4").contains("bot created"));
+    assert!(rig
+        .file(&format!("prompt-{}", runs[3]["id"]))
+        .contains("bot created"));
     let b = rig.bot();
     assert_eq!(b["state"], "active");
     assert_eq!(b["failures"], 0);
@@ -837,9 +907,6 @@ fn paused_for_missing_runtime_resumes_when_given_one() {
         rig.wakes().iter().filter(|w| w["run_id"].is_null()).count(),
         0
     );
-    // A graceful stop: the next node must not find this one's journal
-    // unresolved.
-    d.stop();
 
     // The owner's pause is not lifted by a runtime change.
     rig.db()
@@ -847,9 +914,7 @@ fn paused_for_missing_runtime_resumes_when_given_one() {
         .unwrap();
     rig.srv
         .ok(&["bot", "wake", "b", "--now", "--note", "again"]);
-    let d = rig.dispatcher(false, "exit0");
-    wait_for("paused again", 30, || rig.bot()["state"] == "paused");
-    drop(d);
+    fail_for_missing_runtime(&rig);
     rig.srv.ok(&["bot", "pause", "b"]);
     rig.srv
         .ok(&["bot", "set", "b", "--agent", "fake", "--why", "w"]);
