@@ -997,6 +997,13 @@ fn thinking_status_off_sends_typing_only() {
     }
     assert!(rig.stub.calls("sendRichMessageDraft").is_empty());
     assert!(rig.stub.calls("sendMessageDraft").is_empty());
+    // The 👀 ack, as today.
+    let acks = rig.stub.calls("setMessageReaction");
+    assert_eq!(acks.len(), 1);
+    assert_eq!(
+        acks[0].params,
+        json!({"chat_id": OWNER, "message_id": 50, "reaction": [{"type":"emoji","emoji":"👀"}]})
+    );
 }
 
 #[test]
@@ -1045,6 +1052,8 @@ fn thinking_status_on_streams_a_thinking_draft_until_the_bot_replies() {
             .any(|c| c.params["chat_id"] == GROUP)
     });
     assert!(drafts().iter().all(|c| c.params["chat_id"] == OWNER));
+    // The status line replaces the 👀 ack, in every chat (task 2535).
+    assert!(rig.stub.calls("setMessageReaction").is_empty());
     bot::finish(
         &conn,
         run,
@@ -1055,6 +1064,31 @@ fn thinking_status_on_streams_a_thinking_draft_until_the_bot_replies() {
         axe::remote::epoch(),
     )
     .unwrap();
+}
+
+#[test]
+fn thinking_status_on_adds_no_ack_even_when_the_draft_fails() {
+    let rig = Rig::with("thinking_status = true");
+    rig.send_faults("sendRichMessageDraft", &[SendFault::Status(400)]);
+    rig.stub.push(text_msg(30, 50, OWNER, OWNER, "hello"));
+    rig.stub.wait_confirmed(30);
+    wait_for("typing", 20, || {
+        !rig.stub.calls("sendChatAction").is_empty()
+    });
+    wait_for("failed draft", 20, || {
+        !rig.stub.calls("sendRichMessageDraft").is_empty()
+    });
+    // A group message too: no draft there, and no emoji either.
+    rig.stub
+        .push(text_msg(31, 51, OWNER, GROUP, "in the group"));
+    rig.stub.wait_confirmed(31);
+    wait_for("group typing", 20, || {
+        rig.stub
+            .calls("sendChatAction")
+            .iter()
+            .any(|c| c.params["chat_id"] == GROUP)
+    });
+    assert!(rig.stub.calls("setMessageReaction").is_empty());
 }
 
 #[test]

@@ -840,7 +840,8 @@ pub struct Telegram {
     /// A "thinking" status in the owner's private chats: while a woken bot
     /// has not yet answered, it also streams a `sendRichMessageDraft` with a
     /// `<tg-thinking>` block (Bot API 10.1), shown as an animated status
-    /// line. Off (the default): `typing` only, as before.
+    /// line, and the server sets no 👀 ack reaction in any chat. Off (the
+    /// default): `typing` and the reaction, as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub thinking_status: bool,
 }
