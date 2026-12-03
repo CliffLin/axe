@@ -54,9 +54,16 @@ const TYPING_REFRESH: Duration = Duration::from_secs(4);
 /// `[telegram] thinking_status`: the `sendRichMessageDraft` id of the
 /// status line (non-zero; one per chat, so a change of text is animated).
 const THINKING_DRAFT: i64 = 1;
-/// The status line (rich HTML) from an accepted owner message until its run
-/// starts: a plain loading line, no words (owner msg #6879).
-pub const THINKING_WAKING: &str = "…";
+/// The waking spinner's frames: from an accepted owner message until its run
+/// starts, the status line is a shimmering `<frame> …` that turns (owner msgs
+/// #6879, #6892, #6903; [`waking_frame`]).
+pub const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+/// One spinner frame per chat at most this often: the fastest rate Telegram
+/// sustained for drafts without a 429 (task 2545).
+const SPIN_INTERVAL: Duration = Duration::from_millis(500);
+/// The spinner holds its frame after this long without a run (a wake that
+/// is not claimed soon, e.g. a paused bot).
+const SPIN_MAX: Duration = Duration::from_secs(300);
 /// The status line (rich HTML) while the woken run is live and has not
 /// answered: a `<tg-thinking>` block, drawn with a shimmer.
 pub const THINKING_WORKING: &str = "<tg-thinking>Working…</tg-thinking>";
@@ -3123,8 +3130,16 @@ impl Gateway {
     }
 }
 
+/// The status line (rich HTML) of waking spinner frame `i`.
+pub fn waking_frame(i: usize) -> String {
+    format!(
+        "<tg-thinking>{} …</tg-thinking>",
+        SPINNER[i % SPINNER.len()]
+    )
+}
+
 /// The `sendRichMessageDraft` parameters of the status line `html`
-/// ([`THINKING_WAKING`] or [`THINKING_WORKING`]) in `chat`.
+/// ([`waking_frame`] or [`THINKING_WORKING`]) in `chat`.
 pub fn thinking_draft(chat: i64, html: &str) -> Value {
     json!({"chat_id": chat, "draft_id": THINKING_DRAFT, "rich_message": {"html": html}})
 }
@@ -3136,8 +3151,11 @@ pub fn thinking_draft(chat: i64, html: &str) -> Value {
 /// With `[telegram] thinking_status` each refresh also streams the
 /// [`THINKING_WORKING`] status line to a private chat still awaiting the
 /// bot's reply ([`TgBot::awaits_reply`]).
+/// Before that run starts, the [`waking_frame`] spinner turns in such a chat
+/// every [`SPIN_INTERVAL`]; it holds its frame after a 429 or [`SPIN_MAX`].
 fn typing_loop(b: &TgBot, store: &dyn Axe) {
     let mut last: HashMap<(i64, Option<i64>), Instant> = HashMap::new();
+    let mut spins: HashMap<(i64, Option<i64>), Spin> = HashMap::new();
     while !store.stopping() {
         // The bot may not exist yet.
         let chats = store.live_chats(&b.name()).unwrap_or_default();
@@ -3157,8 +3175,70 @@ fn typing_loop(b: &TgBot, store: &dyn Axe) {
                 last.insert((chat, thread), Instant::now());
             }
         }
-        std::thread::sleep(Duration::from_millis(500));
+        let live = last.keys().copied().collect::<Vec<_>>();
+        let spinning = spin_pass(b, &live, &mut spins);
+        let tick = if spinning { 100 } else { 500 };
+        std::thread::sleep(Duration::from_millis(tick));
     }
+}
+
+/// The waking spinner of one chat (and thread), for the accept at `woke`.
+struct Spin {
+    woke: Instant,
+    frame: usize,
+    at: Instant,
+    held: bool,
+}
+
+/// Turns the spinner one frame in each private chat awaiting the bot's
+/// reply with no live run (`live`) yet, at most every [`SPIN_INTERVAL`].
+/// True while one still turns.
+fn spin_pass(
+    b: &TgBot,
+    live: &[(i64, Option<i64>)],
+    spins: &mut HashMap<(i64, Option<i64>), Spin>,
+) -> bool {
+    let waking: Vec<_> = b
+        .woken()
+        .into_iter()
+        .filter(|(k, _)| !live.contains(k) && b.awaits_reply(k.0, k.1))
+        .collect();
+    spins.retain(|k, _| waking.iter().any(|(w, _)| w == k));
+    let mut spinning = false;
+    for (key, woke) in waking {
+        // accepted() sent frame 0 at `woke`.
+        let s = spins.entry(key).or_insert(Spin {
+            woke,
+            frame: 0,
+            at: woke,
+            held: false,
+        });
+        if s.woke != woke {
+            *s = Spin {
+                woke,
+                frame: 0,
+                at: woke,
+                held: false,
+            };
+        }
+        if s.held || woke.elapsed() >= SPIN_MAX {
+            continue;
+        }
+        spinning = true;
+        if s.at.elapsed() < SPIN_INTERVAL {
+            continue;
+        }
+        s.at = Instant::now();
+        match b.draft(key.0, key.1, &waking_frame(s.frame + 1)) {
+            Ok(()) => s.frame += 1,
+            Err(e) => {
+                eprintln!("telegram: bot {}: {e}", b.name());
+                // Hold the frame: real sends share the chat's budget.
+                s.held = e.code == Some(429);
+            }
+        }
+    }
+    spinning
 }
 
 /// Keeps the bot's board pins in step with stored state ([`board_pass`]): a pass
@@ -3949,11 +4029,11 @@ impl TgBot {
         drop(woke);
         let live = store.live_chats(&self.name()).unwrap_or_default();
         let text = if live.contains(&(chat, thread)) {
-            THINKING_WORKING
+            THINKING_WORKING.to_string()
         } else {
-            THINKING_WAKING
+            waking_frame(0)
         };
-        self.thinking(chat, thread, text);
+        self.thinking(chat, thread, &text);
     }
 
     /// With `[telegram] thinking_status`: the owner's last message or press
@@ -3973,13 +4053,25 @@ impl TgBot {
     /// 30-second preview Telegram clears when the bot sends a message) of
     /// `html`, best effort.
     fn thinking(&self, chat: i64, thread: Option<i64>, html: &str) {
+        if let Err(e) = self.draft(chat, thread, html) {
+            eprintln!("telegram: bot {}: {e}", self.name());
+        }
+    }
+
+    /// One `sendRichMessageDraft` of the status line `html`.
+    fn draft(&self, chat: i64, thread: Option<i64>, html: &str) -> Result<(), ApiError> {
         let mut p = thinking_draft(chat, html);
         if let Some(t) = thread {
             p["message_thread_id"] = json!(t);
         }
-        if let Err(e) = self.api.call("sendRichMessageDraft", &p) {
-            eprintln!("telegram: bot {}: {e}", self.name());
-        }
+        self.api.call("sendRichMessageDraft", &p).map(|_| ())
+    }
+
+    /// The chats (and threads) with an accepted owner message or press, and
+    /// when the last one arrived.
+    fn woken(&self) -> Vec<((i64, Option<i64>), Instant)> {
+        let woke = self.woke.lock().unwrap_or_else(|e| e.into_inner());
+        woke.iter().map(|(k, t)| (*k, *t)).collect()
     }
 
     /// `sendChatAction typing`, best effort.

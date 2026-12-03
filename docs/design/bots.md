@@ -217,8 +217,11 @@ and schedules stay in that bot's `/status`, so the two never repeat.
 `[telegram] thinking_status = true` (off by default, task 2528, store doc
 `harvis/research/20261203-telegram-rich-entities.md`) adds a status line next to
 `typing`. In a private chat it is a `sendRichMessageDraft` (one draft id, so
-changes animate): plain "…" on accept (no words, owner msg #6879) and a
-`<tg-thinking>Working…</tg-thinking>` block on each typing refresh. It stops once the bot sends to that chat (`TgBot::awaits_reply`);
+changes animate): a `<tg-thinking>⠋ …</tg-thinking>` braille spinner from
+accept until the run starts (no words, owner msgs #6879, #6892, #6903), one
+frame per 0.5 s at most (the fastest rate without a 429, task 2545), holding
+its frame after a 429 or 5 minutes (`spin_pass`); then
+`<tg-thinking>Working…</tg-thinking>` on each typing refresh. It stops once the bot sends to that chat (`TgBot::awaits_reply`);
 Telegram clears the draft then, or after 30 s. The server adds it, so the
 model writes no markup. With the flag on the server sets no 👀 ack reaction
 in any chat (task 2535): the status line is the ack, and emoji reactions are

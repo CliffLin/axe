@@ -1012,19 +1012,43 @@ fn thinking_status_on_streams_a_thinking_draft_until_the_bot_replies() {
     let drafts = || rig.stub.calls("sendRichMessageDraft");
     let draft =
         |html: &str| json!({"chat_id": OWNER, "draft_id": 1, "rich_message": {"html": html}});
-    // Accepted: typing as before, plus the waking status line: a plain
-    // loading line, no words (owner msg #6879).
+    let working = draft("<tg-thinking>Working…</tg-thinking>");
+    // Accepted: typing as before, plus the waking status line: a shimmering
+    // braille spinner that turns, no words (owner msgs #6879, #6892, #6903).
     rig.stub.push(text_msg(30, 50, OWNER, OWNER, "hello"));
     rig.stub.wait_confirmed(30);
-    wait_for("waking draft", 20, || drafts().len() == 1);
-    assert_eq!(drafts()[0].params, draft("…"));
+    wait_for("spinner frames", 20, || drafts().len() >= 4);
+    let spun = drafts();
+    for (i, c) in spun.iter().take(4).enumerate() {
+        let frame = ["⠋", "⠙", "⠹", "⠸"][i];
+        assert_eq!(
+            c.params,
+            draft(&format!("<tg-thinking>{frame} …</tg-thinking>"))
+        );
+    }
+    for w in spun.windows(2) {
+        // At most one frame per 0.5 s (task 2545), with a little slack.
+        assert!(w[1].at - w[0].at >= Duration::from_millis(450), "too fast");
+    }
     assert_eq!(rig.stub.calls("sendChatAction").len(), 1);
 
-    // The live run: each typing refresh also streams the working line.
+    // The live run: the spinner stops, and each typing refresh streams the
+    // working line.
     let (conn, run) = start_run(&rig);
-    wait_for("working drafts", 30, || drafts().len() >= 3);
-    for c in &drafts()[1..] {
-        assert_eq!(c.params, draft("<tg-thinking>Working…</tg-thinking>"));
+    let n = drafts().len();
+    wait_for("working drafts", 30, || {
+        drafts().iter().filter(|c| c.params == working).count() >= 2
+    });
+    let after = drafts();
+    let first = after[n - 1..]
+        .iter()
+        .position(|c| c.params == working)
+        .unwrap()
+        + n
+        - 1;
+    assert!(first <= n, "at most one frame after the run started");
+    for c in &after[first..] {
+        assert_eq!(c.params, working);
     }
     for c in rig.stub.calls("sendChatAction") {
         assert_eq!(c.params, json!({"chat_id": OWNER, "action": "typing"}));
@@ -1063,6 +1087,19 @@ fn thinking_status_on_streams_a_thinking_draft_until_the_bot_replies() {
         axe::remote::epoch(),
     )
     .unwrap();
+}
+
+#[test]
+fn thinking_status_spinner_holds_its_frame_after_a_429() {
+    let rig = Rig::with("thinking_status = true");
+    let drafts = || rig.stub.calls("sendRichMessageDraft");
+    rig.stub.push(text_msg(30, 50, OWNER, OWNER, "hello"));
+    rig.stub.wait_confirmed(30);
+    wait_for("first frame", 20, || drafts().len() == 1);
+    rig.send_faults("sendRichMessageDraft", &[SendFault::Status(429)]);
+    wait_for("the 429", 20, || drafts().len() == 2);
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(drafts().len(), 2, "no frame after the 429");
 }
 
 #[test]

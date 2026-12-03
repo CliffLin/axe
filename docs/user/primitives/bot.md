@@ -42,8 +42,8 @@ links. One gate: `Gateway::new` in `crates/axe-telegram/src/telegram.rs`.
 The server acknowledges each accepted owner message with a 👀 reaction, and
 while a bot works on it the chat shows Telegram's `typing` status. With
 `[telegram] thinking_status = true` (off by default), the owner's private
-chat also shows an animated status line: a plain "…" until the bot's run
-starts, then a shimmering "Working…",
+chat also shows an animated status line: a shimmering spinner ("⠋ …",
+turning) until the bot's run starts, then a shimmering "Working…",
 until the bot's next message there, and the server adds no 👀 reaction in
 any chat. Groups get `typing` only, and a client without draft support shows
 `typing` only. See `TgBot::accepted` and `typing_loop` in
