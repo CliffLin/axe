@@ -191,20 +191,21 @@ impl Dispatcher {
                     if self.bots_held.remove(&name).is_some() {
                         eprintln!("axe node: bot {name}: runtime {} healthy; running", p.agent);
                     }
-                    Some(p)
+                    p
                 }
-                // Its wakes wait; nothing is claimed.
-                Err(NoPick::Unhealthy { note, .. }) => {
+                // Its wakes wait; nothing is claimed. A bot whose runtime
+                // does not exist yet (a fresh install before its first
+                // /runtimes login) waits too: a run could only fail, and
+                // failures pause it. It runs once the runtime is added.
+                Err(NoPick::Unhealthy { note, .. } | NoPick::Missing(note)) => {
                     if self.bots_held.get(&name) != Some(&note) {
                         eprintln!("axe node: bot {name} held: {note}");
                         self.bots_held.insert(name.clone(), note);
                     }
                     continue;
                 }
-                // Spawning reports what is missing.
-                Err(NoPick::Missing(_)) => None,
             };
-            let agent = pick.as_ref().map(|p| p.agent.clone());
+            let agent = pick.agent.clone();
             let Some(c) = self.store.request::<Option<Claimed>>(
                 "bot_claim",
                 json!({"bot":name,"claim":claim,"agent":agent}),
@@ -218,10 +219,10 @@ impl Dispatcher {
                 Vec::new()
             };
             if !voices.is_empty() {
-                self.prepare_bot(c, pick, config, voices);
+                self.prepare_bot(c, Some(pick), config, voices);
                 continue;
             }
-            if let Err(e) = self.spawn_bot(&c, pick.as_ref(), &config) {
+            if let Err(e) = self.spawn_bot(&c, Some(&pick), &config) {
                 self.store.request::<serde_json::Value>(
                     "bot_finish",
                     json!({"run":c.run,"code":null,"reason":"error","note":format!("{e:#}")}),

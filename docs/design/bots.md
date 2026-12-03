@@ -143,8 +143,10 @@ the latest `rotation` bot event (`bot::Rotation`), so they need no column.
   failure; the next wake resumes the session. `/pause` also stops new wakes.
 - **Failures.** A failed run returns its wakes for redelivery. Repeated
   failures first clear the session, then pause the bot and alert the owner.
-  A bot paused only because its runtime did not exist ("unknown agent")
-  resumes when it is given a runtime (`bot::edit`).
+  A bot whose runtime does not exist yet is never claimed: its wakes wait,
+  like those of a bot whose runtimes are unhealthy, until the runtime is
+  added. A bot an older node paused only because its runtime did not exist
+  ("unknown agent") resumes when it is given a runtime (`bot::edit`).
 - **Model-API failures.** A run that an exhausted quota, an invalid login or
   an unavailable provider ended is not a failure: the bot keeps its session
   and failure count, and its wakes wait out a growing backoff before the next

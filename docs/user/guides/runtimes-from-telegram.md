@@ -37,10 +37,13 @@ never change what a bot or task runs on.
   instructions, settings and skills from the CLI's default directory, never
   its credentials). It is not listed and takes no runs until its login check
   passes (`Runtime::pending`; a second Add of that harness reuses it); then
-  it shares the harness's work with the others. A chat bot with no runtime
-  gets it as its primary; if axe had paused it because its runs failed for
-  want of a runtime, it resumes and its queued messages run once the login
-  passes (`bot::edit`). An Add that does not end in a login leaves nothing
+  it shares the harness's work with the others. A chat bot whose runtime
+  does not exist yet does not run: its messages wait, with no failure or
+  pause, and run once a matching runtime is added
+  (`crates/axe-node/src/dispatch/bots.rs`). A chat bot with no runtime gets
+  the new one as its primary; if an older axe had paused it because its runs
+  failed for want of a runtime, it resumes and its queued messages run once
+  the login passes (`bot::edit`). An Add that does not end in a login leaves nothing
   behind: *Cancel* drops it at once, and it is removed when its first login
   fails its check, or when none passed within `runtime::ADD_LOGIN_WAIT`
   (`added_at` in its `state.json`), with a card saying so.
