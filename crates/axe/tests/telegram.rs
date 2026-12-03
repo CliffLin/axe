@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use axe::bot::{self, NewMessage};
 use axe::db;
+use axe::telegram::THINKING_WORDS;
 use common::{Server, Worker, TOKEN};
 use serde_json::{json, Value};
 
@@ -1012,43 +1013,40 @@ fn thinking_status_on_streams_a_thinking_draft_until_the_bot_replies() {
     let drafts = || rig.stub.calls("sendRichMessageDraft");
     let draft =
         |html: &str| json!({"chat_id": OWNER, "draft_id": 1, "rich_message": {"html": html}});
-    let working = draft("<tg-thinking>Working…</tg-thinking>");
-    // Accepted: typing as before, plus the waking status line: a shimmering
-    // braille spinner that turns, no words (owner msgs #6879, #6892, #6903).
+    let line = draft("<tg-thinking>Thinking…</tg-thinking>");
+    // A word-only line: one of the words, never a second line.
+    let word_only = |c: &Call| {
+        let h = c.params["rich_message"]["html"].as_str().unwrap();
+        c.params["draft_id"] == 1
+            && THINKING_WORDS
+                .iter()
+                .any(|w| h == format!("<tg-thinking>{w}</tg-thinking>"))
+    };
+    // Accepted: typing as before, plus the status line: one shimmering
+    // word, "Thinking…" first (owner msgs #6917, #6919, #6931).
     rig.stub.push(text_msg(30, 50, OWNER, OWNER, "hello"));
     rig.stub.wait_confirmed(30);
-    wait_for("spinner frames", 20, || drafts().len() >= 4);
-    let spun = drafts();
-    for (i, c) in spun.iter().take(4).enumerate() {
-        let frame = ["⠋", "⠙", "⠹", "⠸"][i];
-        assert_eq!(
-            c.params,
-            draft(&format!("<tg-thinking>{frame} …</tg-thinking>"))
-        );
-    }
-    for w in spun.windows(2) {
-        // At most one frame per 0.5 s (task 2545), with a little slack.
-        assert!(w[1].at - w[0].at >= Duration::from_millis(450), "too fast");
-    }
+    wait_for("status line", 20, || drafts().len() == 1);
+    assert_eq!(drafts()[0].params, line);
     assert_eq!(rig.stub.calls("sendChatAction").len(), 1);
+    // Re-sent about every 4 s before the run starts too (a draft lasts 30 s).
+    wait_for("refresh before the run", 20, || drafts().len() == 2);
+    let d = drafts();
+    assert!(
+        d[1].at - d[0].at >= Duration::from_millis(3500),
+        "too often"
+    );
 
-    // The live run: the spinner stops, and each typing refresh streams the
-    // working line.
+    // The live run: the line goes on, its word changing about every 8 s;
+    // without `thinking_activity` the run's activity is not shown.
     let (conn, run) = start_run(&rig);
-    let n = drafts().len();
-    wait_for("working drafts", 30, || {
-        drafts().iter().filter(|c| c.params == working).count() >= 2
+    bot::set_activity(&conn, run, "Bash: cargo test").unwrap();
+    wait_for("a new word", 30, || {
+        drafts().iter().any(|c| c.params != line)
     });
-    let after = drafts();
-    let first = after[n - 1..]
-        .iter()
-        .position(|c| c.params == working)
-        .unwrap()
-        + n
-        - 1;
-    assert!(first <= n, "at most one frame after the run started");
-    for c in &after[first..] {
-        assert_eq!(c.params, working);
+    assert!(drafts().iter().all(word_only), "{:?}", drafts());
+    for w in drafts().windows(2) {
+        assert!(w[1].at - w[0].at >= Duration::from_millis(900), "too often");
     }
     for c in rig.stub.calls("sendChatAction") {
         assert_eq!(c.params, json!({"chat_id": OWNER, "action": "typing"}));
@@ -1090,16 +1088,105 @@ fn thinking_status_on_streams_a_thinking_draft_until_the_bot_replies() {
 }
 
 #[test]
-fn thinking_status_spinner_holds_its_frame_after_a_429() {
+fn thinking_status_line_stops_when_a_silent_run_ends_and_pauses_after_a_429() {
     let rig = Rig::with("thinking_status = true");
     let drafts = || rig.stub.calls("sendRichMessageDraft");
     rig.stub.push(text_msg(30, 50, OWNER, OWNER, "hello"));
     rig.stub.wait_confirmed(30);
-    wait_for("first frame", 20, || drafts().len() == 1);
+    wait_for("status line", 20, || drafts().len() == 1);
+    // A 429 on the next refresh: the line waits 5 s before trying again.
     rig.send_faults("sendRichMessageDraft", &[SendFault::Status(429)]);
     wait_for("the 429", 20, || drafts().len() == 2);
-    std::thread::sleep(Duration::from_secs(3));
-    assert_eq!(drafts().len(), 2, "no frame after the 429");
+    let failed = drafts()[1].at;
+    wait_for("after the pause", 20, || drafts().len() == 3);
+    assert!(
+        drafts()[2].at - failed >= Duration::from_millis(4500),
+        "no pause"
+    );
+
+    // The run ends without a reply: the line is not sent again.
+    let (conn, run) = start_run(&rig);
+    let n = drafts().len();
+    wait_for("refresh in the run", 20, || drafts().len() > n);
+    bot::finish(
+        &conn,
+        run,
+        Some(0),
+        "exit",
+        None,
+        None,
+        axe::remote::epoch(),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let n = drafts().len();
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(drafts().len(), n, "no line after the run ended");
+}
+
+#[test]
+fn thinking_activity_adds_the_runs_activity_in_italic_on_a_second_line() {
+    let rig = Rig::with("thinking_status = true\nthinking_activity = true");
+    let drafts = || rig.stub.calls("sendRichMessageDraft");
+    let html = |c: &Call| {
+        c.params["rich_message"]["html"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    rig.stub.push(text_msg(30, 50, OWNER, OWNER, "hello"));
+    rig.stub.wait_confirmed(30);
+    // Before the run: the word only.
+    wait_for("status line", 20, || drafts().len() == 1);
+    assert_eq!(html(&drafts()[0]), "<tg-thinking>Thinking…</tg-thinking>");
+
+    // The run's activity (as on the portal) goes on a second line, in
+    // italic, escaped, and cut to 60 characters with "…".
+    let (conn, run) = start_run(&rig);
+    let long = format!("Bash: grep -n '<a & b>' {}", "x".repeat(80));
+    bot::set_activity(&conn, run, &long).unwrap();
+    wait_for("activity line", 20, || {
+        drafts().iter().any(|c| html(c).contains("<br><i>"))
+    });
+    let shown = drafts()
+        .iter()
+        .map(html)
+        .find(|h| h.contains("<br><i>"))
+        .unwrap();
+    let cut: String = long.chars().take(59).collect();
+    let cut = cut
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let word = shown
+        .strip_prefix("<tg-thinking>")
+        .unwrap()
+        .split("<br>")
+        .next()
+        .unwrap();
+    assert!(THINKING_WORDS.contains(&word), "{shown}");
+    assert!(
+        shown.ends_with(&format!("<br><i>{cut}…</i></tg-thinking>")),
+        "{shown}"
+    );
+
+    // A new activity goes out within about a second.
+    bot::set_activity(&conn, run, "result: done").unwrap();
+    wait_for("new activity", 10, || {
+        drafts()
+            .iter()
+            .any(|c| html(c).ends_with("<br><i>result: done</i></tg-thinking>"))
+    });
+    bot::finish(
+        &conn,
+        run,
+        Some(0),
+        "exit",
+        None,
+        None,
+        axe::remote::epoch(),
+    )
+    .unwrap();
 }
 
 #[test]

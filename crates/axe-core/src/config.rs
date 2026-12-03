@@ -844,6 +844,11 @@ pub struct Telegram {
     /// default): `typing` and the reaction, as before.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub thinking_status: bool,
+    /// With `thinking_status`: the status line also shows what the woken
+    /// run is doing now (its current activity, as on the portal's bots
+    /// list), in italic on a second line. Off (the default): the word only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub thinking_activity: bool,
 }
 
 /// The retired `telegram.retro` table (one global retro slot, and a home

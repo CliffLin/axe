@@ -218,13 +218,16 @@ and schedules stay in that bot's `/status`, so the two never repeat.
 `/web` replies in the owner's private chat with a one-time web login link, only with `[telegram] web_login = true` (off by default, for Telegram-only installs; `Gateway::web_reply` in `telegram.rs`, the key in `config.rs`). The same key gates every other portal link Telegram shows (view links, board goal and task links, a form's task): `Gateway::new` drops the public URL when it is off.
 `[telegram] thinking_status = true` (off by default, task 2528, store doc
 `harvis/research/20261203-telegram-rich-entities.md`) adds a status line next to
-`typing`. In a private chat it is a `sendRichMessageDraft` (one draft id, so
-changes animate): a `<tg-thinking>⠋ …</tg-thinking>` braille spinner from
-accept until the run starts (no words, owner msgs #6879, #6892, #6903), one
-frame per 0.5 s at most (the fastest rate without a 429, task 2545), holding
-its frame after a 429 or 5 minutes (`spin_pass`); then
-`<tg-thinking>Working…</tg-thinking>` on each typing refresh. It stops once the bot sends to that chat (`TgBot::awaits_reply`);
-Telegram clears the draft then, or after 30 s. The server adds it, so the
+`typing`. In a private chat it is a `sendRichMessageDraft` of one
+`<tg-thinking>WORD</tg-thinking>` block (owner msgs #6913-#6931: no phases
+and no spinner, as a 0.5 s spinner felt slow; the word changes at random
+every 8 s, Claude CLI style; `THINKING_WORDS`). With `[telegram]
+thinking_activity` the live run's `current_activity` (the portal's line)
+follows as `<br><i>ACTIVITY</i>`, cut to 60 characters (`thinking_line`).
+It goes out on accept, then every 4 s and on each change (at most once a
+second) until the run woken there ends, or 5 minutes if none starts; a 429
+pauses it (`thinking_pass`). It stops once the bot sends to that chat
+(`TgBot::awaits_reply`); Telegram clears the draft then, or after 30 s. The server adds it, so the
 model writes no markup. With the flag on the server sets no 👀 ack reaction
 in any chat (task 2535): the status line is the ack, and emoji reactions are
 left for the bot's real replies.

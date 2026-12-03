@@ -13,11 +13,14 @@ keys still load and are reported once at server start: `[telegram] web_url`
 (the board pin has no buttons or web links) and `[telegram.retro]` (set per
 bot).
 Opt-in `[telegram]` switches, all off by default: `web_login` (the `/web`
-command and every portal link in Telegram) and `thinking_status` (an
-animated "Working…" status line in the owner's private chat while a woken
-bot has not answered yet, made with `sendRichMessageDraft`, Bot API 10.1;
-it replaces the server's 👀 ack reaction, which is then never added; see
-[bots](../primitives/bot.md)).
+command and every portal link in Telegram), `thinking_status` (a
+shimmering status line, "Thinking…" and other words, in the owner's private
+chat while a woken bot has not answered yet, made with
+`sendRichMessageDraft`, Bot API 10.1; it replaces the server's 👀 ack
+reaction, which is then never added) and `thinking_activity` (with
+`thinking_status`: a second, italic line in it with what the run is doing
+now, the activity the portal's bots list shows, cut to 60 characters); see
+[bots](../primitives/bot.md).
 `crates/axe-core/src/config.rs` defines every table, default and check;
 `axe config` validates and prints the resolved file, including the built-in
 agents.

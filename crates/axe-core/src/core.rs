@@ -150,6 +150,11 @@ pub trait Axe: Send + Sync + 'static {
     fn live_chats(&self, name: &str) -> Result<Vec<(i64, Option<i64>)>> {
         channel::live_chats(&self.db(), name)
     }
+    /// Bot `name`'s runs, newest first (only live ones with `live`): the
+    /// portal's bots list, with each run's current activity.
+    fn bot_runs(&self, name: &str, live: bool, limit: i64) -> Result<Vec<bot::BotRun>> {
+        bot::runs(&self.db(), Some(name), live, limit)
+    }
     /// Bot `name`'s voice acks due their edit, with their voice messages
     /// (`channel::due_voice_acks`).
     fn due_voice_acks(&self, name: &str) -> Result<Vec<(StoredMessage, StoredMessage)>> {
