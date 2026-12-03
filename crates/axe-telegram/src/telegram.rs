@@ -1533,10 +1533,8 @@ impl Gateway {
                     eprintln!("telegram: bot {}: ack #{msg}: {e}", b.name());
                 }
             }
-            if !edit {
-                if voice {
-                    voice_ack(b, store, chat, m["message_thread_id"].as_i64(), tg_id, msg);
-                }
+            if !edit && voice {
+                voice_ack(b, store, chat, m["message_thread_id"].as_i64(), tg_id, msg);
             }
             b.accepted(store, chat, m["message_thread_id"].as_i64());
         }
