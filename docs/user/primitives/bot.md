@@ -47,7 +47,10 @@ arrives until the bot's next message there or the end of its run: one word,
 "Thinking…" first, then another every few seconds. With `[telegram]
 thinking_activity = true` (off by default) it adds a second, italic line
 with what the run is doing now, as on the portal's bots list (for example
-"Bash: cargo test", cut to 60 characters with "…"). The server adds no 👀
+"Bash: cargo test", cut to 60 characters with "…"). If the run ends
+without sending a message there (for example it only edited a card), the
+line does not just vanish: the server replies "Noted" to the owner's
+message, silently. The server adds no 👀
 reaction in any chat. Groups get `typing` only, and a client without draft support shows
 `typing` only. See `TgBot::accepted` and `typing_loop` in
 `crates/axe-telegram/src/telegram.rs`.

@@ -227,7 +227,15 @@ follows as `<br><i>ACTIVITY</i>`, cut to 60 characters (`thinking_line`).
 It goes out on accept, then every 4 s and on each change (at most once a
 second) until the run woken there ends, or 5 minutes if none starts; a 429
 pauses it (`thinking_pass`). It stops once the bot sends to that chat
-(`TgBot::awaits_reply`); Telegram clears the draft then, or after 30 s. The server adds it, so the
+(`TgBot::awaits_reply`); Telegram clears the draft then, or after 30 s.
+A run that ends without sending that chat a message (editing a card or
+reacting does not count) would let the line just vanish, so the server sends
+`TRACE_TEXT` ("Noted") instead, once, silently (`disable_notification`) in
+reply to the owner's message or the pressed card, recorded with flags
+`{"system": true, "trace": true}` (task 2537, owner msgs #6873/#6875:
+built in, not left to the prompt; `TgBot::trace`). The Bot API has no way to
+keep or finalize a draft: a draft is a 30-second preview, persisted only by a
+real `sendMessage`. The server adds it, so the
 model writes no markup. With the flag on the server sets no 👀 ack reaction
 in any chat (task 2535): the status line is the ack, and emoji reactions are
 left for the bot's real replies.
