@@ -74,10 +74,11 @@ pub const THINKING_WORDS: [&str; 10] = [
 /// `[telegram] thinking_activity`: the braille spinner before the word,
 /// one frame further every [`SPIN_INTERVAL`] ([`thinking_pass`]).
 pub const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-/// One spinner frame per chat at most this often: the fastest rate Telegram
-/// sustained for drafts without a 429 (task 2545). After a 429 the spinner
-/// holds its frame for the rest of the line.
-const SPIN_INTERVAL: Duration = Duration::from_millis(500);
+/// One spinner frame per chat at most this often (owner msg #7006): 0.5 s
+/// (task 2545's demo rate) drew 429s live once the bot's reply went out too;
+/// 1 s is the rate of the line that drew none (task 2562). After a 429 the
+/// spinner holds its frame for the rest of the line.
+const SPIN_INTERVAL: Duration = Duration::from_secs(1);
 /// How often the status line's word changes.
 const WORD_CHANGE: Duration = Duration::from_secs(8);
 /// `[telegram] thinking_activity`: the run's activity on the second line is

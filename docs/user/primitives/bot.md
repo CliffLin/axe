@@ -48,7 +48,7 @@ arrives until the bot's next message there or the end of its run: one word,
 thinking_activity = true` (off by default) it adds a second, italic line
 with what the run is doing now, as on the portal's bots list (for example
 "Bash: cargo test", cut to 60 characters with "…"), and a turning braille
-spinner before the word ("⠋ Thinking…", a frame every half second; it stops
+spinner before the word ("⠋ Thinking…", a frame every second; it stops
 turning if Telegram rate-limits the chat). If the run ends
 without sending a message there (for example it only edited a card), the
 line does not just vanish: the server replies "Noted" to the owner's
