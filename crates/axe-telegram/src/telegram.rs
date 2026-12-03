@@ -58,7 +58,8 @@ const THINKING_DRAFT: i64 = 1;
 pub const THINKING_WAKING: &str = "Waking up…";
 /// The status line while the woken run is live and has not answered.
 pub const THINKING_WORKING: &str = "Working…";
-/// Reaction set on every accepted owner message.
+/// Reaction set on every accepted owner message, unless `[telegram]
+/// thinking_status` is on.
 pub const ACK_EMOJI: &str = "👀";
 /// About one message per second per chat.
 const SEND_INTERVAL: Duration = Duration::from_secs(1);
@@ -1520,8 +1521,10 @@ impl Gateway {
             },
         )?;
         if !dup {
-            // Acknowledge: the owner sees the message arrived.
-            if !edit {
+            // Acknowledge: the owner sees the message arrived. With
+            // `[telegram] thinking_status` the status line replaces the
+            // emoji, in every chat (emoji reactions are for real replies).
+            if !edit && !b.thinking {
                 let r = b.api.call(
                     "setMessageReaction",
                     &json!({"chat_id":chat,"message_id":tg_id,"reaction":[{"type":"emoji","emoji":ACK_EMOJI}]}),
@@ -1529,9 +1532,9 @@ impl Gateway {
                 if let Err(e) = r {
                     eprintln!("telegram: bot {}: ack #{msg}: {e}", b.name());
                 }
-                if voice {
-                    voice_ack(b, store, chat, m["message_thread_id"].as_i64(), tg_id, msg);
-                }
+            }
+            if !edit && voice {
+                voice_ack(b, store, chat, m["message_thread_id"].as_i64(), tg_id, msg);
             }
             b.accepted(store, chat, m["message_thread_id"].as_i64());
         }

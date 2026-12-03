@@ -220,7 +220,9 @@ and schedules stay in that bot's `/status`, so the two never repeat.
 `<tg-thinking>` block, "Waking up…" on accept and "Working…" on each typing
 refresh. It stops once the bot sends to that chat (`TgBot::awaits_reply`);
 Telegram clears the draft then, or after 30 s. The server adds it, so the
-model writes no markup.
+model writes no markup. With the flag on the server sets no 👀 ack reaction
+in any chat (task 2535): the status line is the ack, and emoji reactions are
+left for the bot's real replies.
 
 ### Board
 
