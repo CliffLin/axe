@@ -17,7 +17,8 @@ command and every portal link in Telegram), `thinking_status` (a
 shimmering status line, "Thinking…" and other words, in the owner's private
 chat while a woken bot has not answered yet, made with
 `sendRichMessageDraft`, Bot API 10.1; it replaces the server's 👀 ack
-reaction, which is then never added) and `thinking_activity` (with
+reaction, which is then never added, and a run that ends without a message
+there leaves a silent "Noted" in reply) and `thinking_activity` (with
 `thinking_status`: a second, italic line in it with what the run is doing
 now, the activity the portal's bots list shows, cut to 60 characters); see
 [bots](../primitives/bot.md).

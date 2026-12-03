@@ -82,6 +82,11 @@ const LINE_MIN_INTERVAL: Duration = Duration::from_secs(1);
 const THINKING_MAX: Duration = Duration::from_secs(300);
 /// After a 429 without `retry_after`, the line pauses this long.
 const THINKING_BACKOFF: Duration = Duration::from_secs(5);
+/// `[telegram] thinking_status`: what a run woken by the owner leaves when it
+/// ends without sending the chat a message (owner msgs #6873, #6875), sent
+/// silently in reply to the owner's message ([`TgBot::trace`]); otherwise
+/// the status line would just vanish.
+pub const TRACE_TEXT: &str = "Noted";
 /// Reaction set on every accepted owner message, unless `[telegram]
 /// thinking_status` is on.
 pub const ACK_EMOJI: &str = "👀";
@@ -825,7 +830,16 @@ pub struct TgBot {
     thinking_activity: bool,
     /// When the owner's last accepted message or press in each chat (and
     /// thread) arrived; its status line shows until the bot next sends there.
-    woke: Mutex<HashMap<(i64, Option<i64>), Instant>>,
+    woke: Mutex<HashMap<(i64, Option<i64>), Woke>>,
+}
+
+/// The owner's last accepted message or press in a chat ([`TgBot::accepted`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Woke {
+    at: Instant,
+    /// The Telegram and stored ids of the message a [`TRACE_TEXT`] replies
+    /// to: the owner's message, or the card whose button was pressed.
+    to: Option<(i64, i64)>,
 }
 
 #[derive(Default)]
@@ -1563,7 +1577,7 @@ impl Gateway {
             if !edit && voice {
                 voice_ack(b, store, chat, m["message_thread_id"].as_i64(), tg_id, msg);
             }
-            b.accepted(chat, m["message_thread_id"].as_i64());
+            b.accepted(chat, m["message_thread_id"].as_i64(), Some((tg_id, msg)));
         }
         Ok(())
     }
@@ -1640,7 +1654,8 @@ impl Gateway {
         if let Some(t) = tg_msg {
             self.mark_selected(b, store, chat, t, target.as_ref(), &label);
         }
-        b.accepted(chat, thread);
+        let to = tg_msg.zip(target.as_ref().map(|m| m.id));
+        b.accepted(chat, thread, to);
         Ok(())
     }
 
@@ -3227,6 +3242,8 @@ struct Line {
     paused: Option<Instant>,
     /// A run for the chat was live since `woke`.
     seen_live: bool,
+    /// [`TgBot::trace`] was tried after that run ended.
+    traced: bool,
 }
 
 impl Line {
@@ -3240,6 +3257,7 @@ impl Line {
             sent_at: woke,
             paused: None,
             seen_live: false,
+            traced: false,
         }
     }
 }
@@ -3274,7 +3292,8 @@ fn thinking_pass(
     } else {
         None
     };
-    for (key, woke) in waiting {
+    for (key, w) in waiting {
+        let woke = w.at;
         let l = lines.entry(key).or_insert_with(|| Line::new(woke));
         if l.woke != woke {
             *l = Line::new(woke);
@@ -3282,8 +3301,15 @@ fn thinking_pass(
         let is_live = live.contains(&key);
         if is_live {
             l.seen_live = true;
-        } else if l.seen_live || woke.elapsed() >= THINKING_MAX {
-            // The run ended without a reply, or none started.
+        } else if l.seen_live {
+            // The run ended without a reply: a trace, once.
+            if !l.traced {
+                l.traced = true;
+                b.trace(store, key.0, key.1, w);
+            }
+            continue;
+        } else if woke.elapsed() >= THINKING_MAX {
+            // No run started.
             continue;
         }
         if l.paused.is_some_and(|p| Instant::now() < p) {
@@ -4095,13 +4121,15 @@ impl TgBot {
     /// An owner message or press was accepted in `chat`: `typing`, and with
     /// `[telegram] thinking_status` the [`thinking_line`] in a private chat
     /// ([`thinking_pass`] keeps it up).
-    fn accepted(&self, chat: i64, thread: Option<i64>) {
+    /// `to` is what a [`TRACE_TEXT`] would reply to ([`Woke::to`]).
+    fn accepted(&self, chat: i64, thread: Option<i64>, to: Option<(i64, i64)>) {
         self.typing(chat, thread);
         if !self.thinking || chat <= 0 {
             return;
         }
         let mut woke = self.woke.lock().unwrap_or_else(|e| e.into_inner());
-        woke.insert((chat, thread), Instant::now());
+        let at = Instant::now();
+        woke.insert((chat, thread), Woke { at, to });
         drop(woke);
         self.thinking(chat, thread, &thinking_line(THINKING_WORDS[0], None));
     }
@@ -4116,7 +4144,7 @@ impl TgBot {
         let Some(w) = woke.get(&(chat, thread)).copied() else {
             return false;
         };
-        self.api.last_sent(chat).is_none_or(|s| s < w)
+        self.api.last_sent(chat).is_none_or(|s| s < w.at)
     }
 
     /// The status line: a `sendRichMessageDraft` (private chats only, a
@@ -4139,9 +4167,43 @@ impl TgBot {
 
     /// The chats (and threads) with an accepted owner message or press, and
     /// when the last one arrived.
-    fn woken(&self) -> Vec<((i64, Option<i64>), Instant)> {
+    fn woken(&self) -> Vec<((i64, Option<i64>), Woke)> {
         let woke = self.woke.lock().unwrap_or_else(|e| e.into_inner());
         woke.iter().map(|(k, t)| (*k, *t)).collect()
+    }
+
+    /// `[telegram] thinking_status`: the run woken by `w` in `chat` ended
+    /// without sending it a message (editing a card does not count), so the
+    /// status line would just vanish: [`TRACE_TEXT`] instead, silently, in
+    /// reply to the owner's message ([`Woke::to`]). Recorded as a system
+    /// message; a failure is logged, never retried.
+    fn trace(&self, store: &dyn Axe, chat: i64, thread: Option<i64>, w: Woke) {
+        let mut p = json!({"chat_id": chat, "text": TRACE_TEXT, "disable_notification": true});
+        if let Some((tg, _)) = w.to {
+            p["reply_parameters"] = json!({"message_id": tg, "allow_sending_without_reply": true});
+        }
+        if let Some(t) = thread {
+            p["message_thread_id"] = json!(t);
+        }
+        let sent = match self.paced(store, chat, || self.api.call("sendMessage", &p)) {
+            Ok(s) => s,
+            Err(e) => return eprintln!("telegram: bot {}: trace: {e}", self.name()),
+        };
+        let to = w.to.map(|(_, id)| id);
+        let flags = json!({"system": true, "trace": true});
+        let r = record_out(
+            store,
+            &self.name(),
+            &sent,
+            "text",
+            TRACE_TEXT,
+            to,
+            json!([]),
+            flags,
+        );
+        if let Err(e) = r {
+            eprintln!("telegram: bot {}: record trace: {e:#}", self.name());
+        }
     }
 
     /// `sendChatAction typing`, best effort.

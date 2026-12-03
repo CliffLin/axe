@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use axe::bot::{self, NewMessage};
 use axe::db;
-use axe::telegram::THINKING_WORDS;
+use axe::telegram::{THINKING_WORDS, TRACE_TEXT};
 use common::{Server, Worker, TOKEN};
 use serde_json::{json, Value};
 
@@ -1122,6 +1122,101 @@ fn thinking_status_line_stops_when_a_silent_run_ends_and_pauses_after_a_429() {
     let n = drafts().len();
     std::thread::sleep(Duration::from_secs(6));
     assert_eq!(drafts().len(), n, "no line after the run ended");
+}
+
+/// Ends `run` (exit 0).
+fn end_run(conn: &rusqlite::Connection, run: i64) {
+    bot::finish(conn, run, Some(0), "exit", None, None, axe::remote::epoch()).unwrap();
+}
+
+/// The `Noted` traces sent to the owner, as `sendMessage` parameters.
+fn traces(rig: &Rig) -> Vec<Value> {
+    rig.sent_to(OWNER)
+        .into_iter()
+        .filter(|p| p["text"] == TRACE_TEXT)
+        .collect()
+}
+
+#[test]
+fn thinking_status_silent_run_leaves_one_trace_in_reply_to_the_owner() {
+    let rig = Rig::with("thinking_status = true");
+    rig.stub.push(text_msg(30, 50, OWNER, OWNER, "hello"));
+    rig.stub.wait_confirmed(30);
+    wait_for("status line", 20, || {
+        !rig.stub.calls("sendRichMessageDraft").is_empty()
+    });
+    assert!(traces(&rig).is_empty(), "no trace before the run");
+    let (conn, run) = start_run(&rig);
+    wait_for("the live run's typing", 20, || {
+        rig.stub.calls("sendChatAction").len() >= 2
+    });
+    end_run(&conn, run);
+    // The run ended without a message: one silent "Noted" in reply to the
+    // owner's message (owner msgs #6873, #6875), stored as a system message.
+    wait_for("the trace", 20, || traces(&rig).len() == 1);
+    assert_eq!(
+        traces(&rig)[0],
+        json!({"chat_id": OWNER, "text": "Noted", "disable_notification": true,
+            "reply_parameters": {"message_id": 50, "allow_sending_without_reply": true}})
+    );
+    let h: Vec<Value> = serde_json::from_str(&rig.tg_ok(&["log", "--json"])).unwrap();
+    let out = h.iter().find(|m| m["direction"] == "out").unwrap();
+    assert_eq!(out["text"], "Noted");
+    assert_eq!(out["flags"]["trace"], true);
+    assert_eq!(out["flags"]["system"], true);
+    // Once only, and no line after it.
+    let n = rig.stub.calls("sendRichMessageDraft").len();
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(traces(&rig).len(), 1, "one trace");
+    assert_eq!(rig.stub.calls("sendRichMessageDraft").len(), n);
+}
+
+#[test]
+fn thinking_status_run_that_only_edited_a_card_leaves_a_trace() {
+    let rig = Rig::with("thinking_status = true");
+    rig.tg_ok(&["send", "card"]);
+    rig.stub.push(text_msg(30, 50, OWNER, OWNER, "tick it"));
+    rig.stub.wait_confirmed(30);
+    let (conn, run) = start_run(&rig);
+    rig.tg_ok(&["set", "1", "card, ticked"]);
+    assert_eq!(rig.stub.calls("editMessageText").len(), 1);
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(traces(&rig).is_empty(), "no trace while the run is live");
+    end_run(&conn, run);
+    wait_for("the trace", 20, || traces(&rig).len() == 1);
+    assert_eq!(traces(&rig)[0]["reply_parameters"]["message_id"], 50);
+}
+
+#[test]
+fn thinking_status_run_that_replied_leaves_no_trace() {
+    let rig = Rig::with("thinking_status = true");
+    rig.stub.push(text_msg(30, 50, OWNER, OWNER, "hello"));
+    rig.stub.wait_confirmed(30);
+    let (conn, run) = start_run(&rig);
+    rig.tg_ok(&["send", "done"]);
+    end_run(&conn, run);
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(traces(&rig).is_empty());
+    let texts: Vec<_> = rig
+        .sent_to(OWNER)
+        .iter()
+        .map(|p| p["text"].clone())
+        .collect();
+    assert_eq!(texts, vec![json!("done")]);
+}
+
+#[test]
+fn thinking_status_off_silent_run_leaves_no_trace() {
+    let rig = Rig::new();
+    rig.stub.push(text_msg(30, 50, OWNER, OWNER, "hello"));
+    rig.stub.wait_confirmed(30);
+    let (conn, run) = start_run(&rig);
+    wait_for("the live run's typing", 20, || {
+        rig.stub.calls("sendChatAction").len() >= 2
+    });
+    end_run(&conn, run);
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(rig.sent_to(OWNER).is_empty(), "{:?}", rig.sent_to(OWNER));
 }
 
 #[test]
