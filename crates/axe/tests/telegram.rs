@@ -1012,44 +1012,27 @@ fn thinking_status_on_streams_a_thinking_draft_until_the_bot_replies() {
     let drafts = || rig.stub.calls("sendRichMessageDraft");
     let draft =
         |html: &str| json!({"chat_id": OWNER, "draft_id": 1, "rich_message": {"html": html}});
-    let working = draft("<tg-thinking>Working…</tg-thinking>");
-    // Accepted: typing as before, plus the waking status line: a shimmering
-    // braille spinner that turns, no words (owner msgs #6879, #6892, #6903).
+    let line = draft("<tg-thinking>Thinking…</tg-thinking>");
+    // Accepted: typing as before, plus the status line: one static
+    // "Thinking…" block, the same until the end (owner msgs #6913, #6917).
     rig.stub.push(text_msg(30, 50, OWNER, OWNER, "hello"));
     rig.stub.wait_confirmed(30);
-    wait_for("spinner frames", 20, || drafts().len() >= 4);
-    let spun = drafts();
-    for (i, c) in spun.iter().take(4).enumerate() {
-        let frame = ["⠋", "⠙", "⠹", "⠸"][i];
-        assert_eq!(
-            c.params,
-            draft(&format!("<tg-thinking>{frame} …</tg-thinking>"))
-        );
-    }
-    for w in spun.windows(2) {
-        // At most one frame per 0.5 s (task 2545), with a little slack.
-        assert!(w[1].at - w[0].at >= Duration::from_millis(450), "too fast");
-    }
+    wait_for("status line", 20, || drafts().len() == 1);
+    assert_eq!(drafts()[0].params, line);
     assert_eq!(rig.stub.calls("sendChatAction").len(), 1);
+    // Re-sent about every 4 s before the run starts too (a draft lasts 30 s).
+    wait_for("refresh before the run", 20, || drafts().len() == 2);
+    let d = drafts();
+    assert!(
+        d[1].at - d[0].at >= Duration::from_millis(3500),
+        "too often"
+    );
 
-    // The live run: the spinner stops, and each typing refresh streams the
-    // working line.
+    // The live run: the same line, refreshed.
     let (conn, run) = start_run(&rig);
     let n = drafts().len();
-    wait_for("working drafts", 30, || {
-        drafts().iter().filter(|c| c.params == working).count() >= 2
-    });
-    let after = drafts();
-    let first = after[n - 1..]
-        .iter()
-        .position(|c| c.params == working)
-        .unwrap()
-        + n
-        - 1;
-    assert!(first <= n, "at most one frame after the run started");
-    for c in &after[first..] {
-        assert_eq!(c.params, working);
-    }
+    wait_for("refresh in the run", 30, || drafts().len() >= n + 2);
+    assert!(drafts().iter().all(|c| c.params == line));
     for c in rig.stub.calls("sendChatAction") {
         assert_eq!(c.params, json!({"chat_id": OWNER, "action": "typing"}));
     }
@@ -1090,16 +1073,40 @@ fn thinking_status_on_streams_a_thinking_draft_until_the_bot_replies() {
 }
 
 #[test]
-fn thinking_status_spinner_holds_its_frame_after_a_429() {
+fn thinking_status_line_stops_when_a_silent_run_ends_and_pauses_after_a_429() {
     let rig = Rig::with("thinking_status = true");
     let drafts = || rig.stub.calls("sendRichMessageDraft");
     rig.stub.push(text_msg(30, 50, OWNER, OWNER, "hello"));
     rig.stub.wait_confirmed(30);
-    wait_for("first frame", 20, || drafts().len() == 1);
+    wait_for("status line", 20, || drafts().len() == 1);
+    // A 429 on the next refresh: the line waits 5 s before trying again.
     rig.send_faults("sendRichMessageDraft", &[SendFault::Status(429)]);
     wait_for("the 429", 20, || drafts().len() == 2);
-    std::thread::sleep(Duration::from_secs(3));
-    assert_eq!(drafts().len(), 2, "no frame after the 429");
+    let failed = drafts()[1].at;
+    wait_for("after the pause", 20, || drafts().len() == 3);
+    assert!(
+        drafts()[2].at - failed >= Duration::from_millis(4500),
+        "no pause"
+    );
+
+    // The run ends without a reply: the line is not sent again.
+    let (conn, run) = start_run(&rig);
+    let n = drafts().len();
+    wait_for("refresh in the run", 20, || drafts().len() > n);
+    bot::finish(
+        &conn,
+        run,
+        Some(0),
+        "exit",
+        None,
+        None,
+        axe::remote::epoch(),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_secs(1));
+    let n = drafts().len();
+    std::thread::sleep(Duration::from_secs(6));
+    assert_eq!(drafts().len(), n, "no line after the run ended");
 }
 
 #[test]
