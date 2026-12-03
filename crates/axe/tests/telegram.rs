@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use axe::bot::{self, NewMessage};
 use axe::db;
+use axe::telegram::THINKING_WORDS;
 use common::{Server, Worker, TOKEN};
 use serde_json::{json, Value};
 
@@ -1013,8 +1014,16 @@ fn thinking_status_on_streams_a_thinking_draft_until_the_bot_replies() {
     let draft =
         |html: &str| json!({"chat_id": OWNER, "draft_id": 1, "rich_message": {"html": html}});
     let line = draft("<tg-thinking>Thinking…</tg-thinking>");
-    // Accepted: typing as before, plus the status line: one static
-    // "Thinking…" block, the same until the end (owner msgs #6913, #6917).
+    // A word-only line: one of the words, never a second line.
+    let word_only = |c: &Call| {
+        let h = c.params["rich_message"]["html"].as_str().unwrap();
+        c.params["draft_id"] == 1
+            && THINKING_WORDS
+                .iter()
+                .any(|w| h == format!("<tg-thinking>{w}</tg-thinking>"))
+    };
+    // Accepted: typing as before, plus the status line: one shimmering
+    // word, "Thinking…" first (owner msgs #6917, #6919, #6931).
     rig.stub.push(text_msg(30, 50, OWNER, OWNER, "hello"));
     rig.stub.wait_confirmed(30);
     wait_for("status line", 20, || drafts().len() == 1);
@@ -1028,11 +1037,17 @@ fn thinking_status_on_streams_a_thinking_draft_until_the_bot_replies() {
         "too often"
     );
 
-    // The live run: the same line, refreshed.
+    // The live run: the line goes on, its word changing about every 8 s;
+    // without `thinking_activity` the run's activity is not shown.
     let (conn, run) = start_run(&rig);
-    let n = drafts().len();
-    wait_for("refresh in the run", 30, || drafts().len() >= n + 2);
-    assert!(drafts().iter().all(|c| c.params == line));
+    bot::set_activity(&conn, run, "Bash: cargo test").unwrap();
+    wait_for("a new word", 30, || {
+        drafts().iter().any(|c| c.params != line)
+    });
+    assert!(drafts().iter().all(word_only), "{:?}", drafts());
+    for w in drafts().windows(2) {
+        assert!(w[1].at - w[0].at >= Duration::from_millis(900), "too often");
+    }
     for c in rig.stub.calls("sendChatAction") {
         assert_eq!(c.params, json!({"chat_id": OWNER, "action": "typing"}));
     }
@@ -1107,6 +1122,71 @@ fn thinking_status_line_stops_when_a_silent_run_ends_and_pauses_after_a_429() {
     let n = drafts().len();
     std::thread::sleep(Duration::from_secs(6));
     assert_eq!(drafts().len(), n, "no line after the run ended");
+}
+
+#[test]
+fn thinking_activity_adds_the_runs_activity_in_italic_on_a_second_line() {
+    let rig = Rig::with("thinking_status = true\nthinking_activity = true");
+    let drafts = || rig.stub.calls("sendRichMessageDraft");
+    let html = |c: &Call| {
+        c.params["rich_message"]["html"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    rig.stub.push(text_msg(30, 50, OWNER, OWNER, "hello"));
+    rig.stub.wait_confirmed(30);
+    // Before the run: the word only.
+    wait_for("status line", 20, || drafts().len() == 1);
+    assert_eq!(html(&drafts()[0]), "<tg-thinking>Thinking…</tg-thinking>");
+
+    // The run's activity (as on the portal) goes on a second line, in
+    // italic, escaped, and cut to 60 characters with "…".
+    let (conn, run) = start_run(&rig);
+    let long = format!("Bash: grep -n '<a & b>' {}", "x".repeat(80));
+    bot::set_activity(&conn, run, &long).unwrap();
+    wait_for("activity line", 20, || {
+        drafts().iter().any(|c| html(c).contains("<br><i>"))
+    });
+    let shown = drafts()
+        .iter()
+        .map(html)
+        .find(|h| h.contains("<br><i>"))
+        .unwrap();
+    let cut: String = long.chars().take(59).collect();
+    let cut = cut
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let word = shown
+        .strip_prefix("<tg-thinking>")
+        .unwrap()
+        .split("<br>")
+        .next()
+        .unwrap();
+    assert!(THINKING_WORDS.contains(&word), "{shown}");
+    assert!(
+        shown.ends_with(&format!("<br><i>{cut}…</i></tg-thinking>")),
+        "{shown}"
+    );
+
+    // A new activity goes out within about a second.
+    bot::set_activity(&conn, run, "result: done").unwrap();
+    wait_for("new activity", 10, || {
+        drafts()
+            .iter()
+            .any(|c| html(c).ends_with("<br><i>result: done</i></tg-thinking>"))
+    });
+    bot::finish(
+        &conn,
+        run,
+        Some(0),
+        "exit",
+        None,
+        None,
+        axe::remote::epoch(),
+    )
+    .unwrap();
 }
 
 #[test]
