@@ -54,10 +54,12 @@ const TYPING_REFRESH: Duration = Duration::from_secs(4);
 /// `[telegram] thinking_status`: the `sendRichMessageDraft` id of the
 /// status line (non-zero; one per chat, so a change of text is animated).
 const THINKING_DRAFT: i64 = 1;
-/// The status line from an accepted owner message until its run starts.
-pub const THINKING_WAKING: &str = "Waking up…";
-/// The status line while the woken run is live and has not answered.
-pub const THINKING_WORKING: &str = "Working…";
+/// The status line (rich HTML) from an accepted owner message until its run
+/// starts: a plain loading line, no words (owner msg #6879).
+pub const THINKING_WAKING: &str = "…";
+/// The status line (rich HTML) while the woken run is live and has not
+/// answered: a `<tg-thinking>` block, drawn with a shimmer.
+pub const THINKING_WORKING: &str = "<tg-thinking>Working…</tg-thinking>";
 /// Reaction set on every accepted owner message, unless `[telegram]
 /// thinking_status` is on.
 pub const ACK_EMOJI: &str = "👀";
@@ -3121,10 +3123,9 @@ impl Gateway {
     }
 }
 
-/// The `sendRichMessageDraft` parameters of the status line `text` (plain
-/// text, escaped here) in `chat`.
-pub fn thinking_draft(chat: i64, text: &str) -> Value {
-    let html = format!("<tg-thinking>{}</tg-thinking>", html_escape(text));
+/// The `sendRichMessageDraft` parameters of the status line `html`
+/// ([`THINKING_WAKING`] or [`THINKING_WORKING`]) in `chat`.
+pub fn thinking_draft(chat: i64, html: &str) -> Value {
     json!({"chat_id": chat, "draft_id": THINKING_DRAFT, "rich_message": {"html": html}})
 }
 
@@ -3970,9 +3971,9 @@ impl TgBot {
 
     /// The status line: a `sendRichMessageDraft` (private chats only, a
     /// 30-second preview Telegram clears when the bot sends a message) of
-    /// one `<tg-thinking>` block, best effort. `text` is plain (no markup).
-    fn thinking(&self, chat: i64, thread: Option<i64>, text: &str) {
-        let mut p = thinking_draft(chat, text);
+    /// `html`, best effort.
+    fn thinking(&self, chat: i64, thread: Option<i64>, html: &str) {
+        let mut p = thinking_draft(chat, html);
         if let Some(t) = thread {
             p["message_thread_id"] = json!(t);
         }

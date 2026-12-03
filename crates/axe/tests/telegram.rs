@@ -1010,22 +1010,21 @@ fn thinking_status_off_sends_typing_only() {
 fn thinking_status_on_streams_a_thinking_draft_until_the_bot_replies() {
     let rig = Rig::with("thinking_status = true");
     let drafts = || rig.stub.calls("sendRichMessageDraft");
-    let draft = |text: &str| {
-        json!({"chat_id": OWNER, "draft_id": 1,
-            "rich_message": {"html": format!("<tg-thinking>{text}</tg-thinking>")}})
-    };
-    // Accepted: typing as before, plus the waking status line.
+    let draft =
+        |html: &str| json!({"chat_id": OWNER, "draft_id": 1, "rich_message": {"html": html}});
+    // Accepted: typing as before, plus the waking status line: a plain
+    // loading line, no words (owner msg #6879).
     rig.stub.push(text_msg(30, 50, OWNER, OWNER, "hello"));
     rig.stub.wait_confirmed(30);
     wait_for("waking draft", 20, || drafts().len() == 1);
-    assert_eq!(drafts()[0].params, draft("Waking up…"));
+    assert_eq!(drafts()[0].params, draft("…"));
     assert_eq!(rig.stub.calls("sendChatAction").len(), 1);
 
     // The live run: each typing refresh also streams the working line.
     let (conn, run) = start_run(&rig);
     wait_for("working drafts", 30, || drafts().len() >= 3);
     for c in &drafts()[1..] {
-        assert_eq!(c.params, draft("Working…"));
+        assert_eq!(c.params, draft("<tg-thinking>Working…</tg-thinking>"));
     }
     for c in rig.stub.calls("sendChatAction") {
         assert_eq!(c.params, json!({"chat_id": OWNER, "action": "typing"}));
