@@ -2306,6 +2306,18 @@ enum RoutineCmd {
 }
 
 #[derive(Subcommand)]
+enum NotesCmd {
+    /// Append a file (or stdin: `-`) to the bot's notes archive as one dated
+    /// entry; then shorten the notes with `axe bot set --notes-file`
+    Archive {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum BotCmd {
     /// Create a bot from JSON: name, project, agent (default claude), identity,
     /// conduct, notes, nudge_after (default 10m)
@@ -2382,7 +2394,7 @@ enum BotCmd {
         #[arg(long)]
         owner_ref: Option<String>,
         /// Context size at which a cleanly exited run retires the session
-        /// (e.g. 120k; `default` for 200k)
+        /// (e.g. 150k; `default` for 120k)
         #[arg(long)]
         shrink_at: Option<String>,
         /// Put the notes in a fresh session's first prompt
@@ -2593,6 +2605,16 @@ enum BotCmd {
         bot: Option<String>,
         #[command(subcommand)]
         command: BoardCmd,
+    },
+    /// The notes archive: done history moved out of the notebook, a store
+    /// doc (`bots/<name>/notes-archive.md`) searchable with `axe doc` and
+    /// never in a prompt
+    Notes {
+        /// Bot name (default $AXE_BOT)
+        #[arg(long, env = "AXE_BOT", global = true)]
+        bot: Option<String>,
+        #[command(subcommand)]
+        command: NotesCmd,
     },
     /// Talk on Telegram through the server (bots never hold the token)
     Tg {
@@ -4147,7 +4169,7 @@ fn format_bot(b: &crate::bot::Bot) -> String {
         b.state.clone()
     };
     format!(
-        "name: {}\nproject: {}\nrepos: {}\nagent: {}\nstate: {state}\nfailures: {}\nnudge_after: {}s\n{}{}session: {}\nlive_run: {}\nnext_wake: {}\nqueued: {}\nlast_run_end: {}\ncreated_at: {}\nupdated_at: {}\n\n# Identity\n\n{}\n\n# Conduct\n\n{}",
+        "name: {}\nproject: {}\nrepos: {}\nagent: {}\nstate: {state}\nfailures: {}\nnudge_after: {}s\n{}{}notes_archive: {}\nsession: {}\nlive_run: {}\nnext_wake: {}\nqueued: {}\nlast_run_end: {}\ncreated_at: {}\nupdated_at: {}\n\n# Identity\n\n{}\n\n# Conduct\n\n{}",
         b.name,
         b.project,
         match b.repos.as_deref() {
@@ -4164,6 +4186,7 @@ fn format_bot(b: &crate::bot::Bot) -> String {
         b.rotation
             .as_ref()
             .map_or(String::new(), |r| format!("rotation: {}\n", r.line())),
+        crate::bot::notes_archive_path(b),
         b.session_id.as_deref().unwrap_or("-"),
         b.live_run.map_or("-".into(), |r| r.to_string()),
         b.next_wake.as_deref().unwrap_or("-"),
@@ -4729,6 +4752,37 @@ fn run_bot(c: &Client, command: &BotCmd) -> Result<()> {
                 .filter(|b| !b.is_empty())
                 .context("give --bot NAME or set $AXE_BOT")?;
             run_board(c, bot, command)?;
+        }
+        BotCmd::Notes { bot, command } => {
+            let bot = bot
+                .as_deref()
+                .filter(|b| !b.is_empty())
+                .context("give --bot NAME or set $AXE_BOT")?;
+            let NotesCmd::Archive { file, json } = command;
+            let text = if file.as_os_str() == "-" {
+                let mut s = String::new();
+                std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)
+                    .context("read stdin")?;
+                s
+            } else {
+                read_file(file)?
+            };
+            let v: Value = c.send(
+                "POST",
+                &format!("/api/bots/{bot}/notes/archive"),
+                json!({"text": text}),
+            )?;
+            if *json {
+                return print_json(&v);
+            }
+            println!(
+                "{}  {}  appended",
+                short(&v["version"]),
+                v["path"].as_str().unwrap_or("")
+            );
+            if let Some(url) = v["url"].as_str() {
+                println!("{url}");
+            }
         }
         BotCmd::Tg { bot, command } => {
             let bot = bot

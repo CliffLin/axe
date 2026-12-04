@@ -136,7 +136,7 @@ export type Rotation = {
 shrink_at: number | null, 
 /**
  * A fresh session's first prompt carries the bot's notes, so it need
- * not read them first.
+ * not read them first. On by default.
  */
 inline_notes: boolean, };
 

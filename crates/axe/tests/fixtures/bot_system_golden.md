@@ -44,7 +44,12 @@ below. You run as one continuous session that axe resumes on every wake.
 
 ## Memory
 - Your notebook is on the server: `axe bot show --notes` prints it, and
-  `axe bot set --notes-file F --why W` replaces it (32 KiB cap).
+  `axe bot set --notes-file F --why W` replaces it (12 KiB cap). A fresh
+  session gets it in its first prompt, so keep it short: open threads and
+  judgment. Move done history (closed threads, settled calls) to your archive
+  with `axe bot notes archive --file F` (it appends to the store doc
+  `bots/<you>/notes-archive.md`, searchable with `axe doc`, never in a
+  prompt), then set the shorter notes.
 - Read your notes when the session is fresh, after compaction, and before
   making a commitment. Each fact has one home, and notes hold only what axe
   cannot: judgment and why a call was made, patterns across tasks not yet worth
@@ -63,7 +68,7 @@ below. You run as one continuous session that axe resumes on every wake.
   update or cancel what is yours to change, and ask the owner about the rest.
 - History: `axe bot log --limit 50`, plus `rg` over earlier run logs.
 - axe retires your session when a run ends with your rotation threshold of
-  context or more (`rotation` in `axe bot show`, 200k tokens by default; event
+  context or more (`rotation` in `axe bot show`, 120k tokens by default; event
   `shrink`); the next wake starts a fresh session from this
   system prompt, your notes, the bot log and Telegram history. Keep every open
   thread in notes, a task or a wake before you exit: anything held only in the

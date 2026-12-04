@@ -86,7 +86,10 @@ CREATE INDEX IF NOT EXISTS bot_messages_bot ON bot_messages(bot_id, id);
 
 pub const IDENTITY_CAP: usize = 16 * 1024;
 pub const CONDUCT_CAP: usize = 16 * 1024;
-pub const NOTES_CAP: usize = 32 * 1024;
+/// Notes are working memory a fresh session reads first (inline in its
+/// prompt by default, [`Rotation::inline_notes`]): open threads and
+/// judgment. Done history goes to the archive ([`notes_archive_path`]).
+pub const NOTES_CAP: usize = 12 * 1024;
 /// A message wake is due after this long without a newer message in its chat...
 pub const QUIET_SECONDS: i64 = 3;
 /// ...but no later than this long after the first message of the burst.
@@ -97,16 +100,17 @@ pub const FAILURES_PAUSE: i64 = 3;
 /// A run that exits cleanly with at least this much context retires its session,
 /// so the next wake starts fresh instead of re-reading it from a cold cache.
 /// The default; a bot may set its own ([`Rotation::shrink_at`]).
-pub const SHRINK_CONTEXT_TOKENS: i64 = 200_000;
+pub const SHRINK_CONTEXT_TOKENS: i64 = 120_000;
 /// A resumed run whose session is at least this large is told it may be retired
 /// (three quarters of the threshold: [`Rotation::warn_at`]).
-pub const SHRINK_WARN_TOKENS: i64 = 150_000;
+pub const SHRINK_WARN_TOKENS: i64 = SHRINK_CONTEXT_TOKENS / 4 * 3;
 /// The range a per-bot rotation threshold may take.
 pub const SHRINK_RANGE: (i64, i64) = (20_000, 1_000_000);
 
 /// A bot's session rotation settings: the latest `rotation` event's `to`
-/// (no event: [`Default`]). Kept as events so the setting needs no column.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// (no event: [`Default`]: the default threshold, notes inline). Kept as
+/// events so the setting needs no column.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct Rotation {
     /// Context tokens at which a cleanly exited run retires its session;
@@ -114,9 +118,34 @@ pub struct Rotation {
     #[serde(default)]
     pub shrink_at: Option<i64>,
     /// A fresh session's first prompt carries the bot's notes, so it need
-    /// not read them first.
-    #[serde(default)]
+    /// not read them first. On by default.
+    #[serde(default = "yes")]
     pub inline_notes: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Rotation {
+    fn default() -> Self {
+        Rotation {
+            shrink_at: None,
+            inline_notes: true,
+        }
+    }
+}
+
+/// The store doc a bot's done notes are moved to (`axe bot notes
+/// archive`): under the name its folders are keyed by ([`Bot::home`]), so a
+/// rename keeps it. Searchable with `axe doc`; never part of a prompt.
+pub fn notes_archive_path(b: &Bot) -> String {
+    format!("bots/{}/notes-archive.md", b.home())
+}
+
+/// One archive entry: a heading with the time and actor, then `text`.
+pub fn notes_archive_entry(at: &str, actor: &str, text: &str) -> String {
+    format!("## {at} ({actor})\n\n{}\n", text.trim())
 }
 
 impl Rotation {
@@ -1031,7 +1060,16 @@ pub fn set_notes(
     if why.trim().is_empty() {
         bail!("--why must not be empty");
     }
-    check_cap("notes", notes, NOTES_CAP)?;
+    if notes.len() > NOTES_CAP {
+        bail!(
+            "notes is {} bytes; the cap is {NOTES_CAP} bytes ({} KiB). Keep notes to open \
+             threads and judgment: move done history to the archive with \
+             `axe bot notes archive --file F` (it stays searchable with `axe doc`), \
+             then set the shorter notes",
+            notes.len(),
+            NOTES_CAP / 1024
+        );
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let b = get(&tx, name)?;
     if b.notes != notes {
