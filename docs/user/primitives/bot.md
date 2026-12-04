@@ -27,9 +27,26 @@ lines it writes for you, with what needs your decision first. Heavy work it hand
 | `axe bot subscribe NAME --why …` / `axe bot watch ID --bot NAME --why …` | Wake on task, service or routine events, or on one task |
 | `axe bot show NAME` / `axe bot log NAME` / `axe bot show NAME --notes` | State, history, notebook |
 | `axe bot board show` | What the owner should see (`--bot NAME`) |
-| `axe bot set NAME …` | Change identity, conduct, repos or runtime (with `--why`) |
+| `axe bot set NAME --notes-file F --why …` | Replace its notebook (12 KiB cap; over it is refused) |
+| `axe bot notes archive --bot NAME --file F` | Append done history to its notes archive, the store doc `bots/NAME/notes-archive.md` |
+| `axe bot set NAME …` | Change identity, conduct, repos, runtime or session rotation (with `--why`) |
 | `axe bot pause` / `resume` / `stop` | Control its runs (also Telegram `/pause`, `/resume`, `/stop`) |
 | `axe bot reset NAME` | Operator only: clear its agent session so the next run starts fresh |
+
+## Notes and fresh sessions
+
+A bot's notes are its working memory: open threads and judgment, capped at
+12 KiB. A run that ends with 120k tokens of context or more retires the
+session, and the next wake starts fresh with the notes in its first prompt.
+Both are defaults; `axe bot set NAME --shrink-at 200k --inline-notes off`
+overrides them per bot, and `axe bot show NAME` prints the `rotation` in
+effect. Done history goes to the bot's notes archive with
+`axe bot notes archive`: one dated entry per call in the store doc
+`bots/NAME/notes-archive.md` (`NAME` is the bot's first name after a rename),
+read and searched with `axe doc show` and `axe doc list`, and never put in a
+prompt. Notes already over the cap stay readable; the next
+`axe bot set --notes-file` must fit. See `NOTES_CAP`, `Rotation` and
+`notes_archive_path` in `crates/axe-core/src/bot.rs`.
 
 Telegram owner commands (`/status`, `/node`, `/cost`, `/runtimes`,
 `/board`, ...) are answered by the server without waking the bot. Each one is

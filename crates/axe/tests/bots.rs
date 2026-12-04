@@ -195,6 +195,17 @@ fn finish(conn: &rusqlite::Connection, run: i64, code: i64, now: i64) {
 fn create_then_first_run_gets_system_prompt_and_only_wakes() {
     let rig = Rig::new(1);
     rig.create(json!({}));
+    let archived = rig.out.join("archived.md");
+    std::fs::write(&archived, "ARCHIVED-TEXT\n").unwrap();
+    rig.srv.ok(&[
+        "bot",
+        "notes",
+        "--bot",
+        "b",
+        "archive",
+        "--file",
+        archived.to_str().unwrap(),
+    ]);
     let out = rig.dispatcher(true, "exit0").wait();
     assert!(out.status.success(), "{out:?}");
 
@@ -221,15 +232,18 @@ fn create_then_first_run_gets_system_prompt_and_only_wakes() {
     assert_eq!(lines[0], "Run 1 (fresh). Wakes:");
     assert!(lines[1].starts_with("- [wake by human "), "{prompt}");
     assert!(lines[1].ends_with("] bot created"), "{prompt}");
+    // Notes are inline by default: the first prompt carries them.
     assert_eq!(
-        lines[2],
-        "Fresh session: read `axe bot show --notes`, `axe bot log --limit 50`, \
-         `axe bot tg log --limit 20` and `axe goal list --bot $AXE_BOT` first."
+        lines[2..].join("\n"),
+        "Fresh session. Your notes (`axe bot show --notes`) as of this run:\n\
+         <notes>\nNOTES-TEXT\n</notes>\n\
+         Read `axe bot log --limit 50`, `axe bot tg log --limit 20` and \
+         `axe goal list --bot $AXE_BOT` first."
     );
-    assert_eq!(lines.len(), 3, "{prompt}");
-    for text in ["IDENTITY-TEXT", "CONDUCT-TEXT", "NOTES-TEXT"] {
+    for text in ["IDENTITY-TEXT", "CONDUCT-TEXT", "ARCHIVED-TEXT"] {
         assert!(!prompt.contains(text), "{prompt}");
     }
+    assert!(!system.contains("ARCHIVED-TEXT"), "{system}");
 
     let env = rig.file("env-1");
     for line in ["AXE_ACTOR=bot:b", "AXE_BOT=b", "AXE_BOT_RUN=1"] {
@@ -1174,7 +1188,11 @@ fn field_caps() {
     assert!(bot::edit(&mut conn, &human, "b", &edit, "test", &|_| Ok(())).is_err());
     let e =
         bot::set_notes(&mut conn, &human, "b", &"n".repeat(bot::NOTES_CAP + 1), "w").unwrap_err();
-    assert!(e.to_string().contains("cap is 32768 bytes"), "{e}");
+    assert!(
+        e.to_string().contains("cap is 12288 bytes")
+            && e.to_string().contains("axe bot notes archive --file F"),
+        "{e}"
+    );
     bot::set_notes(&mut conn, &human, "b", &"n".repeat(bot::NOTES_CAP), "w").unwrap();
     assert!(
         bot::set_notes(&mut conn, &human, "b", "n", "").is_err(),
@@ -1307,7 +1325,7 @@ fn large_sessions_are_retired_after_a_clean_run_unless_a_message_is_unanswered()
     let done = op(
         &conn,
         "bot_finish",
-        json!({"run":c.run,"code":0,"reason":"exit","session_id":"s1","usage":usage("s1", 120_000)}),
+        json!({"run":c.run,"code":0,"reason":"exit","session_id":"s1","usage":usage("s1", 80_000)}),
     );
     assert!(done.get("shrink").is_none(), "{done}");
     assert_eq!(session(&conn).as_deref(), Some("s1"));
@@ -1317,7 +1335,7 @@ fn large_sessions_are_retired_after_a_clean_run_unless_a_message_is_unanswered()
     let c = claim(&mut op, &conn);
     assert_eq!(
         (c.mode.as_str(), c.context_tokens),
-        ("resume", Some(120_000))
+        ("resume", Some(80_000))
     );
     assert!(!bot::render_prompt(&c, true).contains("retires"));
     // Large context but the owner's latest message has no reply: deferred.
@@ -1340,7 +1358,7 @@ fn large_sessions_are_retired_after_a_clean_run_unless_a_message_is_unanswered()
     );
     let prompt = bot::render_prompt(&c, true);
     assert!(
-        prompt.contains("This session holds about 250k tokens. If this run ends at 200k or more"),
+        prompt.contains("This session holds about 250k tokens. If this run ends at 120k or more"),
         "{prompt}"
     );
     // A failed run never shrinks, whatever its size.
@@ -1404,25 +1422,26 @@ fn a_bot_rotation_threshold_and_inline_notes_apply_to_that_bot_only() {
         };
         bot::edit(conn, &human, "trial", &e, "trial", &|_| Ok(()))
     };
-    // Defaults: 200k, warned at 150k, notes not inlined.
+    // Defaults: 120k, warned at 90k, notes inlined.
     let r = bot::get(&conn, "trial").unwrap().rotation.unwrap();
     assert_eq!(
         (r.shrink_at(), r.warn_at(), r.inline_notes),
-        (200_000, 150_000, false)
+        (120_000, 90_000, true)
     );
     assert!(edit(&mut conn, Some("5k"), None).is_err());
     assert!(edit(&mut conn, Some("lots"), None).is_err());
-    let b = edit(&mut conn, Some("120k"), Some(true)).unwrap();
+    // A per-bot override: 200k, notes not inlined.
+    let b = edit(&mut conn, Some("200k"), Some(false)).unwrap();
     let r = b.rotation.unwrap();
     assert_eq!(
         (r.shrink_at, r.warn_at(), r.inline_notes),
-        (Some(120_000), 90_000, true)
+        (Some(200_000), 150_000, false)
     );
-    assert_eq!(r.line(), "shrink at 120k (warn 90k), inline notes on");
+    assert_eq!(r.line(), "shrink at 200k (warn 150k), inline notes off");
     // A repeated edit records nothing.
-    edit(&mut conn, Some("120000"), None).unwrap();
+    edit(&mut conn, Some("200000"), None).unwrap();
     assert_eq!(bot_events(&conn, "rotation").len(), 1);
-    assert_eq!(bot_events(&conn, "rotation")[0]["to"]["shrink_at"], 120_000);
+    assert_eq!(bot_events(&conn, "rotation")[0]["to"]["shrink_at"], 200_000);
     let c = bot::get(&conn, "control").unwrap().rotation.unwrap();
     assert_eq!(c, bot::Rotation::default());
 
@@ -1450,21 +1469,21 @@ fn a_bot_rotation_threshold_and_inline_notes_apply_to_that_bot_only() {
         );
         serde_json::from_value::<bot::Claimed>(v).unwrap()
     };
-    // The trial bot's fresh prompt carries its notes; the control's does not.
-    let t = claim(&mut op, &mut conn, "trial");
-    let prompt = bot::render_prompt(&t, false);
+    // The control's fresh prompt carries its notes; the trial bot's does not.
+    let c = claim(&mut op, &mut conn, "control");
+    let prompt = bot::render_prompt(&c, false);
     assert!(
-        prompt.contains("<notes>\nNOTES-OF-trial\n</notes>")
+        prompt.contains("<notes>\nNOTES-OF-control\n</notes>")
             && !prompt.contains("read `axe bot show --notes`"),
         "{prompt}"
     );
-    let c = claim(&mut op, &mut conn, "control");
-    let prompt = bot::render_prompt(&c, false);
+    let t = claim(&mut op, &mut conn, "trial");
+    let prompt = bot::render_prompt(&t, false);
     assert!(
         !prompt.contains("NOTES-OF") && prompt.contains("read `axe bot show --notes`"),
         "{prompt}"
     );
-    // 130k retires the trial bot's session but not the control's.
+    // 130k retires the control's session (default 120k) but not the trial's.
     let finish = |op: &mut dyn FnMut(&rusqlite::Connection, &str, Value) -> Value,
                   conn: &rusqlite::Connection,
                   run: i64,
@@ -1476,36 +1495,36 @@ fn a_bot_rotation_threshold_and_inline_notes_apply_to_that_bot_only() {
             json!({"run":run,"code":0,"reason":"exit","session_id":s,"usage":usage(s, ctx)}),
         )
     };
-    let done = finish(&mut op, &conn, t.run, "st", 130_000);
+    let done = finish(&mut op, &conn, c.run, "sc", 130_000);
     assert_eq!(done["shrink"]["kind"], "shrink", "{done}");
     assert_eq!(done["shrink"]["threshold"], 120_000, "{done}");
-    assert_eq!(bot::get(&conn, "trial").unwrap().session_id, None);
-    let done = finish(&mut op, &conn, c.run, "sc", 130_000);
+    assert_eq!(bot::get(&conn, "control").unwrap().session_id, None);
+    let done = finish(&mut op, &conn, t.run, "st", 130_000);
     assert!(done.get("shrink").is_none(), "{done}");
     assert_eq!(
-        bot::get(&conn, "control").unwrap().session_id.as_deref(),
-        Some("sc")
+        bot::get(&conn, "trial").unwrap().session_id.as_deref(),
+        Some("st")
     );
-    // A resumed control run at 130k is not warned; a trial run at 100k is.
+    // A resumed trial run at 130k is not warned; a control run at 100k is.
+    let t = claim(&mut op, &mut conn, "trial");
+    assert!(!bot::render_prompt(&t, true).contains("retires"));
     let c = claim(&mut op, &mut conn, "control");
-    assert!(!bot::render_prompt(&c, true).contains("retires"));
-    let t = claim(&mut op, &mut conn, "trial");
-    finish(&mut op, &conn, t.run, "st2", 100_000);
-    let t = claim(&mut op, &mut conn, "trial");
-    let prompt = bot::render_prompt(&t, true);
+    finish(&mut op, &conn, c.run, "sc2", 100_000);
+    let c = claim(&mut op, &mut conn, "control");
+    let prompt = bot::render_prompt(&c, true);
     assert!(
         prompt.contains("about 100k tokens. If this run ends at 120k or more"),
         "{prompt}"
     );
-    // `default` goes back to 200k.
-    let r = edit(&mut conn, Some("default"), Some(false))
+    // `default` goes back to 120k.
+    let r = edit(&mut conn, Some("default"), Some(true))
         .unwrap()
         .rotation
         .unwrap();
     assert_eq!(r, bot::Rotation::default());
     assert_eq!(
         r.line(),
-        "shrink at 200k default (warn 150k), inline notes off"
+        "shrink at 120k default (warn 90k), inline notes on"
     );
 }
 
@@ -1730,7 +1749,8 @@ fn bot_cli_round_trip() {
     // Older CLIs must still parse a bot, which requires this field.
     assert!(rig.bot()["heartbeat_seconds"].is_i64());
     assert!(
-        show.contains("rotation: shrink at 200k default (warn 150k), inline notes off"),
+        show.contains("rotation: shrink at 120k default (warn 90k), inline notes on")
+            && show.contains("notes_archive: bots/b/notes-archive.md"),
         "{show}"
     );
     rig.srv.ok(&[
@@ -1738,15 +1758,15 @@ fn bot_cli_round_trip() {
         "set",
         "b",
         "--shrink-at",
-        "120k",
+        "200k",
         "--inline-notes",
-        "on",
+        "off",
         "--why",
         "trial",
     ]);
     let show = rig.srv.ok(&["bot", "show", "b"]);
     assert!(
-        show.contains("rotation: shrink at 120k (warn 90k), inline notes on"),
+        show.contains("rotation: shrink at 200k (warn 150k), inline notes off"),
         "{show}"
     );
     assert!(!rig
@@ -1770,6 +1790,65 @@ fn bot_cli_round_trip() {
         rig.srv.ok(&["bot", "show", "b", "--notes"]),
         "commitments: none\n"
     );
+    // Notes over the cap are refused, pointing at the archive; the archive
+    // verb appends dated entries to the bot's store doc.
+    std::fs::write(&notes, "n".repeat(bot::NOTES_CAP + 1)).unwrap();
+    let out = rig.srv.run(&[
+        "bot",
+        "set",
+        "b",
+        "--notes-file",
+        notes.to_str().unwrap(),
+        "--why",
+        "grow",
+    ]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains("axe bot notes archive --file F"),
+        "{err}"
+    );
+    let old = rig.out.join("old.md");
+    for text in ["- shipped #1: done", "- shipped #2: done"] {
+        std::fs::write(&old, format!("{text}\n")).unwrap();
+        let out = rig.srv.ok(&[
+            "bot",
+            "notes",
+            "--bot",
+            "b",
+            "archive",
+            "--file",
+            old.to_str().unwrap(),
+        ]);
+        assert!(out.contains("bots/b/notes-archive.md  appended"), "{out}");
+    }
+    let doc = rig.srv.ok(&["doc", "show", "bots/b/notes-archive.md"]);
+    assert!(
+        doc.starts_with("# Notes archive: bot b\n")
+            && doc.contains("(human)\n\n- shipped #1: done\n\n## ")
+            && doc.ends_with("(human)\n\n- shipped #2: done\n"),
+        "{doc}"
+    );
+    assert_eq!(
+        rig.srv
+            .ok(&["doc", "log", "bots/b/notes-archive.md"])
+            .lines()
+            .count(),
+        2
+    );
+    std::fs::write(&old, " \n").unwrap();
+    assert!(!rig
+        .srv
+        .run(&[
+            "bot",
+            "notes",
+            "--bot",
+            "b",
+            "archive",
+            "--file",
+            old.to_str().unwrap()
+        ])
+        .status
+        .success());
     let conduct = rig.out.join("conduct.md");
     std::fs::write(&conduct, "be brief\n").unwrap();
     rig.srv.ok(&[

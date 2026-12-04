@@ -3568,6 +3568,46 @@ fn bot_renamed(st: &State, actor: &Actor, b: bot::Bot, moved: bot::Renamed) -> s
     json!({"bot": b, "moved": moved, "docs": docs, "telegram": telegram, "warnings": warnings})
 }
 
+/// Appends `text` to the bot's notes archive doc
+/// ([`bot::notes_archive_path`]) as one dated entry, creating the doc on the
+/// first append. A concurrent write to the doc is retried.
+fn archive_notes(st: &State, b: &bot::Bot, actor: &str, text: &str) -> Result<serde_json::Value> {
+    if text.trim().is_empty() {
+        return Err(HttpError(400, "nothing to archive: the text is empty".into()).into());
+    }
+    let docs = st
+        .docs
+        .as_ref()
+        .ok_or_else(|| HttpError(503, "the doc store is disabled (is git installed?)".into()))?;
+    let path = bot::notes_archive_path(b);
+    let entry = bot::notes_archive_entry(&bot::ts(crate::remote::epoch()), actor, text);
+    let mut tries = 0;
+    loop {
+        let base = docs.version(&path)?;
+        let old = match &base {
+            Some(v) => docs.get(&path, Some(v))?.content.unwrap_or_default(),
+            None => format!(
+                "# Notes archive: bot {}\n\nDone history moved out of the bot's notes \
+                 (`axe bot notes archive`), oldest first.\n",
+                b.name
+            ),
+        };
+        let content = format!("{}\n\n{entry}", old.trim_end());
+        let message = format!("notes archive: {} ({actor})", b.name);
+        match docs.put(
+            &path,
+            &doc::Body::Doc(content),
+            Some(base.as_deref().unwrap_or("")),
+            actor,
+            &message,
+        ) {
+            Ok(w) => return Ok(doc_url(st, serde_json::to_value(&w)?, &w.path)),
+            Err(e) if tries < 3 && e.downcast_ref::<doc::Conflict>().is_some() => tries += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 fn bot_route(st: &State, req: &Request, path: &[&str]) -> Result<Option<Response>> {
     use crate::core::Axe as _;
     #[derive(Deserialize)]
@@ -3588,6 +3628,12 @@ fn bot_route(st: &State, req: &Request, path: &[&str]) -> Result<Option<Response
     struct NotesBody {
         notes: String,
         why: String,
+        #[serde(flatten)]
+        who: Who,
+    }
+    #[derive(Deserialize)]
+    struct ArchiveBody {
+        text: String,
         #[serde(flatten)]
         who: Who,
     }
@@ -3843,6 +3889,11 @@ fn bot_route(st: &State, req: &Request, path: &[&str]) -> Result<Option<Response
                 200,
                 &bot::set_notes(&mut st.conn(), &b.who.actor(), name, &b.notes, &b.why)?,
             )
+        }
+        ("POST", ["api", "bots", name, "notes", "archive"]) => {
+            let b: ArchiveBody = req.json()?;
+            let bot = bot::get(&st.conn(), name)?;
+            ok(201, &archive_notes(st, &bot, &b.who.actor().name, &b.text)?)
         }
         ("POST", ["api", "bots", name, "wakes"]) => {
             let b: WakeBody = req.json()?;
