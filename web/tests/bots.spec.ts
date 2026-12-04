@@ -227,6 +227,8 @@ test("bot pane loads while changes stream faster than its reads", async ({ page 
   });
   await page.goto(base + "&view=bots&bot=ops-bot&tab=board");
   const detail = page.getByRole("region", { name: "Bot detail" });
+  // The browser tab names the open bot.
+  await expect(page).toHaveTitle("Axe OS · ops-bot");
   await expect(detail.getByRole("region", { name: "Decide" })).toContainText("2 to decide", {
     timeout: 8000,
   });

@@ -10,6 +10,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import Markdown from "../../app/markdown";
 import { tocEntries } from "../../lib/doc-toc";
 import { docKind } from "../../lib/doc-render";
+import { docTitle, tabTitle } from "../../lib/doc-title";
 import {
   docScopes,
   formatBytes,
@@ -82,6 +83,11 @@ export function DocPage({
       live = false;
     };
   }, [base, path, session.read, view.version]);
+  // The browser tab names the doc: its title, the file name until it loads.
+  useEffect(() => {
+    const content = doc?.kind === "folder" ? "" : doc?.content;
+    document.title = tabTitle(docTitle(path, content, doc?.content_type));
+  }, [path, doc]);
 
   if (session.read === false)
     return <StoreUnlock base={base} reason="Unlock the store to read docs." />;

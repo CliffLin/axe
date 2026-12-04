@@ -1079,6 +1079,21 @@ test("a doc that is not markdown has no contents", async ({ page }) => {
   await expect(page.getByText("Contents", { exact: true })).toHaveCount(0);
 });
 
+test("a doc page's browser tab names the doc", async ({ page }) => {
+  await mockStore(page, true);
+  // Markdown: the frontmatter title (the H1 when there is none).
+  await page.goto(`/d/${longDocPath}?server=http://axe.test`);
+  await expect(page.getByText("The end of the long report.")).toBeVisible();
+  await expect(page).toHaveTitle("Axe OS · Long report");
+  // HTML: its <title>, never what its sandboxed script tries to set.
+  await page.goto("/d/research/report.html?server=http://axe.test");
+  await expect(page).toHaveTitle("Axe OS · Report");
+  // Anything else: the file name.
+  await page.goto("/d/notes/plain.txt?server=http://axe.test");
+  await expect(page.getByText("# Quiet")).toBeVisible();
+  await expect(page).toHaveTitle("Axe OS · plain.txt");
+});
+
 test("a long HTML doc gets contents that follow its frame and stay sandboxed", async ({ page }) => {
   await mockStore(page, true);
   await page.setViewportSize({ width: 1440, height: 900 });
