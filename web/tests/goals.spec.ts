@@ -78,6 +78,8 @@ test("goal detail: intent, trajectory, linked tasks and next wake", async ({ pag
   await expect(page).toHaveURL(/\/goals\/faster-ci\?/);
   const detail = page.getByRole("region", { name: "Goal detail" });
   await expect(detail.getByRole("heading", { name: "faster-ci" })).toBeVisible();
+  // The browser tab names the open goal.
+  await expect(page).toHaveTitle("Axe OS · faster-ci");
   await expect(detail).toContainText("Active");
   await expect(detail).toContainText("ops-bot, watch-bot");
   await expect(detail).toContainText("$7.50/$20.00");

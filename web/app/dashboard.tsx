@@ -8,6 +8,7 @@ import {
 } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import { canonical, navigate, routeParams, routeUrl, views } from "../lib/route";
+import { tabTitle } from "../lib/doc-title";
 import Markdown from "./markdown";
 import styles from "./dashboard.module.css";
 import {
@@ -94,10 +95,10 @@ const host = (base: string) => {
   }
 };
 const labels = ["Tasks", "Routines", "Services", "Bots", "Goals", "Store", "Stats", "Cost", "Node"];
-// The browser tab names the current view, e.g. "Axe OS · Cost"; app/layout.tsx
-// has the "Axe OS" fallback.
-function setTabTitle(view: string) {
-  document.title = `Axe OS · ${labels[views.indexOf(view)]}`;
+// The browser tab names the open item, else the current view, e.g.
+// "Axe OS · Cost" (lib/doc-title.ts); app/layout.tsx has the "Axe OS" fallback.
+function setTabTitle(view: string, item: string | null) {
+  document.title = tabTitle(item || labels[views.indexOf(view)]);
 }
 const keys = ["t", "r", "n", "b", "o", "e", "s", "c", "d"];
 // The list views whose selected item opens in the item pane, by the URL
@@ -128,7 +129,6 @@ export default function Dashboard() {
   const p = new URLSearchParams(query);
   const view = p.get("view")!;
   if (!p.has("state")) p.set("state", "active");
-  useEffect(() => setTabTitle(view), [view]);
   const selected = p.get("task");
   const watched = p.get("run");
   const botRun = p.get("botrun");
@@ -422,6 +422,12 @@ export default function Dashboard() {
   // item opens in the item pane beside it; a task may stack on its right.
   const itemParam = itemParams[view] || null;
   const itemKey = itemParam ? p.get(itemParam) : null;
+  // The open task's title, else the open service, bot or goal by name (a
+  // routine's key is only its id).
+  const tabItem =
+    (selected && detail?.task.id === Number(selected) ? detail.task.title : null) ||
+    (view === "routines" ? null : itemKey);
+  useEffect(() => setTabTitle(view, tabItem), [view, tabItem]);
   const routines = useRoutines(base, view === "routines");
   const services = useServices(base, view === "services");
   const bots = useBots(base, view === "bots", revision);

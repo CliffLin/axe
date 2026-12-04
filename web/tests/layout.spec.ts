@@ -47,8 +47,12 @@ test("the brand reads Control plane and the tab title names the view", async ({
   await expect(page).toHaveTitle("Axe OS · Routines");
   await page.goto(base + "&view=cost");
   await expect(page).toHaveTitle("Axe OS · Cost");
+  // An open task names the tab by its title.
+  await openDetail(page);
+  await expect(page).toHaveTitle("Axe OS · Make dashboard Overview a desk page");
+  // A doc page names its doc; the file name when the doc cannot load.
   await page.goto("/d/notes/x.md?server=http://axe.test");
-  await expect(page).toHaveTitle("Axe OS");
+  await expect(page).toHaveTitle("Axe OS · x.md");
 });
 
 test("navigation collapses, stays usable, and persists across reload", async ({
