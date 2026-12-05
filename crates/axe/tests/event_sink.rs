@@ -125,6 +125,7 @@ fn routine_tick_wakes_a_subscriber() {
         model: None,
         effort: None,
         skills: None,
+        uses: None,
     };
     routine::save(&mut c, &Actor::new("test"), None, &t, 0).unwrap();
     assert_eq!(routine::tick(&mut c, 60).unwrap(), 1);

@@ -25,6 +25,7 @@ lines it writes for you, with what needs your decision first. Heavy work it hand
 | `axe bot inbox NAME` / `axe bot wake rm ID` / `axe bot wake set ID --in 4h` | List its queued wakes, cancel one, change one's time or `--note` |
 | `axe bot inbox --take --hook pre-tool --format codex` | Run by a live run's hooks, never by hand: `--hook pre-tool`, `post-tool` or `stop`, `--format claude` (default) or `codex`; delivers new owner messages mid-run (see below) |
 | `axe bot schedule add SCHEDULE --bot NAME --cron … --objective … --why …` | A recurring wake |
+| `axe bot wake NAME --now --note TEXT --use codex:gpt-5:high` / `axe bot schedule set SCHEDULE --bot NAME --use … --why …` | Run that wake (or each firing) on a harness, model and effort; it lifts the bot's primary for that run, and the bot's rule entries follow as fallbacks (`--no-use` on `set` clears it) |
 | `axe bot subscribe NAME --why …` / `axe bot watch ID --bot NAME --why …` | Wake on task, service or routine events, or on one task |
 | `axe bot show NAME` / `axe bot log NAME` / `axe bot show NAME --notes` | State, history, notebook |
 | `axe bot board show` | What the owner should see (`--bot NAME`) |

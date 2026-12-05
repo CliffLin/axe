@@ -189,9 +189,11 @@ both (`harness.rs`). An entry naming no provider (`claude-code`,
 `claude-code:opus`) runs on a Claude runtime on an Anthropic login only, and a
 `claude` pin (`--agent claude`, a bot with no primary) prefers one too, so
 Claude and Codex picks are as before. A runtime picked by a pin, a bot's
-primary or backup, a resumed session or failover gets the rule's first entry
-for its harness that it serves, else its own default model, never a model
+primary or backup, a resumed session or failover gets the first entry of the
+use layer and then the rule for its harness that it serves, else its own default model, never a model
 it has no login for (`RuntimeConfig::with`). A runtime stores no model of
 its own: models come only from rules, and a provider login runs its row's
 `default_model` when a rule names none. The owner sets a model by asking a
-bot for a rule (`axe rule add --use opencode:openrouter/openai/gpt-6.2-sol`).
+bot for a rule (`axe rule add --use opencode:openrouter/openai/gpt-6.2-sol`),
+or for one task, routine, wake or schedule with the same `--use` there
+(`axe task add --use`; see [Architecture](architecture.md)).

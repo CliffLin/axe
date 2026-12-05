@@ -341,9 +341,15 @@ enum WorkspaceCmd {
 pub(crate) enum TaskCmd {
     /// Create a task; prints its id
     Add {
-        /// Agent for fresh sessions, overriding project rules
+        /// Runtime (or agent) for fresh sessions, overriding project rules
+        /// and --use; --use still sets its model and effort
         #[arg(long)]
         agent: Option<String>,
+        /// The harness, model and effort its runs use, as `axe rule add
+        /// --use`: the most specific selection input, with the matching
+        /// rule's entries as fallbacks
+        #[arg(long = "use", value_name = "HARNESS[:MODEL[:EFFORT]]", help = use_help())]
+        uses: Vec<String>,
         #[arg(long)]
         project: String,
         #[arg(long)]
@@ -461,6 +467,12 @@ pub(crate) enum TaskCmd {
         /// Remove labels (repeat or comma-separate)
         #[arg(long, value_delimiter = ',')]
         unlabel: Vec<String>,
+        /// Replace the task's use list (as `task add --use`)
+        #[arg(long = "use", value_name = "HARNESS[:MODEL[:EFFORT]]", conflicts_with = "no_use", help = use_help())]
+        uses: Vec<String>,
+        /// Clear the task's use list
+        #[arg(long)]
+        no_use: bool,
     },
     /// Mark the task done, optionally with a note: `set --state done` with
     /// the same server-side checks
@@ -1834,7 +1846,7 @@ enum RuleCmd {
     /// Remove a rule
     Rm { id: i64 },
     /// The runtime config a task or bot resolves to (default -> project
-    /// rule -> bot -> task pin), before runtime health
+    /// rule -> bot -> use layer -> task pin), before runtime health
     Explain {
         #[arg(long, conflicts_with = "bot", required_unless_present = "bot")]
         task: Option<i64>,
@@ -1903,7 +1915,13 @@ fn run_rule(c: &Client, command: RuleCmd) -> Result<()> {
                     .map(|u| u.to_string())
                     .collect();
                 println!("{} {}", q.0, q.1);
-                println!("  rule: {}", cfg["rule_key"].as_str().unwrap_or("?"));
+                let layers: crate::runtime_config::Layers =
+                    serde_json::from_value(v["layers"].clone()).unwrap_or_default();
+                if let Some(u) = &layers.uses {
+                    println!("  use layer: {}", u.key());
+                }
+                let rule = layers.rule.as_ref().map_or("no rule".into(), |r| r.key());
+                println!("  rule: {rule}");
                 println!("  use: {}", uses.join(", "));
                 if let Some(r) = cfg["runtime"].as_str() {
                     println!("  runtime: {r} ({})", cfg["why"].as_str().unwrap_or(""));
@@ -2267,10 +2285,14 @@ enum RoutineCmd {
     /// or [] is a run workspace with no repos. Cost
     /// controls: pre_check (a shell command run before the first agent run;
     /// exit 0 marks the task done with no agent), model and effort (over the
-    /// selection rule's), skills (the only skills in the run folder)
+    /// selection rule's), skills (the only skills in the run folder). use: the
+    /// harness, model and effort of its tasks' runs, as --use
     Add {
         #[arg(long)]
         file: PathBuf,
+        /// The template's use list (over the file's), as `axe task add --use`
+        #[arg(long = "use", value_name = "HARNESS[:MODEL[:EFFORT]]", help = use_help())]
+        uses: Vec<String>,
     },
     /// Replace a routine's template with a complete JSON template (the
     /// fields `routine add` takes)
@@ -2278,6 +2300,9 @@ enum RoutineCmd {
         id: i64,
         #[arg(long)]
         file: PathBuf,
+        /// The template's use list (over the file's), as `axe task add --use`
+        #[arg(long = "use", value_name = "HARNESS[:MODEL[:EFFORT]]", help = use_help())]
+        uses: Vec<String>,
     },
     /// Stop creating tasks until resumed
     Pause { id: i64 },
@@ -2440,6 +2465,10 @@ enum BotCmd {
         /// Label the wake `[goal NAME]`
         #[arg(long)]
         goal: Option<String>,
+        /// The harness, model and effort of the run that takes it, as `axe
+        /// task add --use`; it lifts the bot's primary for that run
+        #[arg(long = "use", value_name = "HARNESS[:MODEL[:EFFORT]]", help = use_help())]
+        uses: Vec<String>,
     },
     /// Undelivered wakes; --take delivers the due ones to the live run.
     /// --hook prints hook JSON (Claude Code or Codex, --format) and never
@@ -2683,6 +2712,19 @@ fn provider_help() -> String {
 }
 
 /// `axe rule add --use`'s help, from the harness rows.
+/// A `--use` list for a request body, checked as the server checks it:
+/// `None` when neither `--use` nor `--no-use` is given, `[]` to clear.
+fn use_arg(uses: &[String], clear: bool) -> Result<Option<Vec<String>>> {
+    if clear {
+        return Ok(Some(Vec::new()));
+    }
+    if uses.is_empty() {
+        return Ok(None);
+    }
+    let parsed = crate::rule::parse_uses(uses)?;
+    Ok(Some(parsed.iter().map(ToString::to_string).collect()))
+}
+
 fn use_help() -> String {
     format!(
         "HARNESS[:MODEL[:EFFORT]], repeatable, tried in order; harnesses: {}; an empty part is \
@@ -2736,7 +2778,8 @@ enum WakeCmd {
     /// Cancel a queued wake: the bot's own, or any as the owner or a human.
     /// A delivered wake or an owner message cannot be cancelled
     Rm { id: i64 },
-    /// Change a queued wake made by `axe bot wake`: its note or due time
+    /// Change a queued wake made by `axe bot wake`: its note, due time or
+    /// use list
     Set {
         id: i64,
         #[arg(long)]
@@ -2747,6 +2790,12 @@ enum WakeCmd {
         /// Due at a time (RFC3339, e.g. 2026-11-07T20:00Z)
         #[arg(long)]
         at: Option<String>,
+        /// Replace its use list (as `axe bot wake --use`)
+        #[arg(long = "use", value_name = "HARNESS[:MODEL[:EFFORT]]", conflicts_with = "no_use", help = use_help())]
+        uses: Vec<String>,
+        /// Clear its use list
+        #[arg(long)]
+        no_use: bool,
     },
 }
 
@@ -2766,14 +2815,24 @@ enum ScheduleCmd {
         /// Label each firing `[goal NAME]`
         #[arg(long)]
         goal: Option<String>,
+        /// The harness, model and effort of each firing's run, as `axe bot
+        /// wake --use`
+        #[arg(long = "use", value_name = "HARNESS[:MODEL[:EFFORT]]", help = use_help())]
+        uses: Vec<String>,
         #[arg(long)]
         why: String,
     },
-    /// Change a schedule's goal ("none" clears it)
+    /// Change a schedule's goal ("none" clears it) or use list
     Set {
         name: String,
+        #[arg(long, required_unless_present_any = ["uses", "no_use"])]
+        goal: Option<String>,
+        /// Replace the use list of its later firings (as `schedule add --use`)
+        #[arg(long = "use", value_name = "HARNESS[:MODEL[:EFFORT]]", conflicts_with = "no_use", help = use_help())]
+        uses: Vec<String>,
+        /// Clear its use list
         #[arg(long)]
-        goal: String,
+        no_use: bool,
         #[arg(long)]
         why: String,
     },
@@ -4107,8 +4166,12 @@ fn format_schedule(s: &crate::schedule::Schedule) -> String {
         .goal
         .as_ref()
         .map_or(String::new(), |g| format!("[goal {g}] "));
+    let uses = s
+        .uses
+        .as_ref()
+        .map_or(String::new(), |u| format!("[use {}] ", u.join(", ")));
     format!(
-        "{}  {} ({})  {next}  {goal}{}",
+        "{}  {} ({})  {next}  {goal}{uses}{}",
         s.name, s.cron, s.timezone, s.objective
     )
 }
@@ -4123,23 +4186,30 @@ fn run_schedule(c: &Client, bot: &str, command: &ScheduleCmd) -> Result<()> {
             timezone,
             objective,
             goal,
+            uses,
             why,
         } => {
-            let s: Schedule = c.send(
-                "POST",
-                &base,
-                json!({"name":name,"cron":cron,"timezone":timezone,"objective":objective,
-                    "goal":goal,"why":why}),
-            )?;
+            let mut body = json!({"name":name,"cron":cron,"timezone":timezone,
+                "objective":objective,"goal":goal,"why":why});
+            if let Some(u) = use_arg(uses, false)? {
+                body["use"] = json!(u);
+            }
+            let s: Schedule = c.send("POST", &base, body)?;
             println!("{}", format_schedule(&s));
             return Ok(());
         }
-        ScheduleCmd::Set { name, goal, why } => {
-            let s: Schedule = c.send(
-                "PATCH",
-                &format!("{base}/{name}"),
-                json!({"goal":goal,"why":why}),
-            )?;
+        ScheduleCmd::Set {
+            name,
+            goal,
+            uses,
+            no_use,
+            why,
+        } => {
+            let mut body = json!({"goal":goal,"why":why});
+            if let Some(u) = use_arg(uses, *no_use)? {
+                body["use"] = json!(u);
+            }
+            let s: Schedule = c.send("PATCH", &format!("{base}/{name}"), body)?;
             println!("{}", format_schedule(&s));
             return Ok(());
         }
@@ -4556,15 +4626,23 @@ fn run_bot(c: &Client, command: &BotCmd) -> Result<()> {
             println!("wake {} cancelled (was due {})", w.id, w.due_at);
         }
         BotCmd::Wake {
-            command: Some(WakeCmd::Set { id, note, in_, at }),
+            command:
+                Some(WakeCmd::Set {
+                    id,
+                    note,
+                    in_,
+                    at,
+                    uses,
+                    no_use,
+                }),
             ..
         } => {
             let in_seconds = in_.as_deref().map(crate::bot::parse_duration).transpose()?;
-            let w: Wake = c.send(
-                "PATCH",
-                &format!("/api/bot-wakes/{id}"),
-                json!({"note":note,"in_seconds":in_seconds,"at":at}),
-            )?;
+            let mut body = json!({"note":note,"in_seconds":in_seconds,"at":at});
+            if let Some(u) = use_arg(uses, *no_use)? {
+                body["use"] = json!(u);
+            }
+            let w: Wake = c.send("PATCH", &format!("/api/bot-wakes/{id}"), body)?;
             println!("wake {} due {}", w.id, w.due_at);
         }
         BotCmd::Wake {
@@ -4576,17 +4654,18 @@ fn run_bot(c: &Client, command: &BotCmd) -> Result<()> {
             note,
             key,
             goal,
+            uses,
         } => {
             let (Some(name), Some(note)) = (name, note) else {
                 anyhow::bail!("axe bot wake needs a bot name and --note");
             };
             let in_seconds = in_.as_deref().map(crate::bot::parse_duration).transpose()?;
-            let v: Value = c.send(
-                "POST",
-                &format!("/api/bots/{name}/wakes"),
-                json!({"in_seconds":in_seconds,"at":at,"now":now,"note":note,"key":key,
-                    "goal":goal}),
-            )?;
+            let mut body = json!({"in_seconds":in_seconds,"at":at,"now":now,"note":note,
+                "key":key,"goal":goal});
+            if let Some(u) = use_arg(uses, false)? {
+                body["use"] = json!(u);
+            }
+            let v: Value = c.send("POST", &format!("/api/bots/{name}/wakes"), body)?;
             println!(
                 "wake {} due {}",
                 v["wake"],
@@ -5221,9 +5300,12 @@ fn run_cmd(cli: &Cli) -> Result<()> {
             let value: Value = match command {
                 RoutineCmd::List => c.get("/api/routines", &[])?,
                 RoutineCmd::Show { id } => c.get(&format!("/api/routines/{id}"), &[])?,
-                RoutineCmd::Add { file } | RoutineCmd::Set { file, .. } => {
-                    let template: crate::routine::Template =
+                RoutineCmd::Add { file, uses } | RoutineCmd::Set { file, uses, .. } => {
+                    let mut template: crate::routine::Template =
                         serde_json::from_slice(&std::fs::read(file)?)?;
+                    if let Some(u) = use_arg(uses, false)? {
+                        template.uses = Some(u);
+                    }
                     let (method, path) = match command {
                         RoutineCmd::Set { id, .. } => ("PUT", format!("/api/routines/{id}")),
                         _ => ("POST", "/api/routines".to_string()),
@@ -5568,6 +5650,7 @@ fn run_task(client: &dyn Fn() -> Client, command: &TaskCmd) -> Result<()> {
         }
         TaskCmd::Add {
             agent,
+            uses,
             project,
             title,
             detail,
@@ -5583,10 +5666,7 @@ fn run_task(client: &dyn Fn() -> Client, command: &TaskCmd) -> Result<()> {
         } => {
             let detail = detail_arg(detail.clone(), detail_file.clone())?.unwrap_or_default();
             let repos = (*no_repos || !repo.is_empty()).then_some(repo);
-            let v: Value = client().send(
-                "POST",
-                "/api/tasks",
-                json!({
+            let mut body = json!({
                     "project": project,
                     "title": title,
                     "detail": detail,
@@ -5598,8 +5678,11 @@ fn run_task(client: &dyn Fn() -> Client, command: &TaskCmd) -> Result<()> {
                     "owner": owner,
                     "repos": repos,
                     "labels": label,
-                }),
-            )?;
+            });
+            if let Some(u) = use_arg(uses, false)? {
+                body["use"] = json!(u);
+            }
+            let v: Value = client().send("POST", "/api/tasks", body)?;
             println!("{}", v["id"]);
         }
         TaskCmd::Deps {
@@ -5705,14 +5788,13 @@ fn run_task(client: &dyn Fn() -> Client, command: &TaskCmd) -> Result<()> {
             no_repos,
             label,
             unlabel,
+            uses,
+            no_use,
         } => {
             let detail = detail_arg(detail.clone(), detail_file.clone())?;
             let repos = (*no_repos || !repo.is_empty()).then_some(repo);
             let not_before = not_before.as_deref().map(db::parse_wake).transpose()?;
-            let _: Value = client().send(
-                "PATCH",
-                &format!("/api/tasks/{id}"),
-                json!({
+            let mut body = json!({
                     "state": state,
                     "title": title,
                     "detail": detail,
@@ -5724,8 +5806,11 @@ fn run_task(client: &dyn Fn() -> Client, command: &TaskCmd) -> Result<()> {
                     "repos": repos,
                     "add_labels": label,
                     "remove_labels": unlabel,
-                }),
-            )?;
+            });
+            if let Some(u) = use_arg(uses, *no_use)? {
+                body["use"] = json!(u);
+            }
+            let _: Value = client().send("PATCH", &format!("/api/tasks/{id}"), body)?;
         }
         TaskCmd::Done { id, note } => {
             let _: Value = client().send(

@@ -29,6 +29,7 @@ fn task(conn: &mut Connection, project: &str, state: &str, labels: &[&str]) -> i
             owner: None,
             repos: None,
             labels: labels.iter().map(|l| l.to_string()).collect(),
+            uses: None,
         },
     )
     .unwrap()

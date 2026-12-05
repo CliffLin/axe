@@ -395,6 +395,7 @@ fn schedule_wakes_carry_the_goal_label() {
         cron: "0 9 * * *".into(),
         timezone: "UTC".into(),
         objective: "check the metric".into(),
+        uses: None,
     };
     let err = schedule::add_for_goal(&mut c, &human(), "a", &s, Some("nope"), "w", T0);
     assert!(err.unwrap_err().to_string().contains("not found"));
@@ -455,7 +456,7 @@ fn v15_database_migrates_to_v16_additively() {
     let version: i64 = c
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 26);
+    assert_eq!(version, 27);
     assert_eq!(db::get_task(&c, 1).unwrap().title, "t");
     let s = &schedule::list(&c, "a").unwrap()[0];
     assert_eq!((s.name.as_str(), s.goal.as_deref()), ("s", None));
@@ -681,6 +682,7 @@ fn activation_adds_one_review_schedule_per_bot_without_one() {
         cron: "0 8 * * *".into(),
         timezone: tz.into(),
         objective: "x".into(),
+        uses: None,
     };
     schedule::add(&mut c, &human(), "a", &s("daily", "Asia/Taipei"), "w", T0).unwrap();
     schedule::add_for_goal(&mut c, &human(), "b", &s("mine", "UTC"), Some("g"), "w", T0).unwrap();
@@ -876,6 +878,7 @@ fn an_open_task_a_pending_wake_or_a_schedule_is_a_next_action() {
         cron: "0 9 * * 1".into(),
         timezone: "UTC".into(),
         objective: "review".into(),
+        uses: None,
     };
     schedule::add_for_goal(&mut c, &human(), "b", &s, Some("g"), "w", e).unwrap();
     assert_eq!(idle(&c), None);

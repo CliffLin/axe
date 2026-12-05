@@ -55,6 +55,10 @@ pub struct Schedule {
     /// The goal each firing is labeled with (`[goal NAME]`).
     #[serde(default)]
     pub goal: Option<String>,
+    /// The `use` list each firing's wake carries (`bot::next_wake_uses`).
+    #[serde(rename = "use", default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub uses: Option<Vec<String>>,
 }
 
 /// Schedule rows with their goal name, as [`from_row`] reads them.
@@ -73,6 +77,9 @@ fn from_row(r: &Row) -> rusqlite::Result<Schedule> {
         created_at: r.get("created_at")?,
         updated_at: r.get("updated_at")?,
         goal: r.get("goal")?,
+        uses: r
+            .get::<_, Option<String>>("uses")?
+            .and_then(|u| serde_json::from_str(&u).ok()),
     })
 }
 
@@ -83,6 +90,10 @@ pub struct NewSchedule {
     #[serde(default = "utc")]
     pub timezone: String,
     pub objective: String,
+    /// The `use` list (`HARNESS[:MODEL[:EFFORT]]` entries) its firings' wakes
+    /// carry.
+    #[serde(rename = "use", default, skip_serializing_if = "Option::is_none")]
+    pub uses: Option<Vec<String>>,
 }
 
 fn utc() -> String {
@@ -208,6 +219,7 @@ pub(crate) fn insert(
     }
     let next = routine::next_after(&s.cron, &s.timezone, now)?;
     check_interval(&s.cron, &s.timezone)?;
+    let uses = bot::uses_json(s.uses.as_deref())?;
     let exists: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM bot_schedules WHERE bot_id=?1 AND name=?2)",
         params![bot_id, s.name],
@@ -219,8 +231,8 @@ pub(crate) fn insert(
     let at = ts(now);
     tx.execute(
         "INSERT INTO bot_schedules (bot_id, name, cron, timezone, objective, enabled, next_at,
-           created_at, updated_at, goal_id)
-         VALUES (?1,?2,?3,?4,?5,1,?6,?7,?7,?8)",
+           created_at, updated_at, goal_id, uses)
+         VALUES (?1,?2,?3,?4,?5,1,?6,?7,?7,?8,?9)",
         params![
             bot_id,
             s.name,
@@ -229,13 +241,17 @@ pub(crate) fn insert(
             s.objective,
             ts(next),
             at,
-            goal.map(|g| g.id)
+            goal.map(|g| g.id),
+            uses
         ],
     )?;
     let mut detail = json!({"schedule":s.name,"cron":s.cron,"timezone":s.timezone,
         "objective":s.objective,"next_at":ts(next),"why":why});
     if let Some(g) = goal {
         detail["goal"] = json!(g.name);
+    }
+    if let Some(u) = &uses {
+        detail["use"] = serde_json::from_str(u)?;
     }
     bot::event(tx, bot_id, actor, "schedule_add", &detail.to_string())?;
     find(tx, bot_id, &s.name)
@@ -271,6 +287,46 @@ pub fn set_goal(
         actor,
         "schedule_edit",
         &json!({"schedule":name,"goal":{"from":s.goal,"to":to},"why":why}).to_string(),
+    )?;
+    let updated = find(&tx, b.id, name)?;
+    tx.commit()?;
+    Ok(updated)
+}
+
+/// `axe bot schedule set --use`: replaces the `use` list its later firings'
+/// wakes carry (`[]` clears it). Repeating the current list changes nothing.
+pub fn set_uses(
+    conn: &mut Connection,
+    actor: &Actor,
+    bot_name: &str,
+    name: &str,
+    uses: &[String],
+    why: &str,
+    now: i64,
+) -> Result<Schedule> {
+    check_why(why)?;
+    let to = bot::uses_json(Some(uses))?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let b = bot::get(&tx, bot_name)?;
+    let s = find(&tx, b.id, name)?;
+    let from = s.uses.as_ref().map(serde_json::to_string).transpose()?;
+    if to == from {
+        return Ok(s);
+    }
+    tx.execute(
+        "UPDATE bot_schedules SET uses=?1, updated_at=?2 WHERE id=?3",
+        params![to, ts(now), s.id],
+    )?;
+    let to_v: serde_json::Value = match &to {
+        Some(u) => serde_json::from_str(u)?,
+        None => json!(null),
+    };
+    bot::event(
+        &tx,
+        b.id,
+        actor,
+        "schedule_edit",
+        &json!({"schedule":name,"use":{"from":s.uses,"to":to_v},"why":why}).to_string(),
     )?;
     let updated = find(&tx, b.id, name)?;
     tx.commit()?;
@@ -400,6 +456,7 @@ pub fn tick(conn: &mut Connection, now: i64) -> Result<usize> {
                 &created,
                 &Actor::new(&format!("{ACTOR_PREFIX}{}", s.name)),
             )?;
+            bot::copy_schedule_uses(&tx, wake, s.id)?;
             tx.execute(
                 "UPDATE bot_schedules SET last_fired_at=?1 WHERE id=?2",
                 params![created, s.id],

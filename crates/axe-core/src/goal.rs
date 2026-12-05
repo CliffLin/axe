@@ -835,6 +835,7 @@ fn review_schedules(tx: &Transaction, actor: &Actor, g: &Goal, now: i64) -> Resu
             cron: REVIEW_CRON.into(),
             timezone,
             objective: review_objective(&g.name),
+            uses: None,
         };
         let why = format!("goal {} activated: default review schedule", g.name);
         crate::schedule::insert(tx, actor, bot_id, &s, Some(g), &why, now)?;

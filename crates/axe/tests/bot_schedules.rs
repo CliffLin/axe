@@ -38,6 +38,7 @@ fn new(name: &str, cron: &str) -> NewSchedule {
         cron: cron.into(),
         timezone: "UTC".into(),
         objective: format!("objective of {name}"),
+        uses: None,
     }
 }
 
@@ -293,4 +294,88 @@ fn invalid_cron_and_short_intervals_are_rejected() {
     schedule::add(&mut c, &who(), "b", &ny, "w", T0).unwrap();
     // A name is unique per bot.
     assert!(schedule::add(&mut c, &who(), "b", &new("edge", "0 9 * * *"), "w", T0).is_err());
+}
+
+/// A schedule's `use` list rides on each firing's wake; the bot's use
+/// layer is the first due wake carrying one, and names its source. A
+/// direct wake's list, edits and clears go through the same columns.
+#[test]
+fn use_lists_ride_on_wakes_into_the_bot_use_layer() {
+    let (_d, mut c) = setup();
+    let b = bot::get(&c, "b").unwrap();
+    let mut s = new("nightly", "0 9 * * *");
+    s.uses = Some(vec!["codex:gpt-5:high".into(), "claude-code".into()]);
+    let stored = schedule::add(&mut c, &who(), "b", &s, "w", T0).unwrap();
+    assert_eq!(
+        stored.uses.as_deref(),
+        Some(&["codex:gpt-5:high".to_string(), "claude-code".into()][..])
+    );
+    let mut bad = new("bad", "0 9 * * *");
+    bad.uses = Some(vec!["claude".into()]);
+    assert!(schedule::add(&mut c, &who(), "b", &bad, "w", T0).is_err());
+    assert!(bot::next_wake_uses(&c, b.id, T0).unwrap().is_none());
+
+    assert_eq!(schedule::tick(&mut c, T0 + HOUR).unwrap(), 1);
+    let w = queued(&c).pop().unwrap();
+    assert_eq!(w.uses.as_ref().map(Vec::len), Some(2));
+    let layer = bot::next_wake_uses(&c, b.id, T0 + HOUR).unwrap().unwrap();
+    assert_eq!(layer.source, format!("schedule nightly (wake {})", w.id));
+    assert_eq!(
+        layer.key(),
+        format!(
+            "schedule nightly (wake {}) use (codex:gpt-5:high, claude-code)",
+            w.id
+        )
+    );
+
+    // A direct wake due earlier wins; one due later does not count yet.
+    let early = ["claude-code:sonnet:low".to_string()];
+    let (id, _) =
+        bot::add_wake_using(&mut c, &who(), "b", T0, "x", None, Some(&early), T0).unwrap();
+    let (later, _) = bot::add_wake_using(
+        &mut c,
+        &who(),
+        "b",
+        T0 + 9 * HOUR,
+        "y",
+        None,
+        Some(&["codex".to_string()]),
+        T0,
+    )
+    .unwrap();
+    let layer = bot::next_wake_uses(&c, b.id, T0 + HOUR).unwrap().unwrap();
+    assert_eq!(
+        layer.key(),
+        format!("wake {id} use (claude-code:sonnet:low)")
+    );
+    let clear = bot::WakeEdit {
+        uses: Some(vec![]),
+        ..Default::default()
+    };
+    bot::edit_wake(&mut c, &who(), id, &clear, T0).unwrap();
+    let layer = bot::next_wake_uses(&c, b.id, T0 + HOUR).unwrap().unwrap();
+    assert!(
+        layer.source.starts_with("schedule nightly"),
+        "{}",
+        layer.source
+    );
+    let set = bot::WakeEdit {
+        uses: Some(vec!["codex::low".into()]),
+        ..Default::default()
+    };
+    assert_eq!(
+        bot::edit_wake(&mut c, &who(), later, &set, T0)
+            .unwrap()
+            .uses,
+        Some(vec!["codex::low".into()])
+    );
+
+    // Set and clear the schedule's list; later firings follow it.
+    let s = schedule::set_uses(&mut c, &who(), "b", "nightly", &[], "w", T0).unwrap();
+    assert_eq!(s.uses, None);
+    let s = schedule::set_uses(&mut c, &who(), "b", "nightly", &["codex".into()], "w", T0).unwrap();
+    assert_eq!(s.uses, Some(vec!["codex".into()]));
+    assert!(events(&c, "schedule_edit")
+        .iter()
+        .any(|e| e.contains("\"use\"")));
 }

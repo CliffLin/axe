@@ -24,7 +24,7 @@ the workflow: axe has no pipelines.
 
 | Command | What it does |
 |---|---|
-| `axe task add --project P --title T --detail-file spec.md` | Queue a task (`--repo`, `--owner`, `--label`, `--agent`, `--goal`, `--blocked-by`) |
+| `axe task add --project P --title T --detail-file spec.md` | Queue a task (`--repo`, `--owner`, `--label`, `--agent`, `--use`, `--goal`, `--blocked-by`) |
 | `axe node` | Claim ready tasks and run their agent sessions (`--once` for one pass) |
 | `axe task list` / `axe task show ID` / `axe task log ID` | Follow work; `--state escalated` is what waits on you |
 | `axe task note ID TEXT` / `axe task artifact ID URL` | Record evidence |
@@ -32,6 +32,7 @@ the workflow: axe has no pipelines.
 | `axe task approve ID` | Your decision: resume a held task |
 | `axe task wait ID --for 15m --note …` / `--on IDS` | Wait for a time or other tasks, then resume on its own |
 | `axe task deps ID` | Show or edit prerequisites |
+| `axe task set ID --use codex:gpt-5:high` / `--no-use` | Pick the harness, model and effort of its runs (repeat `--use` for fallbacks; the matching rule's entries follow); `axe rule explain --task ID` shows it |
 
 States: `pending` (ready), `in_progress`, `escalated` (waits on you),
 `blocked` (an external wait), `done` (the outcome holds; dependents start).

@@ -12,7 +12,7 @@ pub const STATES: [&str; 5] = ["pending", "in_progress", "blocked", "escalated",
 pub const ESCALATION_CLASSES: [&str; 4] = ["decision", "capability", "coordination", "runtime"];
 pub const WORKLOADS: [&str; 4] = ["prod-bug", "infra", "feature", "ops"];
 
-const SCHEMA_VERSION: i64 = 26;
+const SCHEMA_VERSION: i64 = 27;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS dispatcher (
@@ -136,6 +136,24 @@ fn migrate_bot_backup(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
+/// v27: `bot_schedules.uses` and `bot_wakes.uses`, the `use` list
+/// (a JSON array of `HARNESS[:MODEL[:EFFORT]]` strings; NULL means none) a
+/// schedule copies to its wakes and a wake gives its run (the use layer of
+/// `runtime_config`). Additive and idempotent like [`migrate_bot_repos`].
+fn migrate_uses(tx: &Transaction) -> Result<()> {
+    for table in ["bot_schedules", "bot_wakes"] {
+        let has: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name='uses')",
+            [table],
+            |r| r.get(0),
+        )?;
+        if !has {
+            tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN uses TEXT"))?;
+        }
+    }
+    Ok(())
+}
+
 fn migrate_bot_retro(tx: &Transaction) -> Result<()> {
     let has: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('bots') WHERE name='retro')",
@@ -190,7 +208,7 @@ pub fn default_path() -> Result<PathBuf> {
         .context("cannot determine home directory")
 }
 
-/// Opens the database: creates a fresh v26 schema, or migrates v8-v25 to v26. Older
+/// Opens the database: creates a fresh v27 schema, or migrates v8-v26 to v27. Older
 /// schemas are refused; migrate them to v8 with an earlier axe release first.
 /// v12, v13 and v15 only add bot tables (`bot::SCHEMA`), v14 only adds usage
 /// tables (`usage::SCHEMA`), v16 only adds goal tables and a nullable column
@@ -203,8 +221,9 @@ pub fn default_path() -> Result<PathBuf> {
 /// (`service::migrate`) and v24 only adds the node metrics tables
 /// (`node_metrics::SCHEMA`), v25 only adds `bots.backup`
 /// ([`migrate_bot_backup`]) and v26 only adds the board tables and a view per
-/// old inbox chat (`board::migrate`), so a database lowered to
-/// `user_version` 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12 or 11
+/// old inbox chat (`board::migrate`) and v27 only adds `bot_schedules.uses`
+/// and `bot_wakes.uses` ([`migrate_uses`]), so a database lowered to
+/// `user_version` 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12 or 11
 /// still opens with that binary and upgrades again in place.
 pub fn open(path: &Path) -> Result<Connection> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -243,11 +262,12 @@ pub fn open(path: &Path) -> Result<Connection> {
         crate::service::migrate(&tx)?;
         tx.execute_batch(crate::node_metrics::SCHEMA)?;
         crate::board::migrate(&tx)?;
+        migrate_uses(&tx)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         return Ok(conn);
     }
-    if (11..=25).contains(&version) {
+    if (11..=26).contains(&version) {
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(crate::rule::SCHEMA)?;
         tx.execute_batch(crate::bot::SCHEMA)?;
@@ -262,6 +282,7 @@ pub fn open(path: &Path) -> Result<Connection> {
         crate::service::migrate(&tx)?;
         tx.execute_batch(crate::node_metrics::SCHEMA)?;
         crate::board::migrate(&tx)?;
+        migrate_uses(&tx)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         return Ok(conn);
@@ -291,6 +312,7 @@ pub fn open(path: &Path) -> Result<Connection> {
         crate::service::migrate(&tx)?;
         tx.execute_batch(crate::node_metrics::SCHEMA)?;
         crate::board::migrate(&tx)?;
+        migrate_uses(&tx)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         return Ok(conn);
@@ -323,6 +345,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     crate::service::migrate(&tx)?;
     tx.execute_batch(crate::node_metrics::SCHEMA)?;
     crate::board::migrate(&tx)?;
+    migrate_uses(&tx)?;
     let violations: i64 =
         tx.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
             r.get(0)
@@ -788,6 +811,38 @@ fn link_goal(tx: &Transaction, actor: &Actor, id: i64, goal: &str) -> Result<boo
     Ok(true)
 }
 
+/// Writes a `use` event replacing task `id`'s `use` list (empty: clears
+/// it). The latest event wins, as for workload and goal. Returns whether it
+/// changed.
+fn set_uses(tx: &Transaction, actor: &Actor, id: i64, uses: &[crate::rule::Use]) -> Result<bool> {
+    for u in uses {
+        u.validate()?;
+    }
+    let from = current_uses(tx, id)?.map(|u| crate::rule::join_uses(&u));
+    let to = (!uses.is_empty()).then(|| crate::rule::join_uses(uses));
+    if from == to {
+        return Ok(false);
+    }
+    write_event(tx, actor, id, "use", from.as_deref(), to.as_deref(), None)?;
+    Ok(true)
+}
+
+/// Task `id`'s `use` list: the latest `use` event's value (`axe task add
+/// --use`); `None` when unset or cleared. The rule resolver's use layer
+/// (`runtime_config`).
+pub fn current_uses(conn: &Connection, id: i64) -> Result<Option<Vec<crate::rule::Use>>> {
+    let v: Option<String> = conn
+        .query_row(
+            "SELECT to_value FROM events WHERE task_id=?1 AND kind='use' ORDER BY id DESC LIMIT 1",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    v.map(|v| crate::rule::parse_uses(&v.split(',').collect::<Vec<_>>()))
+        .transpose()
+}
+
 /// The goal a task is linked to: the latest `goal` event's value.
 pub fn current_goal(conn: &Connection, id: i64) -> Result<Option<String>> {
     Ok(conn
@@ -826,6 +881,8 @@ pub struct Fields {
     pub owner: Option<String>,
     pub repos: Option<Vec<String>>,
     pub labels: Vec<String>,
+    /// The task's `use` list (`axe task add --use`), a `use` event.
+    pub uses: Option<Vec<crate::rule::Use>>,
 }
 
 /// [`add_linked_task`] that also sets the task's [`Fields`]. Each set field is
@@ -947,6 +1004,9 @@ pub fn add_task_in(
     }
     if let Some(w) = workload {
         write_event(tx, actor, id, "workload", None, Some(w), None)?;
+    }
+    if let Some(u) = &f.uses {
+        set_uses(tx, actor, id, u)?;
     }
     if let Some(g) = goal {
         link_goal(tx, actor, id, g)?;
@@ -1225,6 +1285,8 @@ pub struct Changes {
     pub repos: Option<Vec<String>>,
     pub add_labels: Vec<String>,
     pub remove_labels: Vec<String>,
+    /// Replaces the task's `use` list; empty clears it.
+    pub uses: Option<Vec<crate::rule::Use>>,
 }
 
 /// Applies changes inside an existing transaction. When `expect_claim` is set the
@@ -1374,6 +1436,9 @@ pub fn apply_changes(
     }
     if let Some(g) = &c.goal {
         changed |= link_goal(tx, actor, id, g)?;
+    }
+    if let Some(u) = &c.uses {
+        changed |= set_uses(tx, actor, id, u)?;
     }
     if let Some(o) = &c.owner {
         let to = (o != "none").then_some(o.as_str());

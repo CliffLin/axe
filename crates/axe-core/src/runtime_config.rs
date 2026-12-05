@@ -1,7 +1,9 @@
 //! The one place a run's runtime, model and effort are resolved: the
 //! layers built-in default -> project (the node config's limits and the
 //! stored rule that matches the subject) -> bot (its primary and backup) ->
-//! task (its agent pin) merge into one [`RuntimeConfig`]. The node then only
+//! use (the `use` list stored on the task, its routine, the bot's next wake
+//! or that wake's schedule, [`UseLayer`]) -> task (its agent pin) merge into
+//! one [`RuntimeConfig`]. The node then only
 //! applies runtime health to it (`Dispatcher::pick`); the server labels each
 //! runtime's uses with it (`server::runtimes_view`); `axe rule explain`
 //! shows it.
@@ -27,6 +29,26 @@ pub struct BotLayer {
     pub backup: Option<String>,
 }
 
+/// The use layer: a `use` list stored on the subject itself, the most
+/// specific match. Its entries go first and the matched rule's (or the
+/// default harness) stay after them as fallbacks, so the node walks one
+/// list ([`RuntimeConfig::uses`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UseLayer {
+    /// Where the list is stored: `task`, `routine 12`, `wake 55`,
+    /// `schedule nightly (wake 55)`.
+    pub source: String,
+    pub uses: Vec<Use>,
+}
+
+impl UseLayer {
+    /// `<source> use (<entries>)`, as runs and `axe rule explain` name it.
+    pub fn key(&self) -> String {
+        let uses: Vec<String> = self.uses.iter().map(Use::to_string).collect();
+        format!("{} use ({})", self.source, uses.join(", "))
+    }
+}
+
 /// What the server stores for one subject (a task or a bot): the matched
 /// rule, the bot row, the task pin. The node fetches it in one operation
 /// (`runtime_layers`).
@@ -41,6 +63,9 @@ pub struct Layers {
     /// A task's agent pin (`axe task add --agent`).
     #[serde(default)]
     pub task_agent: Option<String>,
+    /// The `use` list stored on the subject, if any.
+    #[serde(default)]
+    pub uses: Option<UseLayer>,
 }
 
 impl Layers {
@@ -52,6 +77,7 @@ impl Layers {
             rule: crate::rule::select(&rules, &subject).cloned(),
             bot: None,
             task_agent: crate::db::get_task(conn, id)?.agent,
+            uses: task_uses(conn, id)?,
         })
     }
 
@@ -69,8 +95,26 @@ impl Layers {
                 backup: b.backup,
             }),
             task_agent: None,
+            uses: crate::bot::next_wake_uses(conn, b.id, crate::remote::epoch())?,
         })
     }
+}
+
+/// Task `id`'s use layer: its own `use` event, else the `use` of the
+/// routine occurrence that created it.
+fn task_uses(conn: &Connection, id: i64) -> Result<Option<UseLayer>> {
+    if let Some(uses) = crate::db::current_uses(conn, id)? {
+        return Ok(Some(UseLayer {
+            source: "task".into(),
+            uses,
+        }));
+    }
+    Ok(
+        crate::routine::occurrence_uses(conn, id)?.map(|(routine, uses)| UseLayer {
+            source: format!("routine {routine}"),
+            uses,
+        }),
+    )
 }
 
 /// The node config's run limits for a project: `[defaults]`, then each
@@ -104,12 +148,14 @@ pub struct RuntimeConfig {
     /// A bot's backup runtime.
     pub backup: Option<String>,
     /// The harness entries to walk, in order, with their model and effort:
-    /// the matched rule's `use` list, else the built-in default harness.
+    /// the use layer's entries, then the matched rule's `use` list, else the
+    /// built-in default harness.
     pub uses: Vec<Use>,
-    /// The matched rule's `use` list, which sets the model and effort of a
-    /// pinned or resumed runtime's harness; `None` with no rule.
+    /// The use layer's and matched rule's entries, which set the model and
+    /// effort of a pinned or resumed runtime's harness; `None` with neither.
     pub rule_uses: Option<Vec<Use>>,
-    /// The matched rule (`rule:N (match)`), or `no rule`.
+    /// The matched rule (`rule:N (match)`), or `no rule`; with a use layer,
+    /// `<source> use (<entries>) > <rule>`.
     pub rule_key: String,
     /// What picked the runtime, as runs record it: `task agent`, `bot
     /// primary`, or [`RuntimeConfig::rule_key`].
@@ -152,7 +198,7 @@ fn default_uses() -> Vec<Use> {
 
 impl RuntimeConfig {
     /// Merges the layers, most specific last: default -> project (`limits`,
-    /// `l.rule`) -> bot -> task.
+    /// `l.rule`) -> bot -> use -> task.
     pub fn resolve(l: &Layers, limits: Limits) -> RuntimeConfig {
         // Default and project.
         let rule = l.rule.as_ref();
@@ -177,6 +223,22 @@ impl RuntimeConfig {
             c.runtime = Some(primary);
             c.backup = b.backup.clone();
             c.why = "bot primary".into();
+        }
+        // Use: its entries first, then the rule's (or the default) not
+        // already listed. It picks the harness, so it lifts a bot's pin.
+        if let Some(u) = &l.uses {
+            let mut uses = u.uses.clone();
+            for e in &c.uses {
+                if !uses.contains(e) {
+                    uses.push(e.clone());
+                }
+            }
+            c.uses = uses.clone();
+            c.rule_uses = Some(uses);
+            c.rule_key = format!("{} > {}", u.key(), c.rule_key);
+            c.why = c.rule_key.clone();
+            c.runtime = None;
+            c.backup = None;
         }
         // Task.
         if let Some(a) = &l.task_agent {
@@ -329,6 +391,73 @@ mod tests {
                 with_codex: Some(u("codex", Some("gpt-5"), Some("high"))),
             },
         ];
+        let layer = |source: &str, uses: &str| UseLayer {
+            source: source.into(),
+            uses: uses.split(' ').map(|u| u.parse().unwrap()).collect(),
+        };
+        let rows = rows.into_iter().chain([
+            Row {
+                name: "a use layer goes first; the rule's entries stay as fallbacks",
+                layers: Layers {
+                    rule: Some(rule(5, "claude-code:opus codex")),
+                    uses: Some(layer("task", "codex:gpt-5:high")),
+                    ..Default::default()
+                },
+                runtime: None,
+                why: "task use (codex:gpt-5:high) > rule:5 (label=p)",
+                uses: vec![
+                    u("codex", Some("gpt-5"), Some("high")),
+                    u("claude-code", Some("opus"), None),
+                    u("codex", None, None),
+                ],
+                with_claude: Some(u("claude-code", Some("opus"), None)),
+                with_codex: Some(u("codex", Some("gpt-5"), Some("high"))),
+            },
+            Row {
+                name: "with no rule, the default harness is the fallback",
+                layers: Layers {
+                    uses: Some(layer("routine 3", "codex::low")),
+                    ..Default::default()
+                },
+                runtime: None,
+                why: "routine 3 use (codex::low) > no rule",
+                uses: vec![u("codex", None, Some("low")), u("claude-code", None, None)],
+                with_claude: Some(u("claude-code", None, None)),
+                with_codex: Some(u("codex", None, Some("low"))),
+            },
+            Row {
+                name: "a wake's use lifts the bot's primary: the walk picks the harness",
+                layers: Layers {
+                    bot: Some(bot("claude-1", Some("claude-2"))),
+                    uses: Some(layer("wake 9", "codex:gpt-5")),
+                    ..Default::default()
+                },
+                runtime: None,
+                why: "wake 9 use (codex:gpt-5) > no rule",
+                uses: vec![
+                    u("codex", Some("gpt-5"), None),
+                    u("claude-code", None, None),
+                ],
+                with_claude: Some(u("claude-code", None, None)),
+                with_codex: Some(u("codex", Some("gpt-5"), None)),
+            },
+            Row {
+                name: "a task pin still picks the runtime; the use sets its model and effort",
+                layers: Layers {
+                    task_agent: Some("claude-1".into()),
+                    uses: Some(layer("task", "claude-code:sonnet:low")),
+                    ..Default::default()
+                },
+                runtime: Some("claude-1"),
+                why: "task agent",
+                uses: vec![
+                    u("claude-code", Some("sonnet"), Some("low")),
+                    u("claude-code", None, None),
+                ],
+                with_claude: Some(u("claude-code", Some("sonnet"), Some("low"))),
+                with_codex: None,
+            },
+        ]);
         for r in rows {
             let c = RuntimeConfig::resolve(&r.layers, LIMITS);
             assert_eq!(c.runtime.as_deref(), r.runtime, "{}", r.name);
@@ -347,6 +476,18 @@ mod tests {
         );
         assert_eq!(b.backup.as_deref(), Some("claude-1"));
         assert_eq!(b.rule_key, "no rule");
+        let w = RuntimeConfig::resolve(
+            &Layers {
+                bot: Some(bot("codex-1", Some("claude-1"))),
+                uses: Some(layer("wake 9", "codex")),
+                ..Default::default()
+            },
+            LIMITS,
+        );
+        assert_eq!(
+            w.backup, None,
+            "a use layer lifts the backup with the primary"
+        );
     }
 
     #[test]

@@ -1722,6 +1722,7 @@ fn pre_tool_hook_denies_the_batch_with_an_owner_message_once() {
         note: "check CI".into(),
         key: None,
         goal: None,
+        uses: None,
     };
     bot::request_wake(&mut conn, &human, "b", &wake, T0 + 6).unwrap();
     assert_eq!(take(&mut conn, "pre-tool", T0 + 6).1, None);
@@ -1810,6 +1811,7 @@ fn hook_context_is_capped() {
         delivered_via: Some("hook".into()),
         redelivered: false,
         message: None,
+        uses: None,
     };
     let inbox = bot::Inbox {
         wakes: vec![w],

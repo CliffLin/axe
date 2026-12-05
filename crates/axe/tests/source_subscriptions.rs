@@ -301,6 +301,7 @@ fn template(owner: Option<&str>) -> Template {
         model: None,
         effort: None,
         skills: None,
+        uses: None,
     }
 }
 
