@@ -1585,7 +1585,9 @@ impl Desk {
             Some("form_sign") => self.sign(q, now),
             Some("form_deliver") => self.deliver(q, now),
             Some("runtime_login") => self.device_login(q),
-            Some("runtime_add" | "runtime_remove") => self.runtime_job(q),
+            Some("runtime_add" | "runtime_remove" | "runtime_install" | "runtime_upgrade") => {
+                self.runtime_job(q)
+            }
             Some("runtime_check") => self.check(q),
             _ => Err(anyhow::anyhow!("unknown form job")),
         };

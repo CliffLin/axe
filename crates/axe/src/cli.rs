@@ -5369,6 +5369,9 @@ fn run_cmd(cli: &Cli) -> Result<()> {
             housekeep,
         } => {
             let cfg = Config::load(&config::default_path()?)?;
+            // Runs, logins and probes find the node's own harness CLIs
+            // first (task 2735); set before any thread starts.
+            crate::harness_cli::put_first_on_path(&cfg.cli_dir().join("bin"));
             // The node owns the runtime registry: a broken `[runtimes] dir`
             // stops it here, not the server or the CLI.
             crate::runtime::Registry::load(&cfg).context("runtimes")?;

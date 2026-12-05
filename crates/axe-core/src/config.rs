@@ -134,6 +134,10 @@ pub struct Config {
     pub workspace_root: String,
     #[serde(default = "default_log_dir")]
     pub log_dir: String,
+    /// Where the node installs harness CLIs (task 2735); `$AXE_CLI_DIR`
+    /// wins ([`Config::cli_dir`]).
+    #[serde(default = "default_cli_dir")]
+    pub cli_dir: String,
     #[serde(default = "default_poll_seconds")]
     pub poll_seconds: u64,
     /// Seconds a drain (SIGUSR1) waits before aborting unprotected task runs.
@@ -1137,6 +1141,9 @@ fn default_workspace_root() -> String {
 fn default_log_dir() -> String {
     "~/.local/state/axe/logs".into()
 }
+fn default_cli_dir() -> String {
+    "~/.local/state/axe/clis".into()
+}
 fn default_poll_seconds() -> u64 {
     60
 }
@@ -1430,6 +1437,14 @@ impl Config {
     }
     pub fn log_dir(&self) -> PathBuf {
         expand_tilde(&self.log_dir)
+    }
+    /// The node's harness CLI folder ([`crate::harness_cli`]): `$AXE_CLI_DIR`,
+    /// else `cli_dir`.
+    pub fn cli_dir(&self) -> PathBuf {
+        match std::env::var("AXE_CLI_DIR") {
+            Ok(d) if !d.is_empty() => expand_tilde(&d),
+            _ => expand_tilde(&self.cli_dir),
+        }
     }
     /// Filesystem watched by resource admission.
     pub fn resources_path(&self) -> PathBuf {
