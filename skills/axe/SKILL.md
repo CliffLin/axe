@@ -1,6 +1,6 @@
 ---
 name: axe
-description: "Use the axe task queue: queue tasks, read their logs, change state, escalate, wait, approve and record evidence. Also use for any session started by the axe node ($AXE_TASK or $AXE_BOT is set)."
+description: "Use the axe task queue: queue tasks, read their logs, change state, escalate, wait, approve and record evidence. Also use to set up axe on a machine, and for any session started by the axe node ($AXE_TASK or $AXE_BOT is set)."
 allowed-tools:
   - Read
   - Write
@@ -24,6 +24,24 @@ project's own instructions (for example its `AGENTS.md`), not in axe.
 This skill covers how the tool behaves. Owner workflows (agreeing a spec,
 resolving holds, delivery and authorization policy) belong to the deployment's
 own skills and instructions.
+
+## First run on one machine
+
+Asked to set up axe, and `axe task list` cannot reach a server (no
+`~/.config/axe/config.toml`): run a loopback server and node with the built-in
+defaults. The built-in `claude` agent needs Claude Code installed and logged
+in.
+
+```bash
+axe init && mkdir -p ~/.local/state/axe     # starter config: a `stub` agent, 5 s node poll
+nohup axe server > ~/.local/state/axe/server.log 2>&1 &   # http://127.0.0.1:8790, no token on loopback
+axe task add --project demo --title "first task" --agent stub && axe node --once && axe task list --all   # 1 demo done
+nohup axe node > ~/.local/state/axe/node.log 2>&1 &       # one `claude` session per new task
+```
+
+Then queue a first real task (project `demo`, no repo), follow it to done
+and show its `axe task log`. Tell the user the server and node stop with
+this machine's session; running them as services is their call.
 
 ## States
 

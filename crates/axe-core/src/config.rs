@@ -1691,9 +1691,12 @@ pub const STARTER: &str = r#"# axe config: `axe config` prints it resolved; ever
 # (crates/axe-core/src/config.rs). The server checks `--agent` names against this
 # file; restart `axe server` after other edits.
 
-# Tasks without --repo run in <workspace_root>/<project>; repos default to
-# <workspace_root>/<name>.
+# Each task runs in <workspace_root>/.runs/task-<id>; a repo's clone defaults
+# to <workspace_root>/<name>.
 workspace_root = "~/workspace"
+
+# How often `axe node` checks for new tasks, in seconds (default 60).
+poll_seconds = 5
 
 # A stub agent: no model. It notes where it ran and marks its task done.
 #   axe task add --project demo --title "first task" --agent stub

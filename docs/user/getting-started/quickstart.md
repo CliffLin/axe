@@ -1,25 +1,27 @@
 ---
 title: "Quickstart"
-description: "Every command from install to the point where your agent drives axe on its own: Level 0 on one machine."
+description: "Every command from install to your agent driving axe and a first bot, in about five minutes on one machine."
 ---
 
-One machine, a loopback server, the built-in defaults. At the end your
-coding agent has the axe skill and queues, runs and follows tasks itself:
-[Level 0](../levels/level-0-skill.md). Each step names the command;
+One machine, a loopback server, the built-in defaults, about five minutes.
+At the end your coding agent has the axe skill and queues, runs and follows
+tasks itself ([Level 0](../levels/level-0-skill.md)), and a first bot turns
+a message into a finished task. Each step names the command;
 `axe <command> --help` has every flag.
 
 ## 1. Install axe
 
-Needs a Rust toolchain ([rustup](https://rustup.rs)) and `git`.
-
 ```sh
-cargo install --locked --git https://github.com/popodidi/axe axe-os   # binary `axe`
+curl -fsSL https://axe-os.io/install.sh | sh   # axe to ~/.local/bin, plus its agent skill
 axe --version
 ```
 
-Release binaries (Linux x86_64, macOS arm64) and checksums are on the
-[releases page](https://github.com/popodidi/axe/releases); see
-[Install](install.md).
+Linux x86_64 and macOS arm64; other platforms build from source with
+`cargo`, see [Install](install.md). If the installer says `~/.local/bin` is
+not on your `PATH`, add it as it shows.
+
+Prefer to hand it over? Ask your coding agent to "Set up axe.": the skill's
+first-run section does steps 2 to 4 and 7 for you.
 
 ## 2. Write a config
 
@@ -27,6 +29,9 @@ Release binaries (Linux x86_64, macOS arm64) and checksums are on the
 axe init      # writes ~/.config/axe/config.toml with a `stub` agent (no model)
 axe config    # validates it and prints the resolved config, built-in `claude` agent included
 ```
+
+The starter config has the node check for new tasks every 5 seconds
+(`poll_seconds`; 60 without it).
 
 ## 3. Start the server
 
@@ -39,10 +44,10 @@ axe server    # http://127.0.0.1:8790, database in ~/.local/share/axe/axe.db
 ## 4. Run a first task, without a model
 
 The `stub` agent notes where it ran and marks its task done, so this checks
-the whole loop before any model is involved.
+the whole loop before any model is involved. Each task runs in its own
+folder, `~/workspace/.runs/task-<id>`, created by the node.
 
 ```sh
-mkdir -p ~/workspace/demo
 axe task add --project demo --title "first task" --agent stub   # prints the task id
 axe node --once      # claims the task and runs one pass
 axe task list --all  # 1  demo  done  1  first task
@@ -51,23 +56,24 @@ axe task log 1       # created, claimed, the stub's note, done
 
 ## 5. Install and log in to your agent
 
-Install [Claude Code](https://docs.anthropic.com/en/docs/claude-code) and run
-`claude` once to log in. This also creates `~/.claude`, which the next step
-links the skill into. Codex works too: a Codex runtime
-([Runtimes](../concepts/runtimes.md)) runs the built-in `codex` agent with no
-config entry. On a node without `[runtimes]`, Codex or any other command goes
-in an `[agents.<name>]` table ([Configuration](../reference/config.md)).
+Already using [Claude Code](https://docs.anthropic.com/en/docs/claude-code)?
+Skip to step 6. Otherwise install it and run `claude` once to log in. Codex
+works too: a Codex runtime ([Runtimes](../concepts/runtimes.md)) runs the
+built-in `codex` agent with no config entry. On a node without
+`[runtimes]`, Codex or any other command goes in an `[agents.<name>]` table
+([Configuration](../reference/config.md)).
 
-## 6. Give your agent the axe skill
+## 6. Check your agent has the axe skill
 
 ```sh
-axe skill install   # writes ~/.agents/skills/axe, links ~/.claude/skills/axe
-axe skill show    # up to date (<version>)
+axe skill show      # up to date (<version>)
+axe skill install   # only if ~/.claude/skills/axe is missing (Claude Code installed after axe)
 ```
 
-The skill is built into the binary and teaches the agent the task states,
-the commands and the spec format. Re-run `axe skill install` after an
-upgrade, or let `axe upgrade` do it.
+The installer wrote the skill to `~/.agents/skills/axe` and linked
+`~/.claude/skills/axe` when `~/.claude` existed. It is built into the
+binary and teaches the agent the task states, the commands and the spec
+format. `axe upgrade` refreshes it with the binary.
 
 ## 7. Let your agent drive
 
@@ -88,6 +94,31 @@ From here your agent queues tasks with an `## Outcome` and a `## Verify`,
 the node runs each one in its own session, and you read results with
 `axe task list` and `axe task log <id>`. Anything that needs you shows up in
 `axe task list --state escalated`.
+
+## 8. A first bot
+
+A [bot](../primitives/bot.md) is an agent that stays: one resumed session,
+woken by your messages, schedules and task events. With the node from step
+7 still running:
+
+```sh
+cat > bot.json <<'JSON'
+{
+  "name": "ops",
+  "project": "demo",
+  "identity": "You are ops, the owner's chief of staff for the demo project.",
+  "conduct": "Turn requests into tasks with an Outcome and a Verify. Follow them to done. Escalate only decisions."
+}
+JSON
+axe bot add --file bot.json
+axe bot wake ops --now --note "Queue a task with no repo: write a two-line poem about queues to poem.md and quote it in a note. Follow it to done."
+axe bot log ops       # the wake, its run, the task it queued
+axe task list --all   # the bot's task, done within a minute
+```
+
+A task that names a repo needs it registered first (see Next). Telegram is
+the bot's usual interface: [Bot](../primitives/bot.md) and
+[Runtimes from Telegram](../guides/runtimes-from-telegram.md).
 
 ## Next
 

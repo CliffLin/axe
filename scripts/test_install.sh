@@ -39,7 +39,8 @@ run "$h" "$base_path" || { cat "$work/out"; fail "latest install exited non-zero
 "$h/.local/bin/axe" --version > /dev/null || fail "installed axe --version"
 test -f "$h/.agents/skills/axe/SKILL.md" || fail "skill not installed"
 grep -q 'is not on your PATH' "$work/out" || fail "no PATH hint"
-tail -n 1 "$work/out" | grep -q 'ask your coding agent to set up axe' || fail "no closing line"
+tail -n 2 "$work/out" | grep -q 'ask your coding agent to "Set up axe."' || fail "no closing line"
+tail -n 1 "$work/out" | grep -q 'Quickstart at https://axe-os.io/docs' || fail "no quickstart line"
 echo "ok: latest install"
 
 # 2. A pinned version (without the v) into AXE_INSTALL_DIR, already on PATH.

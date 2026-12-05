@@ -1,20 +1,35 @@
 # axe
 
-A self-hosted task queue for coding agents. `axe server` owns a SQLite
-database and serves an HTTP JSON API; `axe node` is a separate process
-(optionally on another machine) that starts one headless coding-agent session
-(Claude Code, Codex, or any command you configure) per ready task. Every
-command other than `server`, including `node`, is an HTTP client of the
-server.
+**The control plane for your agents.** Queue work for the coding agent you
+already use (Claude Code, Codex, OpenCode, Pi, Antigravity): each task runs
+in its own session from spec to verified done, bots keep the loop going
+between tasks, and only decisions come back to you. Self-hosted: one binary,
+one SQLite file.
 
-## Install
+<p align="center">
+  <img src="docs/assets/first-run.svg" alt="Install, then a first agent task and a first bot, both done" width="760">
+</p>
 
 ```sh
 curl -fsSL https://axe-os.io/install.sh | sh
 ```
 
-Then ask your coding agent to set up axe: the installer also installs the
-agent skill it follows. [`install.sh`](install.sh) (the
+Then ask your coding agent to "Set up axe.", or follow the
+[Quickstart](docs/user/getting-started/quickstart.md): about five minutes to
+a first agent task and a first bot.
+
+## How it works
+
+`axe server` owns a SQLite database and serves an HTTP JSON API; `axe node`
+is a separate process (optionally on another machine) that starts one
+headless coding-agent session (Claude Code, Codex, or any command you
+configure) per ready task. Every command other than `server`, including
+`node`, is an HTTP client of the server.
+
+## Install
+
+The installer also installs the agent skill your coding agent follows.
+[`install.sh`](install.sh) (the
 release asset `https://github.com/popodidi/axe/releases/latest/download/install.sh`,
 which that URL redirects to) installs the Linux x86_64 or macOS arm64 release
 binary to `~/.local/bin` after checking it against the release's
