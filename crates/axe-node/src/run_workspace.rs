@@ -186,17 +186,16 @@ pub fn build_bot(
 /// Name of a run's own temp folder inside its run folder.
 pub const SCRATCH: &str = ".tmp";
 
-/// The temp folder of the run folder `<run_root>/<folder>` (`task-<id>` or
-/// `bot-<home>`): `.tmp` in it, a 0700 folder that is `$TMPDIR` (and `TMP`,
-/// `TEMP`, [`scratch_env`]) of every task, pre-check and bot run, so runs on
-/// one node never share scratch files through `/tmp`. A task keeps it across
-/// its runs (its session resumes) and it goes with the run folder
-/// (housekeeping); with `empty` (a bot run: its folder never goes, and the
-/// caller guarantees no live run) it starts empty. Always under `run_root`,
-/// so a legacy task folder's checkout stays clean.
-pub fn scratch_dir(run_root: &Path, folder: &str, empty: bool) -> Result<PathBuf> {
+/// The temp folder of the run folder `run` (a task's or bot's cwd): `.tmp`
+/// in it, a 0700 folder that is `$TMPDIR` (and `TMP`, `TEMP`,
+/// [`scratch_env`]) of every task, pre-check and bot run, so runs on one node
+/// never share scratch files through `/tmp`. A task keeps it across its runs
+/// (its session resumes) and it goes with the run folder (housekeeping); with
+/// `empty` (a bot run: its folder never goes, and the caller guarantees no
+/// live run) it starts empty.
+pub fn scratch_dir(run: &Path, empty: bool) -> Result<PathBuf> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    let dir = run_root.join(folder).join(SCRATCH);
+    let dir = run.join(SCRATCH);
     match std::fs::symlink_metadata(&dir) {
         Ok(m) if !m.is_dir() => std::fs::remove_file(&dir)?,
         Ok(_) if empty => std::fs::remove_dir_all(&dir)?,

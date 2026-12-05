@@ -187,6 +187,8 @@ fn a_task_left_in_an_old_project_worktree_resumes_there() {
         "keep"
     );
     assert!(!f.ws.join(format!(".runs/task-{id}")).exists());
+    // Its temp folder is beside its work.
+    assert!(old.join(".tmp").is_dir());
 }
 
 #[test]
