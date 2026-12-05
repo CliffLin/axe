@@ -2673,17 +2673,17 @@ fn bot_with_repos_runs_in_a_run_folder_and_keeps_it_when_the_list_is_cleared() {
     let mode = std::fs::metadata(&tmp).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700);
 
-    // The next run reuses the worktrees; a file left there survives, while
-    // the temp folder starts empty.
+    // The next run reuses the worktrees; a file left there survives,
+    // and so does the bot's own file in its temp folder.
     std::fs::write(run.join("repos/one/scratch.txt"), "keep").unwrap();
-    std::fs::write(tmp.join("n.md"), "old").unwrap();
+    std::fs::write(tmp.join("n.md"), "kept").unwrap();
     rig.srv
         .ok(&["bot", "wake", "b", "--now", "--note", "again"]);
     let out = rig.dispatcher(true, "exit0").wait();
     assert!(out.status.success(), "{out:?}");
     assert_eq!(rig.file("pwd-2").trim(), run.display().to_string());
     assert!(run.join("repos/one/scratch.txt").is_file());
-    assert!(tmp.is_dir() && !tmp.join("n.md").exists());
+    assert_eq!(std::fs::read_to_string(tmp.join("n.md")).unwrap(), "kept");
 
     // Renamed: the same run folder, worktrees and branch; the new name in it,
     // and the skill attached to the bot moved along.

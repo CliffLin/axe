@@ -54,7 +54,7 @@ runtimes' session transcripts go past `[housekeeping.logs]` `max_age`
 folder, `.tmp` (0700) in its run folder, as `TMPDIR`, `TMP` and `TEMP`, so
 runs on one node never share scratch files through `/tmp`
 (`run_workspace::scratch_dir`); the `run_start` event records it as
-`tmpdir`. A task keeps its folder across runs and it goes with the run
-folder; a bot's starts empty on every run. Services keep the node's
+`tmpdir`. The folder is kept across runs and never emptied by axe; a
+task's goes with its run folder, a bot's stays with its. Services keep the node's
 environment. The bot protocol tells bots to write scratch files there, or to
 pipe text in (`--notes-file -`, `--detail-file -` read stdin).
