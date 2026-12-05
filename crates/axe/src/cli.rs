@@ -2471,8 +2471,8 @@ enum BotCmd {
         uses: Vec<String>,
     },
     /// Undelivered wakes; --take delivers the due ones to the live run.
-    /// --hook prints hook JSON (Claude Code or Codex, --format) and never
-    /// fails the hook: pre-tool denies the call with a pending owner
+    /// --hook prints hook JSON (Claude Code or Codex, --format; text: the
+    /// message alone, for the OpenCode plugin) and never fails the hook: pre-tool denies the call with a pending owner
     /// message, post-tool adds new wakes before the next model call, stop
     /// keeps the run going with them
     Inbox {
@@ -2482,9 +2482,10 @@ enum BotCmd {
         take: bool,
         #[arg(long, value_parser = PossibleValuesParser::new(crate::bot::HOOKS))]
         hook: Option<String>,
-        /// The runtime reading the hook output
+        /// The runtime reading the hook output (`text`: the message alone,
+        /// for in-process adapters such as the OpenCode plugin)
         #[arg(long, requires = "hook", default_value = "claude",
-              value_parser = PossibleValuesParser::new(["claude", "codex"]))]
+              value_parser = PossibleValuesParser::new(["claude", "codex", "text"]))]
         format: String,
         #[arg(long, env = "AXE_BOT_RUN")]
         run: Option<i64>,
@@ -4392,7 +4393,11 @@ fn inbox_hook(c: &Client, name: &str, run: Option<i64>, hook: &str, format: &str
     );
     match result {
         Ok(inbox) => {
-            if let Some(out) = crate::bot::hook_output(hook, event, &inbox) {
+            let out = match format {
+                "text" => crate::bot::hook_text(hook, &inbox),
+                _ => crate::bot::hook_output(hook, event, &inbox),
+            };
+            if let Some(out) = out {
                 println!("{out}");
             }
         }

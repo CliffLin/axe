@@ -1590,13 +1590,16 @@ session = "none"
 /// hooks as TOML values, for CLIs that take them as config overrides (Codex
 /// `-c key=value`); `bot_agent` is the name of the agent file a bot run
 /// writes its system prompt to, for CLIs that read it from one
-/// (`harness::Harness::bot_agent_file`, Antigravity `--agent`).
-pub const BOT_VARS: [&str; 5] = [
+/// (`harness::Harness::bot_agent_file`, Antigravity `--agent`);
+/// `hook_plugin` is the path of the run's in-process inbox hook adapter
+/// (`harness::Harness::hook_plugin`, OpenCode `plugins`), empty without one.
+pub const BOT_VARS: [&str; 6] = [
     "system_prompt_file",
     "settings_file",
     "system_prompt_toml",
     "hooks_toml",
     "bot_agent",
+    "hook_plugin",
 ];
 
 /// Rejects `{name}` placeholders that are not in [`TEMPLATE_VARS`] or `extra`.
