@@ -4829,9 +4829,7 @@ mod tests {
                 "{text}"
             );
             assert!(
-                labels(&rows)
-                    .concat()
-                    .contains(&"Install Antigravity"),
+                labels(&rows).concat().contains(&"Install Antigravity"),
                 "{rows:?}"
             );
             // The install's cards: the login once it is in, Install again
