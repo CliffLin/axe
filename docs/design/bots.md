@@ -137,11 +137,21 @@ history moves to a per-bot store doc, `bots/<home>/notes-archive.md`
 - **Bursts.** A message wake is due after a short quiet window per chat, with
   a cap, so consecutive messages, a media group or a quick edit land in one
   run.
-- **Mid-run messages.** For Claude, the run's hook settings call
-  `axe bot inbox --take --hook` after each tool call and at stop. New wakes
-  are delivered into the live run, labelled as possibly amending the current
-  work; the stop hook blocks exit only when it took new wakes, so the loop
-  ends. The same hook adds a nudge to offload when a run is long.
+- **Mid-run messages.** For Claude Code and Codex, the run's hook settings
+  call `axe bot inbox --take --hook pre-tool|post-tool|stop` (task 2710, store
+  doc `harvis/research/20261204-tg-user-status-and-steering.md`, owner msg
+  #7540). A hook takes a stored owner message at once, ignoring its debounced
+  due time. `pre-tool` (`PreToolUse`) denies the call with the owner's
+  message as the reason ("owner message, not an error"), so "stop, don't
+  deploy" never runs the deploy; the hooks of the rest of a parallel batch
+  find nothing new and deny too for `BATCH_DENY_SECONDS` after a
+  `pre_tool_deny` bot event of the run, so the message is delivered once and
+  no flag stays sticky. `post-tool` adds what arrived during a tool or model
+  output before the next model call (Claude Code `PostToolBatch`, once per
+  batch; Codex has no batch event, so per-tool `PostToolUse`) and carries the
+  long-run nudge. `stop` blocks exit only when it took new wakes, so the loop
+  ends. The hook output echoes the input's `hook_event_name`
+  (`bot::hook_event`); both CLIs read the same JSON.
 - **Fallback for any agent.** Wakes still undelivered when a run exits make
   the bot ready again at once, and the next run resumes the same session.
 - **Owner interrupt.** Telegram `/cancel` (`/stop` still works) kills the live
@@ -239,14 +249,18 @@ around the bot's replies, owner msg #7006), holding its frame for the rest of th
 second) until the run woken there ends, or 5 minutes if none starts; a 429
 pauses it (`thinking_pass`). It stops once the bot sends to that chat
 (`TgBot::awaits_reply`); Telegram clears the draft then, or after 30 s.
-A run that ends without sending that chat a message (editing a card or
-reacting does not count) would let the line just vanish, so the server sends
-`TRACE_TEXT` ("Noted") instead, once, silently (`disable_notification`) in
-reply to the owner's message or the pressed card, recorded with flags
-`{"system": true, "trace": true}` (task 2537, owner msgs #6873/#6875:
-built in, not left to the prompt; `TgBot::trace`). The Bot API has no way to
-keep or finalize a draft: a draft is a 30-second preview, persisted only by a
-real `sendMessage`. The server adds it, so the
+The line also reads the owner message's wake (`channel::message_wake`):
+stored while a run is live but not yet taken, its word is `QUEUED_WORD`;
+once a hook takes it, `Read: "<first 40 chars>"` for one word cycle
+(`read_word`), then the usual words; taken into a new run's prompt, nothing
+changes (the run start is the read). A run that ends without sending that
+chat a message (editing a card or reacting does not count) leaves the last
+frame `READ_DONE` ("Read, no reply needed"), once (`TgBot::read_done`), and
+nothing in the chat history (task 2710, owner msg #7218; it replaced task
+2537's silent "Noted" reply). After a button press it leaves nothing: the
+card edit is the acknowledgement (owner msg #7509). The Bot API has no read
+receipt for bots and no way to keep or finalize a draft: a draft is a
+30-second preview, persisted only by a real `sendMessage`. The server adds it, so the
 model writes no markup. The server sets no ack reaction in any chat (task
 2535): the status line is the ack, and emoji reactions are left for the
 bot's real replies.

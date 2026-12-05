@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use axe::bot::{self, NewMessage};
 use axe::db;
-use axe::telegram::{SPINNER, THINKING_WORDS, TRACE_TEXT};
+use axe::telegram::{QUEUED_WORD, READ_DONE, SPINNER, THINKING_WORDS};
 use common::{Server, Worker, TOKEN};
 use serde_json::{json, Value};
 
@@ -1099,50 +1099,49 @@ fn end_run(conn: &rusqlite::Connection, run: i64) {
     bot::finish(conn, run, Some(0), "exit", None, None, axe::remote::epoch()).unwrap();
 }
 
-/// The `Noted` traces sent to the owner, as `sendMessage` parameters.
-fn traces(rig: &Rig) -> Vec<Value> {
-    rig.sent_to(OWNER)
-        .into_iter()
-        .filter(|p| p["text"] == TRACE_TEXT)
+/// The status line HTML of each draft sent so far.
+fn lines(rig: &Rig) -> Vec<String> {
+    rig.stub
+        .calls("sendRichMessageDraft")
+        .iter()
+        .map(|c| {
+            c.params["rich_message"]["html"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
         .collect()
 }
 
 #[test]
-fn thinking_line_silent_run_leaves_one_trace_in_reply_to_the_owner() {
+fn thinking_line_silent_run_ends_on_read_and_adds_nothing_to_the_chat() {
     let rig = Rig::new();
     rig.stub.push(text_msg(30, 50, OWNER, OWNER, "hello"));
     rig.stub.wait_confirmed(30);
-    wait_for("status line", 20, || {
-        !rig.stub.calls("sendRichMessageDraft").is_empty()
-    });
-    assert!(traces(&rig).is_empty(), "no trace before the run");
+    wait_for("status line", 20, || !lines(&rig).is_empty());
     let (conn, run) = start_run(&rig);
     wait_for("the live run's typing", 20, || {
         rig.stub.calls("sendChatAction").len() >= 2
     });
+    // Taken into the run's prompt: the run start is the read, no Read frame.
+    assert!(lines(&rig).iter().all(|l| !l.contains("Read")));
     end_run(&conn, run);
-    // The run ended without a message: one silent "Noted" in reply to the
-    // owner's message (owner msgs #6873, #6875), stored as a system message.
-    wait_for("the trace", 20, || traces(&rig).len() == 1);
-    assert_eq!(
-        traces(&rig)[0],
-        json!({"chat_id": OWNER, "text": "Noted", "disable_notification": true,
-            "reply_parameters": {"message_id": 50, "allow_sending_without_reply": true}})
-    );
+    // The run ended without a message: the line's last frame says so, as a
+    // draft (owner msg #7218); no "Noted" message, nothing in history.
+    wait_for("the last frame", 20, || {
+        lines(&rig).last().map(String::as_str) == Some(READ_DONE)
+    });
+    assert!(rig.sent_to(OWNER).is_empty(), "{:?}", rig.sent_to(OWNER));
     let h: Vec<Value> = serde_json::from_str(&rig.tg_ok(&["log", "--json"])).unwrap();
-    let out = h.iter().find(|m| m["direction"] == "out").unwrap();
-    assert_eq!(out["text"], "Noted");
-    assert_eq!(out["flags"]["trace"], true);
-    assert_eq!(out["flags"]["system"], true);
+    assert!(h.iter().all(|m| m["direction"] == "in"), "{h:?}");
     // Once only, and no line after it.
-    let n = rig.stub.calls("sendRichMessageDraft").len();
+    let n = lines(&rig).len();
     std::thread::sleep(Duration::from_secs(6));
-    assert_eq!(traces(&rig).len(), 1, "one trace");
-    assert_eq!(rig.stub.calls("sendRichMessageDraft").len(), n);
+    assert_eq!(lines(&rig).len(), n);
 }
 
 #[test]
-fn thinking_line_run_that_only_edited_a_card_leaves_a_trace() {
+fn thinking_line_run_that_only_edited_a_card_ends_on_read() {
     let rig = Rig::new();
     rig.tg_ok(&["send", "card"]);
     rig.stub.push(text_msg(30, 50, OWNER, OWNER, "tick it"));
@@ -1151,14 +1150,86 @@ fn thinking_line_run_that_only_edited_a_card_leaves_a_trace() {
     rig.tg_ok(&["set", "1", "card, ticked"]);
     assert_eq!(rig.stub.calls("editMessageText").len(), 1);
     std::thread::sleep(Duration::from_secs(1));
-    assert!(traces(&rig).is_empty(), "no trace while the run is live");
+    assert!(!lines(&rig).iter().any(|l| l == READ_DONE), "still live");
     end_run(&conn, run);
-    wait_for("the trace", 20, || traces(&rig).len() == 1);
-    assert_eq!(traces(&rig)[0]["reply_parameters"]["message_id"], 50);
+    wait_for("the last frame", 20, || {
+        lines(&rig).last().map(String::as_str) == Some(READ_DONE)
+    });
+    assert_eq!(rig.sent_to(OWNER).len(), 1, "only the card");
+}
+
+/// A press whose run only edits its card leaves nothing: no trace, no read
+/// frame (owner msg #7509).
+#[test]
+fn thinking_line_after_a_press_leaves_nothing_when_the_run_only_edits_the_card() {
+    let rig = Rig::new();
+    rig.tg_ok(&["send", "--buttons", "Yes=yes", "Deploy?"]);
+    let tg_id = rig.messages()[0].3;
+    rig.stub.push(
+        json!({"update_id": 40, "callback_query": {"id": "q1", "from": user(OWNER),
+        "chat_instance": "ci", "data": "yes",
+        "message": {"message_id": tg_id, "date": 0, "chat": {"id": OWNER, "type": "private"}}}}),
+    );
+    rig.stub.wait_confirmed(40);
+    wait_for("status line", 20, || !lines(&rig).is_empty());
+    let (conn, run) = start_run(&rig);
+    rig.tg_ok(&["set", "1", "Deploy? Decided: yes", "--clear-buttons"]);
+    end_run(&conn, run);
+    std::thread::sleep(Duration::from_secs(4));
+    assert!(
+        lines(&rig).iter().all(|l| !l.contains("Read")),
+        "{:?}",
+        lines(&rig)
+    );
+    assert_eq!(rig.sent_to(OWNER).len(), 1, "only the card");
+}
+
+/// A follow-up while a run is live: "Queued for the bot…" until a hook takes
+/// it, then `Read: "…"` for one word cycle, then the usual words.
+#[test]
+fn thinking_line_shows_queued_then_read_when_a_hook_takes_a_follow_up() {
+    let rig = Rig::new();
+    rig.stub.push(text_msg(30, 50, OWNER, OWNER, "hello"));
+    rig.stub.wait_confirmed(30);
+    let (mut conn, run) = start_run(&rig);
+    let long = "please also bump the version and tag the release afterwards";
+    rig.stub.push(text_msg(31, 51, OWNER, OWNER, long));
+    rig.stub.wait_confirmed(31);
+    let queued = format!("<tg-thinking>{QUEUED_WORD}</tg-thinking>");
+    wait_for("queued", 20, || lines(&rig).contains(&queued));
+    let inbox = bot::inbox(
+        &mut conn,
+        &axe::db::Actor::new("bot:cos"),
+        "cos",
+        Some(run),
+        true,
+        Some("pre-tool"),
+        None,
+        axe::remote::epoch(),
+    )
+    .unwrap();
+    assert_eq!(inbox.wakes.len(), 1);
+    let cut: String = long.chars().take(40).collect();
+    let read = format!("<tg-thinking>Read: \"{cut}…\"</tg-thinking>");
+    wait_for("read", 20, || lines(&rig).contains(&read));
+    // Then back to the usual words, after one word cycle (8 s).
+    let at = Instant::now();
+    wait_for("words again", 20, || {
+        lines(&rig).last().is_some_and(|l| {
+            THINKING_WORDS
+                .iter()
+                .any(|w| *l == format!("<tg-thinking>{w}</tg-thinking>"))
+        })
+    });
+    assert!(at.elapsed() >= Duration::from_secs(5), "{:?}", at.elapsed());
+    end_run(&conn, run);
+    wait_for("the last frame", 20, || {
+        lines(&rig).last().map(String::as_str) == Some(READ_DONE)
+    });
 }
 
 #[test]
-fn thinking_line_run_that_replied_leaves_no_trace() {
+fn thinking_line_run_that_replied_leaves_no_last_frame() {
     let rig = Rig::new();
     rig.stub.push(text_msg(30, 50, OWNER, OWNER, "hello"));
     rig.stub.wait_confirmed(30);
@@ -1166,7 +1237,7 @@ fn thinking_line_run_that_replied_leaves_no_trace() {
     rig.tg_ok(&["send", "done"]);
     end_run(&conn, run);
     std::thread::sleep(Duration::from_secs(4));
-    assert!(traces(&rig).is_empty());
+    assert!(!lines(&rig).iter().any(|l| l == READ_DONE));
     let texts: Vec<_> = rig
         .sent_to(OWNER)
         .iter()

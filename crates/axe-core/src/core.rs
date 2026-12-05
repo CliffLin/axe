@@ -146,6 +146,10 @@ pub trait Axe: Send + Sync + 'static {
     fn task_exists(&self, id: i64) -> Result<()> {
         crate::db::get_task(&self.db(), id).map(|_| ())
     }
+    /// Where the wake of bot `name`'s inbound message `msg` stands.
+    fn message_wake(&self, name: &str, msg: i64) -> Result<Option<channel::MessageWake>> {
+        channel::message_wake(&self.db(), name, msg)
+    }
     /// (chat, thread) of the messages whose wakes bot `name`'s live run took.
     fn live_chats(&self, name: &str) -> Result<Vec<(i64, Option<i64>)>> {
         channel::live_chats(&self.db(), name)

@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 use crate::ask;
 use crate::board;
 use crate::bot::{self, NewMessage};
+use crate::channel::MessageWake;
 use crate::config;
 pub use crate::core::Axe;
 use crate::db::{Actor, Forbidden};
@@ -90,11 +91,20 @@ const LINE_MIN_INTERVAL: Duration = Duration::from_secs(1);
 const THINKING_MAX: Duration = Duration::from_secs(300);
 /// After a 429 without `retry_after`, the line pauses this long.
 const THINKING_BACKOFF: Duration = Duration::from_secs(5);
-/// What a run woken by the owner leaves when it
-/// ends without sending the chat a message (owner msgs #6873, #6875), sent
-/// silently in reply to the owner's message ([`TgBot::trace`]); otherwise
-/// the status line would just vanish.
-pub const TRACE_TEXT: &str = "Noted";
+/// The status line's word while an owner message waits for the bot's live
+/// run to take it (a hook, or the next run).
+pub const QUEUED_WORD: &str = "Queued for the bot…";
+/// The status line's word for one [`WORD_CHANGE`] once a hook of the live
+/// run took the owner's message ([`read_word`]).
+pub const READ_WORD: &str = "Read";
+/// [`READ_WORD`] quotes this many characters of the message.
+pub const READ_QUOTE: usize = 40;
+/// The last status line frame when a run that took an owner message ends
+/// without sending the chat a message ([`TgBot::read_done`]): a draft, so it
+/// leaves nothing in the chat history (owner msg #7218; it replaced a
+/// "Noted" reply). A press leaves nothing: its card edit acknowledges it
+/// (owner msg #7509).
+pub const READ_DONE: &str = "Read, no reply needed";
 /// About one message per second per chat.
 const SEND_INTERVAL: Duration = Duration::from_secs(1);
 const SEND_ATTEMPTS: usize = 3;
@@ -848,9 +858,8 @@ pub struct TgBot {
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Woke {
     at: Instant,
-    /// The Telegram and stored ids of the message a [`TRACE_TEXT`] replies
-    /// to: the owner's message, or the card whose button was pressed.
-    to: Option<(i64, i64)>,
+    /// The stored id of the owner's message; `None` for a press.
+    msg: Option<i64>,
 }
 
 #[derive(Default)]
@@ -1642,7 +1651,7 @@ impl Gateway {
             if !edit && voice {
                 voice_ack(b, store, chat, m["message_thread_id"].as_i64(), tg_id, msg);
             }
-            b.accepted(chat, m["message_thread_id"].as_i64(), Some((tg_id, msg)));
+            b.accepted(chat, m["message_thread_id"].as_i64(), Some(msg));
         }
         Ok(())
     }
@@ -1722,8 +1731,7 @@ impl Gateway {
         if let Some(t) = tg_msg {
             self.mark_selected(b, store, chat, t, target.as_ref(), &label);
         }
-        let to = tg_msg.zip(target.as_ref().map(|m| m.id));
-        b.accepted(chat, thread, to);
+        b.accepted(chat, thread, None);
         Ok(())
     }
 
@@ -3294,6 +3302,31 @@ pub fn thinking_line(spin: Option<usize>, word: &str, activity: Option<&str>) ->
     }
 }
 
+/// [`READ_WORD`] and the first [`READ_QUOTE`] characters of the owner's
+/// message `msg` (its transcript for a voice message), on one line.
+fn read_word(store: &dyn Axe, bot: &str, msg: Option<i64>) -> String {
+    let m = msg.and_then(|m| store.message(bot, m).ok());
+    let text = m.map_or(String::new(), |m| {
+        let t = if m.text.trim().is_empty() {
+            m.flags["transcript"]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        } else {
+            m.text
+        };
+        t.split_whitespace().collect::<Vec<_>>().join(" ")
+    });
+    if text.is_empty() {
+        return READ_WORD.to_string();
+    }
+    let mut cut: String = text.chars().take(READ_QUOTE).collect();
+    if cut.len() < text.len() {
+        cut.push('…');
+    }
+    format!("{READ_WORD}: \"{cut}\"")
+}
+
 /// A random index into [`THINKING_WORDS`] other than `prev`.
 fn next_word(prev: usize) -> usize {
     use std::hash::{BuildHasher, Hasher};
@@ -3320,8 +3353,11 @@ struct Line {
     spin_held: bool,
     /// A run for the chat was live since `woke`.
     seen_live: bool,
-    /// [`TgBot::trace`] was tried after that run ended.
-    traced: bool,
+    /// [`TgBot::read_done`] was tried after that run ended.
+    done: bool,
+    /// A hook took the owner's message: [`read_word`] shows from then for
+    /// one [`WORD_CHANGE`].
+    read_at: Option<Instant>,
 }
 
 impl Line {
@@ -3338,7 +3374,8 @@ impl Line {
             spin,
             spin_held: false,
             seen_live: false,
-            traced: false,
+            done: false,
+            read_at: None,
         }
     }
 }
@@ -3383,14 +3420,24 @@ fn thinking_pass(
         if l.woke != woke {
             *l = Line::new(woke, spin);
         }
+        // Where the owner's message stands: queued for the live run, or
+        // taken by its hook (the read signal), or by a run's prompt.
+        let state = w
+            .msg
+            .and_then(|m| store.message_wake(&b.name(), m).ok().flatten());
+        let untaken = matches!(state, Some(MessageWake::Pending | MessageWake::Queued));
+        if state == Some(MessageWake::Hook) && l.read_at.is_none() {
+            l.read_at = Some(Instant::now());
+        }
         let is_live = live.contains(&key);
         if is_live {
             l.seen_live = true;
-        } else if l.seen_live {
-            // The run ended without a reply: a trace, once.
-            if !l.traced {
-                l.traced = true;
-                b.trace(store, key.0, key.1, w);
+        } else if l.seen_live && !untaken {
+            // The run that took it ended without a reply: the last frame,
+            // once.
+            if !l.done {
+                l.done = true;
+                b.read_done(key.0, key.1, w);
             }
             continue;
         } else if woke.elapsed() >= THINKING_MAX {
@@ -3400,10 +3447,22 @@ fn thinking_pass(
         if l.paused.is_some_and(|p| Instant::now() < p) {
             continue;
         }
-        if l.word_at.elapsed() >= WORD_CHANGE {
+        let reading = l.read_at.is_some_and(|t| t.elapsed() < WORD_CHANGE);
+        if reading {
+            l.word_at = Instant::now();
+        } else if l.word_at.elapsed() >= WORD_CHANGE {
             l.word = next_word(l.word);
             l.word_at = Instant::now();
         }
+        let read;
+        let word = if reading {
+            read = read_word(store, &b.name(), w.msg);
+            read.as_str()
+        } else if state == Some(MessageWake::Queued) {
+            QUEUED_WORD
+        } else {
+            THINKING_WORDS[l.word]
+        };
         let act = activity.as_deref().filter(|_| is_live);
         let since = l.sent_at.elapsed();
         // The next frame, once SPIN_INTERVAL has passed.
@@ -3414,7 +3473,7 @@ fn thinking_pass(
         } else {
             l.spin
         };
-        let html = thinking_line(spin, THINKING_WORDS[l.word], act);
+        let html = thinking_line(spin, word, act);
         let due = since >= TYPING_REFRESH
             || (spin != l.spin)
             || (html != l.sent && since >= LINE_MIN_INTERVAL);
@@ -4219,18 +4278,17 @@ impl TgBot {
         Ok(())
     }
 
-    /// An owner message or press was accepted in `chat`: `typing`, and the
-    /// [`thinking_line`] in a private chat
+    /// An owner message (stored as `msg`) or press (`None`) was accepted in
+    /// `chat`: `typing`, and the [`thinking_line`] in a private chat
     /// ([`thinking_pass`] keeps it up).
-    /// `to` is what a [`TRACE_TEXT`] would reply to ([`Woke::to`]).
-    fn accepted(&self, chat: i64, thread: Option<i64>, to: Option<(i64, i64)>) {
+    fn accepted(&self, chat: i64, thread: Option<i64>, msg: Option<i64>) {
         self.typing(chat, thread);
         if chat <= 0 {
             return;
         }
         let mut woke = self.woke.lock().unwrap_or_else(|e| e.into_inner());
         let at = Instant::now();
-        woke.insert((chat, thread), Woke { at, to });
+        woke.insert((chat, thread), Woke { at, msg });
         drop(woke);
         let spin = self.thinking_activity.then_some(0);
         self.thinking(chat, thread, &thinking_line(spin, THINKING_WORDS[0], None));
@@ -4274,37 +4332,14 @@ impl TgBot {
         woke.iter().map(|(k, t)| (*k, *t)).collect()
     }
 
-    /// The run woken by `w` in `chat` ended
-    /// without sending it a message (editing a card does not count), so the
-    /// status line would just vanish: [`TRACE_TEXT`] instead, silently, in
-    /// reply to the owner's message ([`Woke::to`]). Recorded as a system
-    /// message; a failure is logged, never retried.
-    fn trace(&self, store: &dyn Axe, chat: i64, thread: Option<i64>, w: Woke) {
-        let mut p = json!({"chat_id": chat, "text": TRACE_TEXT, "disable_notification": true});
-        if let Some((tg, _)) = w.to {
-            p["reply_parameters"] = json!({"message_id": tg, "allow_sending_without_reply": true});
-        }
-        if let Some(t) = thread {
-            p["message_thread_id"] = json!(t);
-        }
-        let sent = match self.paced(store, chat, || self.api.call("sendMessage", &p)) {
-            Ok(s) => s,
-            Err(e) => return eprintln!("telegram: bot {}: trace: {e}", self.name()),
-        };
-        let to = w.to.map(|(_, id)| id);
-        let flags = json!({"system": true, "trace": true});
-        let r = record_out(
-            store,
-            &self.name(),
-            &sent,
-            "text",
-            TRACE_TEXT,
-            to,
-            json!([]),
-            flags,
-        );
-        if let Err(e) = r {
-            eprintln!("telegram: bot {}: record trace: {e:#}", self.name());
+    /// The run that took the owner's message `w` in `chat` ended without
+    /// sending it a message (editing a card does not count): the line's last
+    /// frame is [`READ_DONE`] (Telegram clears the draft after about 30 s),
+    /// so nothing goes into the chat history. After a press, nothing: the
+    /// card edit is the acknowledgement. Best effort, never retried.
+    fn read_done(&self, chat: i64, thread: Option<i64>, w: Woke) {
+        if w.msg.is_some() {
+            self.thinking(chat, thread, &html_escape(READ_DONE));
         }
     }
 
