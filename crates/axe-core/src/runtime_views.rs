@@ -932,18 +932,25 @@ mod tests {
     use serde_json::json;
 
     /// `axe runtimes list`: a runtime whose CLI the node lacks says so,
-    /// with how to install it (task 2734).
+    /// with why (task 2734); one installing says that; a ready one shows
+    /// its CLI's version (task 2735).
     #[test]
-    fn the_list_says_not_installed_with_the_install_pointer() {
+    fn the_list_says_not_installed_with_the_reason() {
         let v = json!({"runtimes": [
             {"name":"antigravity-1","harness":"antigravity","state":"not_installed",
              "never_logged_in":true,"in_use":0,"last_failure":null,
-             "install":"https://antigravity.google/docs/cli/install"}],
+             "install":"agy is not installed on the node"},
+            {"name":"codex-1","harness":"codex","state":"installing",
+             "never_logged_in":true,"in_use":0,"last_failure":null},
+            {"name":"claude-1","harness":"claude-code","state":"ok",
+             "in_use":0,"last_failure":null,"cli":{"version":"2.1.332"}}],
             "report_age_seconds": 1, "stale": false});
         assert_eq!(
             render(&v),
             "antigravity-1 (antigravity): not installed \
-             (install: https://antigravity.google/docs/cli/install), 0 live"
+             (agy is not installed on the node), 0 live\n\
+             codex-1 (codex): installing, 0 live\n\
+             claude-1 (claude-code): ok, cli 2.1.332, 0 live"
         );
     }
 

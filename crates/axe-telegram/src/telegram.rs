@@ -4758,25 +4758,24 @@ mod tests {
         }
 
         /// A harness whose CLI the node lacks (`agy` not on its PATH): its
-        /// runtime shows "not installed" with how to install it and no
-        /// login, and Add offers it no button (task 2734).
+        /// runtime shows "not installed" with why and Install, no login
+        /// (task 2734); Add offers Install <tool>, which installs it first,
+        /// and the install's card offers the login (task 2735).
         #[test]
-        fn a_harness_not_installed_offers_no_login() {
+        fn a_harness_not_installed_offers_install_then_login() {
             let c = Clock::new("Asia/Taipei", NOW);
-            let install = "https://antigravity.google/docs/cli/install";
+            let why = "agy is not installed on the node";
             let agy = json!({"name": "antigravity-1", "harness": "antigravity",
                              "agent": "antigravity", "state": "not_installed",
                              "healthy": false, "in_use": 0, "never_logged_in": true,
-                             "install": install});
+                             "install": why});
             let v = json!({"managed": true, "report_age_seconds": 3, "stale": false,
                            "runtimes": [rt("claude-1", "ok", None, 0), agy],
                            "not_installed": ["antigravity"]});
             let r = Routing::build(&v, &[], &[]);
             let (text, _) = runtimes_screen(&r, &c);
             assert!(
-                text.contains(&format!(
-                    "! Antigravity 1 is not installed on the node. Install: {install}"
-                )),
+                text.contains("! Antigravity 1 is not installed on the node: tap it to install."),
                 "{text}"
             );
             assert!(text.contains("Antigravity 1   not installed"), "{text}");
@@ -4786,36 +4785,81 @@ mod tests {
                 text.starts_with("Antigravity 1 · Antigravity\nNot installed."),
                 "{text}"
             );
+            assert!(text.contains(&format!("Why: {why}.")), "{text}");
             assert!(
-                text.contains(&format!("Install it on the node: {install}")),
+                text.contains("Install puts Antigravity 1.5.22 on the node"),
                 "{text}"
             );
-            assert_eq!(labels(&rows), [vec!["Remove…"], vec!["Back"]]);
+            assert_eq!(
+                labels(&rows),
+                [vec!["Install"], vec!["Remove…"], vec!["Back"]]
+            );
+            assert_eq!(data(&rows)[0], "rtinst:antigravity-1");
+            assert_eq!(
+                RuntimePress::parse("rtinst:antigravity-1"),
+                Some(RuntimePress::Install("antigravity-1"))
+            );
             let (text, rows) = add_screen(&r);
             assert_eq!(
                 text,
-                format!(
-                    "Add a runtime\nWhich one?\nAntigravity is not installed on the node. \
-                     Install: {install}"
-                )
+                "Add a runtime\nWhich one?\nAntigravity is not installed on the node: Install \
+                 Antigravity puts agy 1.5.22 there."
             );
             assert_eq!(
                 labels(&rows),
                 [
                     vec!["Claude", "Codex", "OpenCode"],
-                    vec!["Pi"],
+                    vec!["Pi", "Install Antigravity"],
                     vec!["Cancel"]
                 ]
             );
-            // No runtime yet: no login button for it either.
+            assert!(data(&rows).contains(&"rtadd:antigravity"));
+            let (text, rows) = installing_screen("antigravity");
+            assert!(
+                text.starts_with("Installing Antigravity 1.5.22 on the node…"),
+                "{text}"
+            );
+            assert_eq!(labels(&rows), [vec!["Back"]]);
+            // No runtime yet: Install, never a login, for it.
             let v = json!({"managed": true, "report_age_seconds": 3, "stale": false,
                            "runtimes": [], "not_installed": ["antigravity"]});
             let (text, rows) = runtimes_screen(&Routing::build(&v, &[], &[]), &c);
-            assert!(text.ends_with(&format!("Install: {install}")), "{text}");
             assert!(
-                !data(&rows).iter().any(|d| d.contains("antigravity")),
+                text.ends_with("Install Antigravity puts agy 1.5.22 there."),
+                "{text}"
+            );
+            assert!(
+                labels(&rows)
+                    .concat()
+                    .contains(&"Install Antigravity"),
                 "{rows:?}"
             );
+            // The install's cards: the login once it is in, Install again
+            // after a failure.
+            let ok = json!({"runtime": "antigravity-1", "harness": "antigravity",
+                            "state": "needs_login", "class": "installed", "message": "1.5.22"});
+            assert_eq!(
+                crate::runtime_views::alert_text(&ok, &r, Some("cos"), &c),
+                "Antigravity 1: Antigravity 1.5.22 is installed on the node.\nLog in to use it."
+            );
+            let (b, state_card) = card_buttons(&ok, &r);
+            assert_eq!(
+                b,
+                [
+                    ("Log in".to_string(), "rtlogin:antigravity-1".to_string()),
+                    ("Done".to_string(), "rtdone".to_string())
+                ]
+            );
+            assert!(!state_card);
+            let failed = json!({"runtime": "antigravity-1", "harness": "antigravity",
+                                "state": "needs_login", "class": "install_failed",
+                                "message": "download https://x: Connection refused"});
+            assert_eq!(
+                crate::runtime_views::alert_text(&failed, &r, Some("cos"), &c),
+                "Antigravity 1: Antigravity could not be installed on the node.\nWhy: download \
+                 https://x: Connection refused\nIt stays not installed; tap Install to try again."
+            );
+            assert_eq!(card_buttons(&failed, &r).0[0].1, "rtinst:antigravity-1");
         }
 
         #[test]

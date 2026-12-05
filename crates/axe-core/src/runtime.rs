@@ -1083,7 +1083,7 @@ impl Runtime {
             .map(|h| h.install())
             .filter(|i| !i.is_empty())
         {
-            t.push_str(&format!("; install: {i}"));
+            t.push_str(&format!("; {i}"));
         }
         anyhow::anyhow!(t)
     }
@@ -1571,18 +1571,17 @@ impl Registry {
     }
 
     /// `Antigravity is not installed on this node (agy is not on its
-    /// PATH). Install: <pointer>`.
+    /// PATH).`: a CLI the node does not install itself (no [`Clis`], or an
+    /// agent running another program).
+    ///
+    /// [`Clis`]: crate::harness_cli::Clis
     fn not_installed_text(&self, harness: &str, agent: &str) -> String {
         let h = crate::harness::get(harness);
         let program = self.programs.get(agent).map_or("", |(_, p)| p.as_str());
-        let mut t = format!(
+        format!(
             "{} is not installed on this node ({program} is not on its PATH).",
             h.map_or(harness, |h| h.display)
-        );
-        if let Some(i) = h.map(|h| h.install()).filter(|i| !i.is_empty()) {
-            t.push_str(&format!(" Install: {i}"));
-        }
-        t
+        )
     }
 
     /// Installs the pinned CLI of `target` (a runtime, or a harness) in the
@@ -2948,7 +2947,10 @@ exit 2
         let rt = &hb["list"][0];
         assert_eq!(rt["state"], NOT_INSTALLED);
         assert_eq!(rt["healthy"], false);
-        assert_eq!(rt["install"], "https://antigravity.google/docs/cli/install");
+        assert_eq!(
+            rt["install"],
+            "Antigravity is not installed on this node (agy is not on its PATH)."
+        );
         // Every built-in harness's CLI is missing from this PATH.
         assert_eq!(
             hb["not_installed"],
@@ -2960,13 +2962,7 @@ exit 2
         let e = reg.create(&cfg, "antigravity").unwrap_err().to_string();
         assert_eq!(
             e,
-            "Antigravity is not installed on this node (agy is not on its PATH). \
-             Install: https://antigravity.google/docs/cli/install"
-        );
-        let e = reg.create(&cfg, "pi").unwrap_err().to_string();
-        assert!(
-            e.ends_with("Install: npm install -g @earendil-works/pi-coding-agent@1.7.0"),
-            "{e}"
+            "Antigravity is not installed on this node (agy is not on its PATH)."
         );
         let e = reg
             .get("antigravity-1")
@@ -2992,6 +2988,88 @@ exit 2
             .unwrap()
             .contains(&json!("antigravity")));
         assert_eq!(reg.create(&cfg, "antigravity").unwrap(), "antigravity-2");
+    }
+
+    /// The node's own installs (task 2735): a runtime whose CLI is missing
+    /// is installed at the pinned version in the background (`installing`,
+    /// then its card offers the login); a failed install stays
+    /// `not_installed` with the reason, and Install tries again.
+    #[test]
+    fn the_node_installs_a_missing_cli_and_cards_the_outcome() {
+        use crate::harness_cli::{write_script, Clis, Store};
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let rd = dir.join("runtimes/claude-1");
+        std::fs::create_dir_all(&rd).unwrap();
+        std::fs::write(rd.join("runtime.toml"), "harness = \"claude-code\"\n").unwrap();
+        std::fs::write(rd.join("state.json"), r#"{"state":"needs_login"}"#).unwrap();
+        let cfg = Config::parse(&format!(
+            "[runtimes]\ndir = \"{}\"\n",
+            dir.join("runtimes").display()
+        ))
+        .unwrap();
+        // npm fails until the registry comes back.
+        let npm = dir.join("npm");
+        let flag = dir.join("online");
+        write_script(
+            &npm,
+            &format!(
+                r#"#!/bin/sh
+[ -e "{flag}" ] || {{ echo "npm error network request failed, reason: getaddrinfo ENOTFOUND" >&2; exit 1; }}
+mkdir -p "$4/bin"; printf '#!/bin/sh\necho "2.1.332 (Claude Code)"\n' > "$4/bin/claude"; chmod 755 "$4/bin/claude"
+"#,
+                flag = flag.display()
+            ),
+        );
+        let mut store = Store::new(dir.join("clis"));
+        store.npm = npm.into();
+        let path = store.bin_dir();
+        let clis = Clis::with_path(store, &path);
+        let mut reg = Registry::load(&cfg).unwrap().with_clis(clis);
+        let until = |reg: &mut Registry, class: &str| -> Alert {
+            let started = Instant::now();
+            loop {
+                if let Some(a) = reg.tick(unix_now()).into_iter().find(|a| a.class == class) {
+                    return a;
+                }
+                assert!(
+                    started.elapsed() < Duration::from_secs(20),
+                    "no {class} card"
+                );
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let a = until(&mut reg, INSTALL_FAILED);
+        assert_eq!(a.runtime, "claude-1");
+        assert!(a.message.contains("ENOTFOUND"), "{}", a.message);
+        let hb = reg.heartbeat(|_| 0, unix_now());
+        assert_eq!(hb["list"][0]["state"], NOT_INSTALLED);
+        assert!(hb["list"][0]["install"]
+            .as_str()
+            .unwrap()
+            .contains("ENOTFOUND"));
+        assert_eq!(hb["clis"]["claude-code"]["state"], "missing");
+        // Not retried by itself.
+        assert!(reg.tick(unix_now()).is_empty());
+        assert_eq!(
+            reg.heartbeat(|_| 0, unix_now())["list"][0]["state"],
+            NOT_INSTALLED
+        );
+        // Install (the card's button) once the network is back.
+        std::fs::write(&flag, "").unwrap();
+        let v = reg.install("claude-1").unwrap();
+        assert_eq!(v["harness"], "claude-code");
+        assert_eq!(v["version"], "2.1.332");
+        let a = until(&mut reg, INSTALLED);
+        assert_eq!(
+            (a.runtime.as_str(), a.state.as_str(), a.message.as_str()),
+            ("claude-1", NEEDS_LOGIN, "2.1.332")
+        );
+        let hb = reg.heartbeat(|_| 0, unix_now());
+        assert_eq!(hb["list"][0]["state"], NEEDS_LOGIN);
+        assert_eq!(hb["list"][0]["cli"]["version"], "2.1.332");
+        assert_eq!(hb["list"][0]["cli"]["managed"], true);
+        assert_eq!(hb["clis"]["claude-code"]["last"]["to"], "2.1.332");
     }
 
     /// An Antigravity runtime from Add: its own home as `HOME` (the CLI
@@ -3855,7 +3933,10 @@ exit 2
         let home = dir.join("claude-2/home");
         assert_eq!(
             two.env().0,
-            vec![("CLAUDE_CONFIG_DIR", home.display().to_string())]
+            vec![
+                ("DISABLE_AUTOUPDATER", "1".to_string()),
+                ("CLAUDE_CONFIG_DIR", home.display().to_string())
+            ]
         );
         assert_eq!(
             std::fs::metadata(&home).unwrap().permissions().mode() & 0o777,

@@ -769,7 +769,7 @@ impl Harness {
     /// How its CLI gets installed, for people: the node installs it.
     pub fn install(&self) -> String {
         format!(
-            "Install in /runtimes or `axe runtimes install {}` (axe installs {} {})",
+            "tap Install in /runtimes or run `axe runtimes install {}` (the node installs {} {})",
             self.name, self.bin, self.cli.min
         )
     }
