@@ -49,3 +49,12 @@ nothing but what axe generates (`housekeeping.rs`; `axe housekeeping
 --dry-run` prints each decision). Bot run folders stay. Run logs and the
 runtimes' session transcripts go past `[housekeeping.logs]` `max_age`
 (default 30 days) or `max_size`, even with housekeeping off (`retention.rs`).
+
+**Run temp folder.** Every task, pre-check and bot run gets its own temp
+folder, `.tmp` (0700) in its run folder, as `TMPDIR`, `TMP` and `TEMP`, so
+runs on one node never share scratch files through `/tmp`
+(`run_workspace::scratch_dir`); the `run_start` event records it as
+`tmpdir`. A task keeps its folder across runs and it goes with the run
+folder; a bot's starts empty on every run. Services keep the node's
+environment. The bot protocol tells bots to write scratch files there, or to
+pipe text in (`--notes-file -`, `--detail-file -` read stdin).

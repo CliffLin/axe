@@ -19,7 +19,7 @@ out="$BOTTEST_OUT"; run="$AXE_BOT_RUN"
 printf '%s' "$7" > "$out/prompt-$run"
 cp "$4" "$out/system-$run"; cp "$6" "$out/settings-$run"
 printf '%s %s\n' "$1" "$2" > "$out/mode-$run"
-env | grep '^AXE_' | sort > "$out/env-$run"
+env | grep -E '^(AXE_|TMPDIR=|TMP=|TEMP=)' | sort > "$out/env-$run"
 pwd > "$out/pwd-$run"
 hold() { while [ -e "$out/$1" ]; do sleep 0.05; done; }
 case "$BOTTEST_MODE" in
@@ -1953,6 +1953,27 @@ fn bot_cli_round_trip() {
         rig.srv.ok(&["bot", "show", "b", "--notes"]),
         "commitments: none\n"
     );
+    // `-` reads the notes from stdin, no scratch file needed.
+    let mut child = rig
+        .srv
+        .cli(&["bot", "set", "b", "--notes-file", "-", "--why", "pipe"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"from stdin\n").unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(rig.srv.ok(&["bot", "show", "b", "--notes"]), "from stdin\n");
+    std::fs::write(&notes, "commitments: none\n").unwrap();
+    rig.srv.ok(&[
+        "bot",
+        "set",
+        "b",
+        "--notes-file",
+        notes.to_str().unwrap(),
+        "--why",
+        "back",
+    ]);
     // Notes over the cap are refused, pointing at the archive; the archive
     // verb appends dated entries to the bot's store doc.
     std::fs::write(&notes, "n".repeat(bot::NOTES_CAP + 1)).unwrap();
@@ -2421,6 +2442,7 @@ const PINNED_BOT_FOLDER: &str = r#".agents/
 .agents/skills -> ../skills
 .claude/
 .claude/skills -> ../skills
+.tmp/
 AGENTS.md:
 # Bot b: run folder
 
@@ -2639,14 +2661,29 @@ fn bot_with_repos_runs_in_a_run_folder_and_keeps_it_when_the_list_is_cleared() {
         "{docs}"
     );
 
-    // The next run reuses the worktrees; a file left there survives.
+    // Its own temp folder, never the node's shared /tmp.
+    let tmp = run.join(".tmp");
+    for var in ["TMPDIR", "TMP", "TEMP"] {
+        assert!(
+            env.lines().any(|l| l == format!("{var}={}", tmp.display())),
+            "{var} in {env}"
+        );
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(&tmp).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+
+    // The next run reuses the worktrees; a file left there survives, while
+    // the temp folder starts empty.
     std::fs::write(run.join("repos/one/scratch.txt"), "keep").unwrap();
+    std::fs::write(tmp.join("n.md"), "old").unwrap();
     rig.srv
         .ok(&["bot", "wake", "b", "--now", "--note", "again"]);
     let out = rig.dispatcher(true, "exit0").wait();
     assert!(out.status.success(), "{out:?}");
     assert_eq!(rig.file("pwd-2").trim(), run.display().to_string());
     assert!(run.join("repos/one/scratch.txt").is_file());
+    assert!(tmp.is_dir() && !tmp.join("n.md").exists());
 
     // Renamed: the same run folder, worktrees and branch; the new name in it,
     // and the skill attached to the bot moved along.
@@ -2728,6 +2765,14 @@ fn bot_and_task_without_repos_run_in_run_folders_with_no_project_checkout() {
     );
     assert!(task_run.join("AGENTS.md").is_file());
     assert!(!log.contains("worktree base"), "{log}");
+    // The task's own temp folder, apart from the bot's.
+    let full = rig.srv.ok(&["task", "log", "1", "--full"]);
+    let tmp = task_run.join(".tmp");
+    assert!(
+        full.contains(&format!("\"tmpdir\":\"{}\"", tmp.display())),
+        "{full}"
+    );
+    assert!(tmp.is_dir());
 }
 
 #[test]
@@ -3190,7 +3235,9 @@ fn local_bot_workspace_matches_its_run_folder_and_writes_its_system_prompt() {
     let out = rig.dispatcher(true, "exit0").wait();
     assert!(out.status.success(), "{out:?}");
     let run = base.join("ws/.runs/bot-b");
-    let ran = files(&run);
+    let mut ran = files(&run);
+    // The run's own temp folder is the node's, not the layout's.
+    assert!(ran.remove(".tmp").is_some());
     // The run's worktrees hold the bot's branch; free it for the local copy.
     for repo in ["one", "two"] {
         let out = std::process::Command::new("git")
@@ -3239,7 +3286,6 @@ fn local_bot_workspace_matches_its_run_folder_and_writes_its_system_prompt() {
     // differ.
     let agents = local.remove("AGENTS.md").unwrap().unwrap();
     let docs = local.remove("docs/index.md").unwrap().unwrap();
-    let mut ran = ran;
     let ran_agents = ran.remove("AGENTS.md").unwrap().unwrap();
     let ran_docs = ran.remove("docs/index.md").unwrap().unwrap();
     assert_eq!(local, ran);

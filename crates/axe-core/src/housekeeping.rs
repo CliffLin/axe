@@ -462,13 +462,15 @@ fn candidates(root: &Path) -> Result<Vec<Candidate>> {
     Ok(out)
 }
 
-/// Entries of a run folder that axe generates (`run_workspace.rs`, and the
-/// sealed form `.secrets` folder, `sealed::secrets_dir`); anything else is the
-/// task's own and keeps the folder.
-const RUN_GENERATED: [&str; 7] = [
+/// Entries of a run folder that axe generates (`run_workspace.rs`, its
+/// `.tmp` scratch folder, and the sealed form `.secrets` folder,
+/// `sealed::secrets_dir`); anything else is the task's own and keeps the
+/// folder.
+const RUN_GENERATED: [&str; 8] = [
     ".agents",
     ".claude",
     ".secrets",
+    ".tmp",
     "AGENTS.md",
     "docs",
     "repos",

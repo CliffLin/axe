@@ -1790,6 +1790,13 @@ impl Dispatcher {
         env.push(("AXE_SECRETS_DIR", secrets.display().to_string()));
         let secret_env = crate::sealed::launch_env(&secrets);
         env.extend(secret_env.iter().map(|(k, v)| (k.as_str(), v.clone())));
+        // Its own temp folder, never the node's shared /tmp.
+        let tmp = crate::run_workspace::scratch_dir(
+            &self.cfg.run_root(),
+            &format!("task-{}", task.id),
+            false,
+        )?;
+        env.extend(crate::run_workspace::scratch_env(&tmp));
         let mut remove = vec!["AXE_WORKTREE"];
         remove.extend(unset);
         let mut command = agent_proc::command(&argv, &cwd, &remove, &env, log)?;
@@ -1800,7 +1807,7 @@ impl Dispatcher {
             session_id: id.clone(),
             resume_count,
         });
-        let mut body = json!({"mode":mode,"agent":agent_name,"rule":pick.rule,"session_id":session_id,"log":log_path,"prompt_file":prompt_path,"cmd":logged_cmd,"worktree":cwd,"repos_cloned":repos_cloned});
+        let mut body = json!({"mode":mode,"agent":agent_name,"rule":pick.rule,"session_id":session_id,"log":log_path,"prompt_file":prompt_path,"cmd":logged_cmd,"worktree":cwd,"tmpdir":tmp,"repos_cloned":repos_cloned});
         if let Some(u) = with {
             body["use"] = json!(u.to_string());
         }

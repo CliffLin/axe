@@ -109,6 +109,7 @@ holder (its task or bot) is told (`admission.rs` `check_window`,
 hold and drain only then.
 
 **Agent environment.** Sessions get `AXE_ACTOR=agent`, `AXE_SESSION`,
-`AXE_TASK`, `AXE_SERVER`, `AXE_WORKTREE` and OpenTelemetry resource
-attributes tagging the task, project, agent and run (`[otel]`). The token
+`AXE_TASK`, `AXE_SERVER`, `AXE_WORKTREE`, `TMPDIR` (`TMP`, `TEMP`: the
+run's own temp folder, [Run workspaces](run-workspaces.md)) and OpenTelemetry
+resource attributes tagging the task, project, agent and run (`[otel]`). The token
 reaches them through the inherited token file, not the environment.

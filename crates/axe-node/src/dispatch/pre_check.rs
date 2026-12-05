@@ -100,6 +100,12 @@ impl Dispatcher {
         env.push(("AXE_SECRETS_DIR", secrets.display().to_string()));
         let secret_env = crate::sealed::launch_env(&secrets);
         env.extend(secret_env.iter().map(|(k, v)| (k.as_str(), v.clone())));
+        let tmp = crate::run_workspace::scratch_dir(
+            &self.cfg.run_root(),
+            &format!("task-{}", task.id),
+            false,
+        )?;
+        env.extend(crate::run_workspace::scratch_env(&tmp));
         let argv = ["sh".to_string(), "-c".to_string(), cmd.to_string()];
         let child = agent_proc::command(&argv, &cwd, &["AXE_WORKTREE"], &env, log)?
             .spawn()
