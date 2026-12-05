@@ -541,20 +541,22 @@ impl Dispatcher {
         let exe = exe.strip_suffix(" (deleted)").unwrap_or(&exe);
         std::fs::write(&settings_file, bot::settings_json(exe))
             .with_context(|| format!("write {}", settings_file.display()))?;
-        // A CLI whose hooks run in its own process (OpenCode): the adapter
-        // calling `axe bot inbox`, written next to the settings.
+        // A CLI that does not read the hook settings above (OpenCode, Pi,
+        // Antigravity): its inbox hook adapter, next to the settings or in
+        // the run folder.
         let mut hook_plugin = String::new();
         let plugin = crate::harness::get(&rt.harness).map(|h| h.hook_plugin);
-        if let Some((files, named)) = plugin.and_then(|k| bot::hook_plugin(k, exe)) {
-            for (rel, body) in files {
-                let path = dir.join(rel);
+        if let Some(p) = plugin.and_then(|k| bot::hook_plugin(k, exe)) {
+            let base = if p.in_run_folder { &cwd } else { &dir };
+            for (rel, body) in p.files {
+                let path = base.join(rel);
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent)
                         .with_context(|| format!("create {}", parent.display()))?;
                 }
                 std::fs::write(&path, body).with_context(|| format!("write {}", path.display()))?;
             }
-            hook_plugin = dir.join(named).display().to_string();
+            hook_plugin = base.join(p.named).display().to_string();
         }
 
         // A CLI that reads a bot's system prompt from an agent file

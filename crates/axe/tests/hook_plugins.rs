@@ -120,3 +120,31 @@ fn a_pi_bot_run_loads_the_inbox_extension() {
     }
     assert!(source.contains(r#""--format", "text""#), "{source}");
 }
+
+/// An Antigravity bot run gets the inbox hooks as workspace hooks,
+/// `.agents/hooks.json` in its run folder (so task runs on the same
+/// runtime home get none): `PreToolUse`, `PreInvocation` and `Stop`, each
+/// this axe binary with `--format agy`.
+#[test]
+fn an_antigravity_bot_run_gets_workspace_hooks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let _srv = rig(dir, "antigravity", "antigravity");
+    let hooks: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.join("ws/.runs/bot-b/.agents/hooks.json")).unwrap(),
+    )
+    .unwrap();
+    let axe = env!("CARGO_BIN_EXE_axe");
+    let cmd = |kind: &str| {
+        json!({"type":"command","timeout":30,
+            "command":format!("'{axe}' bot inbox --take --hook {kind} --format agy")})
+    };
+    assert_eq!(
+        hooks,
+        json!({"axe-inbox":{
+            "PreToolUse":[{"matcher":"*","hooks":[cmd("pre-tool")]}],
+            "PreInvocation":[cmd("post-tool")],
+            "Stop":[cmd("stop")],
+        }})
+    );
+}

@@ -177,7 +177,10 @@ Every launch sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` (axe pins the version)
 and `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` (undocumented: the login is a file
 in that home, never the user's desktop keyring; `Harness::cli_env`). A bot's
 system prompt is a custom agent, `.gemini/config/agents/axe-<bot>/agent.md` in
-the runtime's home, run with `--agent axe-<bot>` (`Harness::bot_agent_file`).
+the runtime's home, run with `--agent axe-<bot>` (`Harness::bot_agent_file`),
+and its inbox hooks (owner messages mid-run, see [bots](../primitives/bot.md))
+are workspace hooks, `.agents/hooks.json` in the bot's run folder
+(`Harness::hook_plugin`).
 A rule's model goes in as `--model` (`antigravity:gemini-4-neon-high`, the
 names `agy models` lists) and its effort as `--effort`. Usage is each
 `agent_response` step's tokens (the `result` total runs across resumes),

@@ -162,7 +162,13 @@ history moves to a per-bot store doc, `bots/<home>/notes-archive.md`
   adapter as an extension loaded with `-e` (`hook_plugins/pi.js`): a
   `tool_call` block, a `steer` user message after each tool (drained before
   the next request), and a message plus `continue` from
-  `agent_before_settle`. Hooks skip a voice
+  `agent_before_settle`. Antigravity reads Claude-like hooks from
+  `.agents/hooks.json` in the workspace (written into the bot's run folder,
+  so task runs on the same runtime home get none; `bot::agy_hooks_json`) and
+  fires them under `-p` (verified on agy 1.5.22): `PreToolUse` deny with the
+  reason, `PreInvocation` `injectSteps` user message before each model call,
+  `Stop` `continue` (its `continuationActive` is passed as
+  `stop_hook_active`), via `--format agy`. Hooks skip a voice
   message until it has a transcript; the node transcribes the voice messages
   queued for its live runs on arrival (`bot::queued_voices`,
   `Dispatcher::poll_queued_voices`, one worker at a time, still on the node:
