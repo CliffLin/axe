@@ -22,6 +22,28 @@ characters, and a turning braille spinner before the word); see
 `axe config` validates and prints the resolved file, including the built-in
 agents.
 
+`[server] domain` gives the server one host model (`crates/axe-core/src/hosts.rs`):
+the portal, API and sign-in answer on the domain `D`, signed blob links on
+`b{host_sep}D`, and any other `Host` gets 404, except `/healthz` and
+`/metrics` (probes and scrapers that reach the server by address) and
+loopback hosts (`127.0.0.1`, `::1`, `localhost`: a node or CLI on the same
+machine). `host_sep` is `"."` (default, `b.axe.example`) or `"-"`
+(`b-axe.example`, one label, so one wildcard certificate covers every host
+under the parent). `scheme` is `"http"` (default) or `"https"`, how browsers
+reach `D` even when TLS ends in front of the server; with `"https"` the
+session cookie is `__Host-axe_read` (`Secure`, host-only) and session writes
+need an `https://D` origin. `[blobs] public_url` and `link_url` derive from
+these (`{scheme}://D`, `{scheme}://b{host_sep}D`) and must not be set to
+anything else. Without `domain`, every host is the portal and the two URLs
+are read as written.
+
+```toml
+[server]
+domain = "axe.example"
+# host_sep = "-"
+# scheme = "https"
+```
+
 Each harness row (`crates/axe-core/src/harness.rs`) owns its launch and
 resume commands and session mode and gives a built-in agent: `claude`
 (Claude Code), `codex` (Codex), `antigravity` (Antigravity), `opencode`
