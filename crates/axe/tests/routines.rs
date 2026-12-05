@@ -21,6 +21,7 @@ fn template() -> Template {
         model: None,
         effort: None,
         skills: None,
+        uses: None,
     }
 }
 fn at(s: &str) -> i64 {
@@ -180,7 +181,7 @@ fn migration_preserves_all_existing_rows() {
     assert_eq!(
         c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
             .unwrap(),
-        26
+        27
     );
     assert_eq!(
         c.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
@@ -283,6 +284,14 @@ fn template_sets_owner_repos_and_labels() {
         },
         Template {
             labels: vec!["".into()],
+            ..template()
+        },
+        Template {
+            uses: Some(vec!["claude".into()]),
+            ..template()
+        },
+        Template {
+            uses: Some(vec![]),
             ..template()
         },
     ] {

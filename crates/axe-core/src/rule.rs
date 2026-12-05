@@ -300,6 +300,23 @@ impl fmt::Display for Use {
     }
 }
 
+/// A `use` list as one string, `codex:gpt-5:high,claude-code` (entries hold
+/// no comma): how a task's `use` event stores it.
+pub fn join_uses(uses: &[Use]) -> String {
+    uses.iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+/// Parses `use` entries as `--use` takes them; at least one.
+pub fn parse_uses<S: AsRef<str>>(entries: &[S]) -> Result<Vec<Use>> {
+    if entries.is_empty() {
+        bail!("a use list needs at least one entry");
+    }
+    entries.iter().map(|e| e.as_ref().parse()).collect()
+}
+
 /// A rule as written: what it matches, its `use` list and its priority.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

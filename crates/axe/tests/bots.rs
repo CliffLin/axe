@@ -1681,6 +1681,7 @@ fn hook_context_is_capped() {
         delivered_via: Some("hook".into()),
         redelivered: false,
         message: None,
+        uses: None,
     };
     let inbox = bot::Inbox {
         wakes: vec![w],

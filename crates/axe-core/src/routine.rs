@@ -102,6 +102,11 @@ pub struct Template {
     /// the attached ones. Omitted: all; `[]`: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skills: Option<Vec<String>>,
+    /// The `use` list (`HARNESS[:MODEL[:EFFORT]]` entries, as `axe rule add
+    /// --use`) of the tasks it creates: the rule resolver's use layer for
+    /// those tasks unless a task sets its own ([`occurrence_uses`]).
+    #[serde(rename = "use", default, skip_serializing_if = "Option::is_none")]
+    pub uses: Option<Vec<String>>,
 }
 /// Most bytes in a routine's `pre_check` command.
 pub const PRE_CHECK_MAX: usize = 4096;
@@ -160,6 +165,9 @@ impl Template {
         }
         if let Some(s) = &self.skills {
             db::names("skill", s)?;
+        }
+        if let Some(u) = &self.uses {
+            crate::rule::parse_uses(u).context("use")?;
         }
         self.next(now)
     }
@@ -360,6 +368,7 @@ fn occurrence(
             owner: t.owner.clone(),
             repos: t.repos.clone(),
             labels: t.labels.clone(),
+            uses: None,
         },
         Some(&format!("routine={} occurrence={identity}", r.id)),
         &|task| {
@@ -477,6 +486,27 @@ pub fn profile(conn: &Connection, task: i64) -> Result<Option<Profile>> {
         effort: t.effort,
         skills: t.skills,
     }))
+}
+/// The routine and `use` list of the routine occurrence that created
+/// `task`, when its snapshot sets one.
+pub fn occurrence_uses(
+    conn: &Connection,
+    task: i64,
+) -> Result<Option<(i64, Vec<crate::rule::Use>)>> {
+    let row: Option<(i64, String)> = conn
+        .query_row(
+            "SELECT routine_id, snapshot FROM routine_occurrences WHERE task_id=?1",
+            [task],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((id, raw)) = row else {
+        return Ok(None);
+    };
+    let t: Template = serde_json::from_str(&raw).context("routine snapshot")?;
+    t.uses
+        .map(|u| Ok((id, crate::rule::parse_uses(&u)?)))
+        .transpose()
 }
 pub fn events(conn: &Connection, id: i64, before: i64) -> Result<Vec<Value>> {
     get(conn, id)?;

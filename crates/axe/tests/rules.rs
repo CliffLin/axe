@@ -388,3 +388,109 @@ fn edits_are_logged_with_their_actor() {
     let text = s.ok(&["rule", "log"]);
     assert!(text.contains(&format!("removed rule {id}")), "{text}");
 }
+
+/// A `use` list stored on a task or its routine is the most specific input
+/// of the same resolver: its entries are walked first, the matched rule's
+/// stay as fallbacks, runs record the source, and `axe rule explain` shows it.
+#[test]
+fn task_and_routine_use_lists_go_first_with_rule_fallbacks() {
+    let d = tempfile::tempdir().unwrap();
+    // Only a claude-code agent: a codex entry falls through to the next.
+    let toml = r#"
+[agents.claude]
+cmd = ["sh", "-c", "\"$AXE_BIN\" task set \"$AXE_TASK\" --state done", "sh", "{prompt}"]
+harness = "claude-code"
+"#;
+    let cfg = config(d.path(), &["x"], toml);
+    let s = Server::start_with(d.path(), &cfg, Some(TOKEN), &[], &[]);
+    s.ok(&["rule", "add", "--default", "--use", "claude-code:opus"]);
+
+    let own = add(
+        &s,
+        &[
+            "--project",
+            "x",
+            "--use",
+            "codex:gpt-5",
+            "--use",
+            "claude-code:sonnet:low",
+        ],
+    );
+    let out_of_use = add(&s, &["--project", "x", "--use", "codex:gpt-5:high"]);
+    let cleared = add(&s, &["--project", "x", "--use", "claude-code::max"]);
+    s.ok(&["task", "set", &cleared.to_string(), "--no-use"]);
+    assert!(!s
+        .run(&[
+            "task",
+            "add",
+            "--title",
+            "t",
+            "--project",
+            "x",
+            "--use",
+            "claude"
+        ])
+        .status
+        .success());
+
+    let explain = s.ok(&["rule", "explain", "--task", &out_of_use.to_string()]);
+    assert!(
+        explain.contains("use layer: task use (codex:gpt-5:high)")
+            && explain.contains("rule: rule:1 (default)")
+            && explain.contains("use: codex:gpt-5:high, claude-code:opus"),
+        "{explain}"
+    );
+    let explain = s.ok(&["rule", "explain", "--task", &cleared.to_string()]);
+    assert!(!explain.contains("use layer"), "{explain}");
+
+    // A routine's list reaches the tasks it creates, unless a task sets its own.
+    let tpl = d.path().join("routine.json");
+    std::fs::write(
+        &tpl,
+        r#"{"name":"r","project":"x","cron":"0 9 * * *","title":"rt","detail":"d"}"#,
+    )
+    .unwrap();
+    let r: Value = serde_json::from_str(&s.ok(&[
+        "routine",
+        "add",
+        "--file",
+        tpl.to_str().unwrap(),
+        "--use",
+        "claude-code::max",
+    ]))
+    .unwrap();
+    let rid = r["id"].as_i64().unwrap().to_string();
+    assert_eq!(r["use"], serde_json::json!(["claude-code::max"]));
+    let v: Value =
+        serde_json::from_str(&s.ok(&["routine", "trigger", &rid, "--key", "k"])).unwrap();
+    let routine_task = v["task_id"].as_i64().unwrap();
+    let explain = s.ok(&["rule", "explain", "--task", &routine_task.to_string()]);
+    assert!(
+        explain.contains(&format!("use layer: routine {rid} use (claude-code::max)")),
+        "{explain}"
+    );
+
+    dispatch_once(&s);
+    let run = |id: i64| starts(&s, id)[0].clone();
+    assert_eq!(run(own)["use"], "claude-code:sonnet:low");
+    assert_eq!(
+        run(own)["rule"],
+        "task use (codex:gpt-5, claude-code:sonnet:low) > rule:1 (default)"
+    );
+    // Its only entry has no runtime: the rule's entry runs it.
+    assert_eq!(run(out_of_use)["use"], "claude-code:opus");
+    assert_eq!(run(cleared)["use"], "claude-code:opus");
+    assert_eq!(run(routine_task)["use"], "claude-code::max");
+    let c = db::open(&s.db).unwrap();
+    for id in [own, out_of_use, cleared, routine_task] {
+        assert_eq!(db::get_task(&c, id).unwrap().state, "done", "task {id}");
+    }
+    // The task log records the list like workload and goal.
+    let kinds: Vec<_> = db::events(&c, cleared)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.kind == "use")
+        .map(|e| e.to_value)
+        .collect();
+    assert_eq!(kinds, [Some("claude-code::max".to_string()), None]);
+}

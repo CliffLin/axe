@@ -1101,6 +1101,10 @@ pub struct WakeRequest {
     pub note: String,
     pub key: Option<String>,
     pub goal: Option<String>,
+    /// The `use` list (`HARNESS[:MODEL[:EFFORT]]` entries) of the run that
+    /// takes this wake ([`next_wake_uses`]).
+    #[serde(rename = "use", default)]
+    pub uses: Option<Vec<String>>,
 }
 
 /// Parses `w` and schedules its wake ([`add_wake`]); returns its id and due
@@ -1128,7 +1132,16 @@ pub fn request_wake(
         Some(g) => crate::goal::label(&g.name, &w.note),
         None => w.note.clone(),
     };
-    add_wake(conn, actor, name, due, &note, w.key.as_deref(), now)
+    add_wake_using(
+        conn,
+        actor,
+        name,
+        due,
+        &note,
+        w.key.as_deref(),
+        w.uses.as_deref(),
+        now,
+    )
 }
 
 /// The id of bot `bot_id`'s latest event, 0 with none.
@@ -1173,9 +1186,26 @@ pub fn add_wake(
     key: Option<&str>,
     now: i64,
 ) -> Result<(i64, String)> {
+    add_wake_using(conn, actor, name, due, note, key, None, now)
+}
+
+/// [`add_wake`] with the `use` list the run taking it runs with
+/// ([`next_wake_uses`]).
+#[allow(clippy::too_many_arguments)]
+pub fn add_wake_using(
+    conn: &mut Connection,
+    actor: &Actor,
+    name: &str,
+    due: i64,
+    note: &str,
+    key: Option<&str>,
+    uses: Option<&[String]>,
+    now: i64,
+) -> Result<(i64, String)> {
     if note.trim().is_empty() {
         bail!("--note must not be empty");
     }
+    let uses = uses_json(uses)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let b = get(&tx, name)?;
     let key = match key {
@@ -1204,13 +1234,12 @@ pub fn add_wake(
         &ts(now),
         actor,
     )?;
-    event(
-        &tx,
-        b.id,
-        actor,
-        "wake",
-        &json!({"wake":id,"due_at":ts(due),"note":note}).to_string(),
-    )?;
+    set_wake_uses(&tx, id, uses.as_deref())?;
+    let mut body = json!({"wake":id,"due_at":ts(due),"note":note});
+    if let Some(u) = &uses {
+        body["use"] = serde_json::from_str(u)?;
+    }
+    event(&tx, b.id, actor, "wake", &body.to_string())?;
     tx.commit()?;
     Ok((id, ts(due)))
 }
@@ -1272,12 +1301,77 @@ pub fn cancel_wake(conn: &mut Connection, actor: &Actor, id: i64) -> Result<Wake
 }
 
 /// Changes to a queued wake ([`edit_wake`]): a new note, a new due time
-/// (`in_seconds` from now or `at`), or both.
+/// (`in_seconds` from now or `at`), a new `use` list (`[]` clears it), or
+/// any of them.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct WakeEdit {
     pub note: Option<String>,
     pub in_seconds: Option<i64>,
     pub at: Option<String>,
+    #[serde(rename = "use", default)]
+    pub uses: Option<Vec<String>>,
+}
+
+/// A `use` list as stored in `bot_wakes.uses` and `bot_schedules.uses`: a
+/// JSON array of validated `HARNESS[:MODEL[:EFFORT]]` strings; `None` or
+/// `[]`: none.
+pub(crate) fn uses_json(uses: Option<&[String]>) -> Result<Option<String>> {
+    match uses {
+        None | Some([]) => Ok(None),
+        Some(u) => {
+            let parsed = crate::rule::parse_uses(u)?;
+            let canon: Vec<String> = parsed.iter().map(ToString::to_string).collect();
+            Ok(Some(serde_json::to_string(&canon)?))
+        }
+    }
+}
+
+fn set_wake_uses(conn: &Connection, id: i64, uses: Option<&str>) -> Result<()> {
+    conn.execute(
+        "UPDATE bot_wakes SET uses=?1 WHERE id=?2",
+        params![uses, id],
+    )?;
+    Ok(())
+}
+
+/// Copies a schedule's `use` list to the wake it fired (`schedule::fire`).
+pub(crate) fn copy_schedule_uses(conn: &Connection, wake: i64, schedule: i64) -> Result<()> {
+    conn.execute(
+        "UPDATE bot_wakes SET uses=(SELECT uses FROM bot_schedules WHERE id=?2) WHERE id=?1",
+        params![wake, schedule],
+    )?;
+    Ok(())
+}
+
+/// Bot `bot_id`'s use layer (`runtime_config`): the `use` list of the first
+/// due, undelivered wake that carries one (by due time), so the run that
+/// takes it runs with it. Its source names the wake, and the schedule that
+/// fired it.
+pub fn next_wake_uses(
+    conn: &Connection,
+    bot_id: i64,
+    now: i64,
+) -> Result<Option<crate::runtime_config::UseLayer>> {
+    let row: Option<(i64, String, String)> = conn
+        .query_row(
+            "SELECT id, actor, uses FROM bot_wakes WHERE bot_id=?1 AND run_id IS NULL
+               AND due_at<=?2 AND uses IS NOT NULL ORDER BY due_at, id LIMIT 1",
+            params![bot_id, ts(now)],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((id, actor, raw)) = row else {
+        return Ok(None);
+    };
+    let entries: Vec<String> = serde_json::from_str(&raw).context("wake use")?;
+    let source = match actor.strip_prefix(crate::schedule::ACTOR_PREFIX) {
+        Some(s) => format!("schedule {s} (wake {id})"),
+        None => format!("wake {id}"),
+    };
+    Ok(Some(crate::runtime_config::UseLayer {
+        source,
+        uses: crate::rule::parse_uses(&entries)?,
+    }))
 }
 
 /// Edits queued wake `id`, one made by `axe bot wake` ([`add_wake`]);
@@ -1303,9 +1397,10 @@ pub fn edit_wake(
             bail!("--note must not be empty");
         }
     }
-    if due.is_none() && e.note.is_none() {
-        bail!("nothing to change: give --note, --in or --at");
+    if due.is_none() && e.note.is_none() && e.uses.is_none() {
+        bail!("nothing to change: give --note, --in, --at or --use");
     }
+    let uses = e.uses.as_deref().map(|u| uses_json(Some(u))).transpose()?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let (b, w, key) = queued_wake(&tx, actor, id)?;
     if !key.starts_with("wake:") {
@@ -1317,13 +1412,15 @@ pub fn edit_wake(
         "UPDATE bot_wakes SET body=?1, due_at=?2 WHERE id=?3",
         params![note, due, id],
     )?;
-    event(
-        &tx,
-        b.id,
-        actor,
-        "wake_edit",
-        &json!({"wake":id,"due_at":due,"note":note}).to_string(),
-    )?;
+    let mut body = json!({"wake":id,"due_at":due,"note":note});
+    if let Some(u) = &uses {
+        set_wake_uses(&tx, id, u.as_deref())?;
+        body["use"] = match u {
+            Some(u) => serde_json::from_str(u)?,
+            None => json!([]),
+        };
+    }
+    event(&tx, b.id, actor, "wake_edit", &body.to_string())?;
     let w = wakes_where(&tx, "w.id=?1", [id])?
         .pop()
         .with_context(|| format!("wake {id} not found"))?;
@@ -1551,13 +1648,18 @@ pub struct Wake {
     pub redelivered: bool,
     #[serde(default)]
     pub message: Option<Message>,
+    /// The `use` list of the run that takes it (`axe bot wake --use`, or its
+    /// schedule's).
+    #[serde(rename = "use", default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts", ts(optional))]
+    pub uses: Option<Vec<String>>,
 }
 
 fn wakes_where(conn: &Connection, clause: &str, p: impl rusqlite::Params) -> Result<Vec<Wake>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT w.id, w.kind, w.body, w.due_at, w.created_at, w.actor, w.run_id, w.delivered_via,
            w.redelivered, m.id, m.kind, m.text, m.reply_to, m.edit_of, m.attachments, m.flags, m.at,
-           t.text
+           t.text, w.uses
          FROM bot_wakes w LEFT JOIN bot_messages m ON m.id=w.message_ref
            LEFT JOIN bot_messages t ON t.id=m.reply_to AND t.bot_id=m.bot_id
          WHERE {clause} ORDER BY w.due_at, w.id"
@@ -1592,6 +1694,9 @@ fn wakes_where(conn: &Connection, clause: &str, p: impl rusqlite::Params) -> Res
                 }),
                 None => None,
             },
+            uses: r
+                .get::<_, Option<String>>(18)?
+                .and_then(|u| serde_json::from_str(&u).ok()),
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

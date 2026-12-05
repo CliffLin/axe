@@ -146,7 +146,12 @@ export type Message = { id: number, kind: string, text: string, reply_to: number
  */
 reply_text: string | null, edit_of: number | null, attachments: JsonValue, flags: JsonValue, at: string, };
 
-export type Wake = { id: number, kind: string, body: string, due_at: string, created_at: string, actor: string, run_id: number | null, delivered_via: string | null, redelivered: boolean, message: Message | null, };
+export type Wake = { id: number, kind: string, body: string, due_at: string, created_at: string, actor: string, run_id: number | null, delivered_via: string | null, redelivered: boolean, message: Message | null, 
+/**
+ * The `use` list of the run that takes it (`axe bot wake --use`, or its
+ * schedule's).
+ */
+use?: Array<string>, };
 
 export type BotRun = { id: number, bot: string, agent: string, mode: string, session_id: string | null, claim: string, started_at: string, ended_at: string | null, exit_code: number | null, stop_reason: string | null, log_path: string, current_activity: string | null, last_activity_at: string | null, live: boolean, dispatcher: string, };
 
@@ -303,7 +308,11 @@ export type BotSchedule = { id: number, name: string, cron: string, timezone: st
 /**
  * The goal each firing is labeled with (`[goal NAME]`).
  */
-goal: string | null, };
+goal: string | null, 
+/**
+ * The `use` list each firing's wake carries (`bot::next_wake_uses`).
+ */
+use?: Array<string>, };
 
 export type Goal = { id: number, name: string, project: string, state: string, intent: string, deadline: string | null, budget_cost_week: number | null, budget_attention_week: number | null, created_at: string, updated_at: string, 
 /**

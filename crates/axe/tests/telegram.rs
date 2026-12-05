@@ -2170,6 +2170,7 @@ fn owner_commands_are_handled_without_waking_the_bot() {
             cron: "0 9 * * 1".into(),
             timezone: "Asia/Taipei".into(),
             objective: "look".into(),
+            uses: None,
         };
         let t = axe::remote::epoch();
         axe::schedule::add(&mut conn, &axe::db::Actor::new("t"), "cos", &sched, "w", t).unwrap();

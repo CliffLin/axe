@@ -629,6 +629,7 @@ fn rename_keeps_id_cost_trajectory_and_links() {
         cron: "0 9 * * *".into(),
         timezone: "UTC".into(),
         objective: "check".into(),
+        uses: None,
     };
     axe::schedule::add_for_goal(&mut c, &human(), "a", &s, Some("g"), "w", t).unwrap();
     let later = goal::label("g", "later");

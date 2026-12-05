@@ -265,6 +265,46 @@ struct TaskCase {
 
 const TASK_CASES: &[TaskCase] = &[
     TaskCase {
+        name: "a task's use list goes first, over the rule",
+        rules: &[&["--default", "--use", "claude-code:opus"]],
+        health: &[],
+        task: &["--project", "a", "--use", "codex:gpt-5:high"],
+        want: Some((
+            "codex-1",
+            "task use (codex:gpt-5:high) > rule:1 (default)",
+            &["-m", "gpt-5", "-c", "model_reasoning_effort=\"high\""],
+        )),
+    },
+    TaskCase {
+        name: "a task's use list exhausted: the rule's entries are its fallbacks",
+        rules: &[&["--default", "--use", "claude-code:opus"]],
+        health: &[("codex-1", "limited"), ("codex-2", "limited")],
+        task: &["--project", "a", "--use", "codex:gpt-5:high"],
+        want: Some((
+            "claude-1",
+            "task use (codex:gpt-5:high) > rule:1 (default)",
+            &["--model", "opus"],
+        )),
+    },
+    TaskCase {
+        name: "a task pin keeps the runtime and takes the use list's model and effort",
+        rules: &[&["--default", "--use", "claude-code:opus"]],
+        health: &[],
+        task: &[
+            "--project",
+            "a",
+            "--agent",
+            "claude",
+            "--use",
+            "claude-code:sonnet:low",
+        ],
+        want: Some((
+            "claude-1",
+            "task agent",
+            &["--model", "sonnet", "--effort", "low"],
+        )),
+    },
+    TaskCase {
         name: "no rule: the node imports the built-in default, least-used runtime by name",
         rules: &[],
         health: &[],
@@ -1059,4 +1099,77 @@ harness = "opencode"
     );
     let state = std::fs::read_to_string(rig.dir().join("runtimes/opencode-1/state.json")).unwrap();
     assert!(!state.contains("model"), "{state}");
+}
+
+/// A wake's `use` list (`axe bot wake --use`) picks the harness of the run
+/// that takes it, over the bot's primary; with its runtimes down, the bot's
+/// rule entries are the fallbacks; a wake without one runs on the primary.
+#[test]
+fn a_wake_use_list_picks_the_bot_run_and_falls_back_to_its_rule() {
+    let rig = Rig::new();
+    rig.ok(&[
+        "rule",
+        "add",
+        "--match",
+        "bot=b",
+        "--use",
+        "claude-code:sonnet",
+    ]);
+    rig.add_bot("claude-1");
+    rig.dispatch_once();
+    assert_eq!(
+        rig.bot_pick().unwrap(),
+        (
+            "claude-1".into(),
+            "bot primary".into(),
+            vec!["--model".into(), "sonnet".into()]
+        )
+    );
+
+    rig.ok(&[
+        "bot",
+        "wake",
+        "b",
+        "--now",
+        "--note",
+        "x",
+        "--use",
+        "codex:gpt-5:high",
+    ]);
+    let explain = rig.ok(&["rule", "explain", "--bot", "b"]);
+    assert!(explain.contains("use layer: wake "), "{explain}");
+    assert!(!explain.contains("runtime: claude-1"), "{explain}");
+    rig.dispatch_once();
+    let (rt, rule, args) = rig.bot_pick().unwrap();
+    assert_eq!(rt, "codex-1");
+    assert!(
+        rule.contains("use (codex:gpt-5:high) > rule:1 (bot=b)"),
+        "{rule}"
+    );
+    assert_eq!(
+        args,
+        ["-m", "gpt-5", "-c", "model_reasoning_effort=\"high\""]
+    );
+
+    rig.health("codex-1", "limited");
+    rig.health("codex-2", "limited");
+    rig.ok(&[
+        "bot",
+        "wake",
+        "b",
+        "--now",
+        "--note",
+        "y",
+        "--use",
+        "codex:gpt-5:high",
+    ]);
+    rig.dispatch_once();
+    let (rt, rule, args) = rig.bot_pick().unwrap();
+    assert_eq!(rt, "claude-1");
+    assert!(rule.contains("> rule:1 (bot=b)"), "{rule}");
+    assert_eq!(args, ["--model", "sonnet"]);
+
+    rig.ok(&["bot", "wake", "b", "--now", "--note", "z"]);
+    rig.dispatch_once();
+    assert_eq!(rig.bot_pick().unwrap().1, "bot primary");
 }

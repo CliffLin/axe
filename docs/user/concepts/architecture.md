@@ -32,9 +32,20 @@ events and usage (`run_meta.rs`).
 **Selection rules.** One resolver, `runtime_config.rs`, merges a run's
 layers: the built-in default harness, the project (the node config's
 limits and the most specific stored rule, `axe rule add/list/rm/log`,
-`rule.rs`), the bot (its primary and backup) and the task (its `--agent`
-pin); the node only applies runtime health to the result (`Dispatcher::pick`).
-`axe rule explain --task N | --bot NAME` shows what a task or bot resolves to.
+`rule.rs`), the bot (its primary and backup), the use layer and the task
+(its `--agent` pin); the node only applies runtime health to the result
+(`Dispatcher::pick`). The use layer is a `use` list stored on the subject
+itself, the most specific match: a task's (`axe task add --use`), else its
+routine's (template `use`), or for a bot the first due wake carrying one
+(`axe bot wake --use`, or copied from its schedule's, `axe bot schedule add
+--use`). Its entries are walked first and the matched rule's (or the
+default harness) after them, so a down or missing runtime falls back down
+the same list with the same health handling and failover; it lifts a bot's
+primary and backup for that run, and a task's `--agent` pin still picks the
+runtime and takes the list's model and effort. Runs record it as their
+rule: `task use (codex:gpt-5) > rule:1 (default)`.
+`axe rule explain --task N | --bot NAME` shows what a task or bot resolves to,
+with the use layer's source.
 A rule matches workload, repo, goal, label (the project counts), bot and
 owner; a bot sees only rules that name it. A `use` entry's model may be
 `provider/model`, which runs only on a runtime with that provider's login

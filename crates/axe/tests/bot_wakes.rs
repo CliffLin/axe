@@ -162,6 +162,7 @@ fn edit_changes_the_note_and_due_time_of_a_requested_wake() {
             note: Some("new".into()),
             in_seconds: Some(3 * HOUR),
             at: None,
+            uses: None,
         },
         T0,
     )
@@ -218,6 +219,7 @@ fn a_schedule_wake_can_be_cancelled_but_not_edited() {
         cron: "0 9 * * *".into(),
         timezone: "UTC".into(),
         objective: "digest".into(),
+        uses: None,
     };
     schedule::add(&mut c, &me(), "b", &s, "test", T0).unwrap();
     assert_eq!(schedule::tick(&mut c, T0 + HOUR).unwrap(), 1);

@@ -2003,6 +2003,11 @@ impl Who {
     }
 }
 
+/// A body's `use` entries, parsed as `--use` takes them.
+fn uses_of(entries: Option<&[String]>) -> Result<Option<Vec<crate::rule::Use>>> {
+    entries.map(crate::rule::parse_uses).transpose()
+}
+
 #[derive(Deserialize)]
 struct AddBody {
     agent: Option<String>,
@@ -2022,6 +2027,10 @@ struct AddBody {
     repos: Option<Vec<String>>,
     #[serde(default)]
     labels: Vec<String>,
+    /// The task's `use` list (`HARNESS[:MODEL[:EFFORT]]` entries), the most
+    /// specific input of the rule resolver.
+    #[serde(rename = "use")]
+    uses: Option<Vec<String>>,
     #[serde(flatten)]
     who: Who,
 }
@@ -2247,6 +2256,10 @@ struct PatchBody {
     add_labels: Vec<String>,
     #[serde(default)]
     remove_labels: Vec<String>,
+    /// Replaces the task's `use` list (`HARNESS[:MODEL[:EFFORT]]` entries);
+    /// `[]` clears it.
+    #[serde(rename = "use")]
+    uses: Option<Vec<String>>,
     #[serde(flatten)]
     who: Who,
 }
@@ -3049,6 +3062,7 @@ fn route(st: &State, req: &Request) -> Result<Response> {
                     owner: b.owner,
                     repos: b.repos,
                     labels: b.labels,
+                    uses: uses_of(b.uses.as_deref())?,
                 },
             )?;
             ok(201, &json!({ "id": id, "task": db::get_task(&conn, id)? }))
@@ -3069,6 +3083,10 @@ fn route(st: &State, req: &Request) -> Result<Response> {
                 repos: b.repos,
                 add_labels: b.add_labels,
                 remove_labels: b.remove_labels,
+                uses: match b.uses.as_deref() {
+                    Some([]) => Some(Vec::new()),
+                    u => uses_of(u)?,
+                },
             };
             let mut conn = st.conn();
             let changed = db::set_task(&mut conn, &b.who.actor(), id, &c)?;
@@ -3723,24 +3741,43 @@ fn bot_route(st: &State, req: &Request, path: &[&str]) -> Result<Option<Response
         ("PATCH", ["api", "bots", name, "schedules", sched]) => {
             #[derive(Deserialize)]
             struct ScheduleEdit {
-                goal: String,
+                goal: Option<String>,
+                /// Replaces the `use` list; `[]` clears it.
+                #[serde(rename = "use")]
+                uses: Option<Vec<String>>,
                 why: String,
                 #[serde(flatten)]
                 who: Who,
             }
             let b: ScheduleEdit = req.json()?;
-            ok(
-                200,
-                &schedule::set_goal(
+            let actor = b.who.actor();
+            if b.goal.is_none() && b.uses.is_none() {
+                bail!("nothing to change: give goal or use");
+            }
+            let mut s = None;
+            if let Some(goal) = &b.goal {
+                s = Some(schedule::set_goal(
                     &mut st.conn(),
-                    &b.who.actor(),
+                    &actor,
                     name,
                     sched,
-                    &b.goal,
+                    goal,
                     &b.why,
                     now,
-                )?,
-            )
+                )?);
+            }
+            if let Some(uses) = &b.uses {
+                s = Some(schedule::set_uses(
+                    &mut st.conn(),
+                    &actor,
+                    name,
+                    sched,
+                    uses,
+                    &b.why,
+                    now,
+                )?);
+            }
+            ok(200, &s)
         }
         (
             "POST",

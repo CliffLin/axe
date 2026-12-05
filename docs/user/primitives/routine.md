@@ -25,6 +25,7 @@ task, a scheduled [service](service.md).
 |---|---|
 | `axe routine add --file r.json` | Create a routine |
 | `axe routine set ID --file r.json` | Replace its template |
+| `axe routine add --file r.json --use claude-code:sonnet:low` | The harness, model and effort of the tasks it creates (the template's `use`; a task's own `--use` wins) |
 | `axe routine list` / `axe routine show ID` | See routines and their next run |
 | `axe routine trigger ID --key K` | Fire it now; the same key returns the same task |
 | `axe routine pause ID` / `resume ID` / `rm ID` | Stop or retire it |
@@ -32,7 +33,8 @@ task, a scheduled [service](service.md).
 
 Template fields are in `axe routine add --help`: `name`, `project`, `cron`,
 `timezone`, `title`, `detail`, and optionally `agent`, `owner`, `repos`,
-`labels`, `pre_check`, `model`, `effort` and `skills`.
+`labels`, `pre_check`, `model`, `effort`, `skills` and `use` (a list of
+`HARNESS[:MODEL[:EFFORT]]` entries, as `axe rule add --use`).
 
 ## Example
 

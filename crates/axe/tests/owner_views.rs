@@ -466,6 +466,7 @@ fn status_is_a_headline_wakes_and_sorted_schedules() {
         cron: cron.into(),
         timezone: tz.into(),
         objective: "look".into(),
+        uses: None,
     };
     for (name, cron, tz) in [
         ("review", "0 10 * * 1,4", "Asia/Taipei"),
