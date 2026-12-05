@@ -272,7 +272,10 @@ impl Store {
         let cli = &h.cli;
         match cli.source {
             Source::Npm(p) => {
-                let out = self.npm(&["view", p, "versions", "--json"])?;
+                let out = self.npm(
+                    &format!("list {p} versions"),
+                    &["view", p, "versions", "--json"],
+                )?;
                 let list: Vec<String> = match serde_json::from_str::<Value>(&out)
                     .with_context(|| format!("npm view {p}: not JSON"))?
                 {
@@ -326,7 +329,9 @@ impl Store {
         }
     }
 
-    fn npm(&self, args: &[&str]) -> Result<String> {
+    /// Runs npm with `args`; `what` names it in a failure (`install
+    /// @openai/codex@0.173.0`).
+    fn npm(&self, what: &str, args: &[&str]) -> Result<String> {
         let mut cmd = Command::new(&self.npm);
         cmd.args(args)
             .stdin(Stdio::null())
@@ -340,7 +345,7 @@ impl Store {
             _ => anyhow::Error::new(e).context("start npm"),
         })?;
         if !status {
-            bail!("npm {} failed: {}", args.join(" "), tail(&err, &out));
+            bail!("npm could not {what}: {}", npm_reason(&err, &out));
         }
         Ok(out)
     }
@@ -411,16 +416,19 @@ impl Store {
         match plan {
             Plan::Npm { package, version } => {
                 let prefix = tmp.to_string_lossy().to_string();
-                self.npm(&[
-                    "install",
-                    "--global",
-                    "--prefix",
-                    &prefix,
-                    "--no-fund",
-                    "--no-audit",
-                    "--loglevel=error",
-                    &format!("{package}@{version}"),
-                ])?;
+                self.npm(
+                    &format!("install {package}@{version}"),
+                    &[
+                        "install",
+                        "--global",
+                        "--prefix",
+                        &prefix,
+                        "--no-fund",
+                        "--no-audit",
+                        "--loglevel=error",
+                        &format!("{package}@{version}"),
+                    ],
+                )?;
                 if !tmp.join("bin").join(h.bin).exists() {
                     bail!(
                         "npm installed {package}@{version} without a {} binary",
@@ -519,11 +527,37 @@ fn run(mut cmd: Command, timeout: Duration) -> std::io::Result<(bool, String, St
     ))
 }
 
-/// The last lines of a failed command's output, on one line.
-fn tail(err: &str, out: &str) -> String {
+/// Why npm failed, on one line: its error code and the first message
+/// (`code ECONNREFUSED | FetchError: request to ... failed, reason: ...`),
+/// without stack frames, fields and log pointers.
+fn npm_reason(err: &str, out: &str) -> String {
     let text = if err.trim().is_empty() { out } else { err };
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    let s = lines[lines.len().saturating_sub(4)..].join(" | ");
+    let noise = [
+        "at ",
+        "syscall ",
+        "errno ",
+        "path ",
+        "dest ",
+        "A complete log",
+        "If you are behind",
+        "{",
+        "}",
+        "Log files were not written",
+    ];
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|l| {
+            l.trim_start_matches("npm error")
+                .trim_start_matches("npm ERR!")
+                .trim()
+        })
+        .filter(|l| !l.is_empty() && !l.ends_with(',') && !noise.iter().any(|n| l.starts_with(n)))
+        .take(2)
+        .collect();
+    let s = match lines.is_empty() {
+        true => "no output".to_string(),
+        false => lines.join(" | "),
+    };
     s.chars().take(400).collect()
 }
 
@@ -895,6 +929,21 @@ mod tests {
         assert!(!cli.accepts(Version(2, 1, 331)));
         assert!(!cli.accepts(Version(2, 2, 0)));
         assert!(!cli.accepts(Version(3, 1, 400)));
+    }
+
+    /// npm's failure reasons, without its noise (npm 11 output).
+    #[test]
+    fn npm_failures_read_as_their_code_and_message() {
+        let refused = "npm error code ECONNREFUSED\nnpm error syscall connect\nnpm error errno ECONNREFUSED\nnpm error FetchError: request to http://127.0.0.1:9/@anthropic-ai%2fclaude-code failed, reason: connect ECONNREFUSED 127.0.0.1:9\nnpm error     at ClientRequest.<anonymous> (x.js:1:1)\nnpm error  {\nnpm error   code: 'ECONNREFUSED',\nnpm error }\nnpm error\nnpm error If you are behind a proxy, please make sure\nnpm error A complete log of this run can be found in: /x.log\n";
+        assert_eq!(
+            npm_reason(refused, ""),
+            "code ECONNREFUSED | FetchError: request to http://127.0.0.1:9/@anthropic-ai%2fclaude-code failed, reason: connect ECONNREFUSED 127.0.0.1:9"
+        );
+        let missing = "npm error code ETARGET\nnpm error notarget No matching version found for @openai/codex@9.9.9.\nnpm error A complete log of this run can be found in: /x.log\n";
+        assert_eq!(
+            npm_reason(missing, ""),
+            "code ETARGET | notarget No matching version found for @openai/codex@9.9.9."
+        );
     }
 
     /// A fake npm: `view` lists versions; `install` writes a `bin/<bin>`
