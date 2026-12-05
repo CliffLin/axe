@@ -86,3 +86,37 @@ fn an_opencode_bot_run_loads_the_inbox_plugin() {
     }
     assert!(plugin.contains(r#""--format", "text""#), "{plugin}");
 }
+
+/// A Pi bot run loads the inbox extension with `-e`, after its appended
+/// system prompt; the extension calls this axe binary with `--format text`.
+#[test]
+fn a_pi_bot_run_loads_the_inbox_extension() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let _srv = rig(dir, "pi", "pi");
+    let raw = std::fs::read(dir.join("out/args-1")).unwrap();
+    let args: Vec<String> = String::from_utf8(raw)
+        .unwrap()
+        .split_terminator('\0')
+        .map(String::from)
+        .collect();
+    let bot_dir = dir.join("logs/bots/b");
+    let ext = bot_dir.join("pi-extension.js").display().to_string();
+    let system = bot_dir.join("system.md").display().to_string();
+    let at = args
+        .iter()
+        .position(|a| a == "--append-system-prompt")
+        .unwrap();
+    assert_eq!(args[at + 1..at + 4], [system, "-e".into(), ext.clone()]);
+    assert!(
+        args.last().unwrap().starts_with("Run 1 (fresh)"),
+        "{args:?}"
+    );
+    let source = std::fs::read_to_string(&ext).unwrap();
+    let axe = serde_json::to_string(env!("CARGO_BIN_EXE_axe")).unwrap();
+    assert!(source.contains(&format!("const AXE = {axe}\n")), "{source}");
+    for hook in ["pre-tool", "post-tool", "stop"] {
+        assert!(source.contains(&format!("take(\"{hook}\")")), "{hook}");
+    }
+    assert!(source.contains(r#""--format", "text""#), "{source}");
+}

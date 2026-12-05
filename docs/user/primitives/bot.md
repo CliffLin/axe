@@ -23,7 +23,7 @@ lines it writes for you, with what needs your decision first. Heavy work it hand
 | `axe bot add --file bot.json` | Create a bot: `name`, `project`, `agent`, `identity`, `conduct` |
 | `axe bot wake NAME --now --note TEXT` | Wake it with a message (`--in`, `--at` for later) |
 | `axe bot inbox NAME` / `axe bot wake rm ID` / `axe bot wake set ID --in 4h` | List its queued wakes, cancel one, change one's time or `--note` |
-| `axe bot inbox --take --hook pre-tool --format codex` | Run by a live run's hooks, never by hand: `--hook pre-tool`, `post-tool` or `stop`, `--format claude` (default), `codex` or `text` (the message alone, for the OpenCode plugin); delivers new owner messages mid-run (see below) |
+| `axe bot inbox --take --hook pre-tool --format codex` | Run by a live run's hooks, never by hand: `--hook pre-tool`, `post-tool` or `stop`, `--format claude` (default), `codex` or `text` (the message alone, for the OpenCode plugin and the Pi extension); delivers new owner messages mid-run (see below) |
 | `axe bot schedule add SCHEDULE --bot NAME --cron … --objective … --why …` | A recurring wake |
 | `axe bot wake NAME --now --note TEXT --use codex:gpt-5:high` / `axe bot schedule set SCHEDULE --bot NAME --use … --why …` | Run that wake (or each firing) on a harness, model and effort; it lifts the bot's primary for that run, and the bot's rule entries follow as fallbacks (`--no-use` on `set` clears it) |
 | `axe bot subscribe NAME --why …` / `axe bot watch ID --bot NAME --why …` | Wake on task, service or routine events, or on one task |
@@ -51,16 +51,18 @@ prompt. Notes already over the cap stay readable; the next
 `notes_archive_path` in `crates/axe-core/src/bot.rs`.
 
 Owner messages that arrive while a run is live reach it through hooks the
-node installs for Claude Code, Codex and OpenCode runs (OpenCode through a
-plugin the node writes for each run, loaded from inline config). A message is waiting about 1
+node installs for Claude Code, Codex, OpenCode and Pi runs (OpenCode through
+a plugin the node writes for each run, loaded from inline config; Pi through
+an extension loaded with `-e`). A message is waiting about 1
 second after the last one of a burst for a new run; a hook takes it at once.
 If one is waiting when the model calls a tool, that call is denied with the
 message as the reason (every call of a parallel batch is denied, and the
 message is delivered once). One that arrives while a tool runs or the model
 writes is added before the next model call (Claude Code `PostToolBatch`,
-Codex per-tool `PostToolUse`, an OpenCode `steer` message after each tool),
-and the stop hook keeps the run going when it took one (OpenCode: a message
-when the run's session is about to go idle). A voice message is taken once the node has transcribed it, which
+Codex per-tool `PostToolUse`, an OpenCode or Pi `steer` message after each
+tool), and the stop hook keeps the run going when it took one (OpenCode: a
+message when the run's session is about to go idle; Pi: from
+`agent_before_settle`). A voice message is taken once the node has transcribed it, which
 it does as soon as the message arrives while a run is live. A running tool is
 never interrupted. Other runtimes get mid-run
 messages in their next run. See `inbox`, `hook_output` and `hook_plugin` in

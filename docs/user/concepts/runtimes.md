@@ -144,8 +144,10 @@ an `openai-completions` provider on its base URL and the rule's model,
 never a key. Keys reach Pi as
 environment variables (`DEEPSEEK_API_KEY`, `OPENROUTER_API_KEY`,
 `GEMINI_API_KEY`, ...). A bot's
-system prompt goes in as `--append-system-prompt <file>` on every run
-(`Harness::bot_args`), a rule's model as `--model provider/model` and its
+system prompt goes in as `--append-system-prompt <file>` on every run,
+with the run's inbox hook extension (owner messages mid-run, see
+[bots](../primitives/bot.md)) as `-e <file>` (`Harness::bot_args`,
+`Harness::hook_plugin`), a rule's model as `--model provider/model` and its
 effort as `--thinking <level>`. Pi exits 0 even when the provider fails, so
 the node reads a Pi run's failure on any exit (`LogFormat::exit_failure`):
 its last failed model call (`errorMessage`, which starts with the HTTP

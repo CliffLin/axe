@@ -158,7 +158,11 @@ history moves to a per-bot store doc, `bots/<home>/notes-archive.md`
   message alone) and maps it to OpenCode's own actions: `execute.before`
   throws (the model gets the message as the tool error), a `steer` prompt
   after each tool (delivered before the next model call), and a synthetic
-  message from `experimental.idle` of the run's own session. Hooks skip a voice
+  message from `experimental.idle` of the run's own session. Pi gets the same
+  adapter as an extension loaded with `-e` (`hook_plugins/pi.js`): a
+  `tool_call` block, a `steer` user message after each tool (drained before
+  the next request), and a message plus `continue` from
+  `agent_before_settle`. Hooks skip a voice
   message until it has a transcript; the node transcribes the voice messages
   queued for its live runs on arrival (`bot::queued_voices`,
   `Dispatcher::poll_queued_voices`, one worker at a time, still on the node:

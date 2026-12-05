@@ -192,6 +192,8 @@ pub enum HookPlugin {
     /// An OpenCode 2.x plugin directory (`server.js`), loaded from inline
     /// config `plugins`.
     OpenCode,
+    /// A Pi extension file, loaded with `-e`.
+    Pi,
 }
 
 /// A config file axe writes for a runtime ([`Harness::config`]).
@@ -716,8 +718,14 @@ pub const HARNESSES: &[Harness] = &[
         device_login: (&[], false),
         shared: &[],
         // The bot's system prompt appended from its file, on every run
-        // (Pi keeps no system prompt in the session).
-        bot_args: &["--append-system-prompt", "{system_prompt_file}"],
+        // (Pi keeps no system prompt in the session), and the inbox hook
+        // extension ([`HookPlugin::Pi`]; verified on 1.7.0 under `-p`).
+        bot_args: &[
+            "--append-system-prompt",
+            "{system_prompt_file}",
+            "-e",
+            "{hook_plugin}",
+        ],
         bot_env: &[],
         model_args: &["--model", "{model}"],
         effort_args: &["--thinking", "{effort}"],
@@ -730,7 +738,7 @@ pub const HARNESSES: &[Harness] = &[
         cli_env: &[],
         home_own: &[],
         bot_agent_file: None,
-        hook_plugin: HookPlugin::None,
+        hook_plugin: HookPlugin::Pi,
     },
 ];
 

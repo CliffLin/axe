@@ -2682,6 +2682,11 @@ pub fn hook_plugin(
             )],
             "opencode-plugin",
         )),
+        // Pi loads an extension file named by `-e`.
+        HookPlugin::Pi => Some((
+            vec![("pi-extension.js", js(include_str!("hook_plugins/pi.js")))],
+            "pi-extension.js",
+        )),
     }
 }
 

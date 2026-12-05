@@ -2472,7 +2472,8 @@ enum BotCmd {
     },
     /// Undelivered wakes; --take delivers the due ones to the live run.
     /// --hook prints hook JSON (Claude Code or Codex, --format; text: the
-    /// message alone, for the OpenCode plugin) and never fails the hook: pre-tool denies the call with a pending owner
+    /// message alone, for the OpenCode plugin and Pi extension) and never
+    /// fails the hook: pre-tool denies the call with a pending owner
     /// message, post-tool adds new wakes before the next model call, stop
     /// keeps the run going with them
     Inbox {
@@ -2483,7 +2484,7 @@ enum BotCmd {
         #[arg(long, value_parser = PossibleValuesParser::new(crate::bot::HOOKS))]
         hook: Option<String>,
         /// The runtime reading the hook output (`text`: the message alone,
-        /// for in-process adapters such as the OpenCode plugin)
+        /// for the in-process adapters: OpenCode plugin, Pi extension)
         #[arg(long, requires = "hook", default_value = "claude",
               value_parser = PossibleValuesParser::new(["claude", "codex", "text"]))]
         format: String,
