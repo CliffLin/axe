@@ -151,7 +151,14 @@ history moves to a per-bot store doc, `bots/<home>/notes-archive.md`
   batch; Codex has no batch event, so per-tool `PostToolUse`) and carries the
   long-run nudge. `stop` blocks exit only when it took new wakes, so the loop
   ends. The hook output echoes the input's `hook_event_name`
-  (`bot::hook_event`); both CLIs read the same JSON. Hooks skip a voice
+  (`bot::hook_event`); both CLIs read the same JSON. OpenCode runs its hooks
+  in its own process: the node writes a plugin for each run
+  (`bot::hook_plugin`, `hook_plugins/opencode.js`, task 2711), loaded from
+  inline config `plugins`, that calls the same CLI with `--format text` (the
+  message alone) and maps it to OpenCode's own actions: `execute.before`
+  throws (the model gets the message as the tool error), a `steer` prompt
+  after each tool (delivered before the next model call), and a synthetic
+  message from `experimental.idle` of the run's own session. Hooks skip a voice
   message until it has a transcript; the node transcribes the voice messages
   queued for its live runs on arrival (`bot::queued_voices`,
   `Dispatcher::poll_queued_voices`, one worker at a time, still on the node:
