@@ -1688,10 +1688,12 @@ fn fake_stt(cache: &Path) {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_voice_message_during_a_run_is_transcribed_and_taken_by_a_hook() {
-    // The run polls the pre-tool hook until it denies a call.
+    // The run polls the pre-tool hook until it denies a call with the voice
+    // message (it may take the text message first, if its run started
+    // before that was due).
     let fake_agent = r#"i=0; while [ $i -lt 300 ]; do
   out=$(echo '{"hook_event_name":"PreToolUse"}' | "$AXE_BIN" bot inbox --take --hook pre-tool)
-  if [ -n "$out" ]; then printf '%s' "$out" > "$VOICE_OUT/pre-$AXE_BOT_RUN"; exit 0; fi
+  case "$out" in *"voice message"*) printf '%s' "$out" > "$VOICE_OUT/pre-$AXE_BOT_RUN"; exit 0;; esac
   sleep 0.1; i=$((i+1)); done"#;
     let extra = format!(
         "\n[agents.fake]\ncmd = [\"sh\", \"-c\", {}, \"fake\", \"{{prompt}}\"]\nsession = \"preset\"\nbot_args = []\n",
