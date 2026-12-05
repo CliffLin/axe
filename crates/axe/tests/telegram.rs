@@ -1658,6 +1658,112 @@ fn offset_advances_only_after_commit_and_redelivery_dedupes_across_restart() {
     assert_eq!(rig.stub.calls("sendChatAction").len(), 2, "no second ack");
 }
 
+/// The speech engine stand-in of [`voice_messages_reach_the_bot_as_marked_transcripts`]
+/// under `cache` (`XDG_CACHE_HOME`): it answers "ship it on friday".
+#[cfg(target_os = "linux")]
+fn fake_stt(cache: &Path) {
+    let stt = cache.join("axe").join("stt");
+    let bin = stt.join("sherpa-onnx-v2.0.3").join("bin");
+    let model = stt.join("sense-voice-int8-2024-07-17");
+    for d in [&bin, &model] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    std::fs::write(model.join("model.int8.onnx"), "").unwrap();
+    std::fs::write(model.join("tokens.txt"), "").unwrap();
+    let engine = bin.join("sherpa-onnx-offline");
+    std::fs::write(
+        &engine,
+        "#!/bin/sh\necho 'Elapsed seconds: 0.1 s' >&2\n\
+         echo '{\"lang\": \"<|en|>\", \"emotion\": \"<|NEUTRAL|>\", \"text\": \"ship it on friday\", \"tokens\": []}'\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A voice message that arrives while a run is live is transcribed by the
+/// node at once, in parallel with the run, and a hook of that run then
+/// takes it like text; before its transcript exists the hooks skip it
+/// (task 2710).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_voice_message_during_a_run_is_transcribed_and_taken_by_a_hook() {
+    // The run polls the pre-tool hook until it denies a call.
+    let fake_agent = r#"i=0; while [ $i -lt 300 ]; do
+  out=$(echo '{"hook_event_name":"PreToolUse"}' | "$AXE_BIN" bot inbox --take --hook pre-tool)
+  if [ -n "$out" ]; then printf '%s' "$out" > "$VOICE_OUT/pre-$AXE_BOT_RUN"; exit 0; fi
+  sleep 0.1; i=$((i+1)); done"#;
+    let extra = format!(
+        "\n[agents.fake]\ncmd = [\"sh\", \"-c\", {}, \"fake\", \"{{prompt}}\"]\nsession = \"preset\"\nbot_args = []\n",
+        serde_json::to_string(fake_agent).unwrap()
+    );
+    let rig = Rig::with(&extra);
+    rig.srv()
+        .ok(&["bot", "set", "cos", "--agent", "fake", "--why", "test"]);
+    let out = rig.dir.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let cache = rig.dir.path().join("cache");
+    fake_stt(&cache);
+    let ogg = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/voice/en-fleurs.ogg"),
+    )
+    .unwrap();
+    rig.stub.state.lock().unwrap().files.insert(
+        "v1".into(),
+        ("voice/file_1.oga".into(), ogg.len() as u64, ogg.clone()),
+    );
+    // A text message starts the run.
+    rig.stub.push(text_msg(90, 94, OWNER, OWNER, "hello"));
+    rig.stub.wait_confirmed(90);
+    let _node = rig.srv().dispatcher(
+        &[],
+        &[
+            ("VOICE_OUT", out.to_str().unwrap()),
+            ("XDG_CACHE_HOME", cache.to_str().unwrap()),
+        ],
+    );
+    wait_for("live run", 30, || store_live_runs(&rig) == 1);
+    // A voice message mid-run.
+    rig.stub.push(
+        json!({"update_id": 91, "message": {"message_id": 95, "date": 0, "from": user(OWNER),
+        "chat": {"id": OWNER, "type": "private"},
+        "voice": {"file_id": "v1", "file_unique_id": "u", "duration": 7,
+            "mime_type": "audio/ogg", "file_size": ogg.len()}}}),
+    );
+    rig.stub.wait_confirmed(91);
+    let pre = out.join("pre-1");
+    wait_for("the hook took the voice message", 30, || pre.exists());
+    let hook: Value = serde_json::from_str(&std::fs::read_to_string(&pre).unwrap()).unwrap();
+    let reason = hook["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    assert!(
+        reason.contains("[voice message, auto-transcribed, may contain errors] ship it on friday"),
+        "{reason}"
+    );
+    let via: String = rig
+        .db()
+        .query_row(
+            "SELECT w.delivered_via FROM bot_wakes w JOIN bot_messages m ON m.id=w.message_ref
+             WHERE m.kind='voice'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(via, "hook");
+}
+
+/// Live bot runs in the store.
+fn store_live_runs(rig: &Rig) -> i64 {
+    rig.db()
+        .query_row(
+            "SELECT COUNT(*) FROM bot_runs WHERE ended_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
 /// A voice message reaches the bot's run as a marked transcript: the node
 /// fetches the voice file through the server, runs the speech engine (a
 /// stand-in script installed where the real one is cached, so no network),

@@ -151,7 +151,11 @@ history moves to a per-bot store doc, `bots/<home>/notes-archive.md`
   batch; Codex has no batch event, so per-tool `PostToolUse`) and carries the
   long-run nudge. `stop` blocks exit only when it took new wakes, so the loop
   ends. The hook output echoes the input's `hook_event_name`
-  (`bot::hook_event`); both CLIs read the same JSON.
+  (`bot::hook_event`); both CLIs read the same JSON. Hooks skip a voice
+  message until it has a transcript; the node transcribes the voice messages
+  queued for its live runs on arrival (`bot::queued_voices`,
+  `Dispatcher::poll_queued_voices`, one worker at a time, still on the node:
+  owner press #7581), so they reach the run mid-run too.
 - **Fallback for any agent.** Wakes still undelivered when a run exits make
   the bot ready again at once, and the next run resumes the same session.
 - **Owner interrupt.** Telegram `/cancel` (`/stop` still works) kills the live

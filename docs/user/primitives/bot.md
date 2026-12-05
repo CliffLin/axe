@@ -57,7 +57,9 @@ message as the reason (every call of a parallel batch is denied, and the
 message is delivered once). One that arrives while a tool runs or the model
 writes is added before the next model call (Claude Code `PostToolBatch`,
 Codex per-tool `PostToolUse`), and the stop hook keeps the run going when it
-took one. A running tool is never interrupted. Other runtimes get mid-run
+took one. A voice message is taken once the node has transcribed it, which
+it does as soon as the message arrives while a run is live. A running tool is
+never interrupted. Other runtimes get mid-run
 messages in their next run. See `inbox` and `hook_output` in
 `crates/axe-core/src/bot.rs`.
 

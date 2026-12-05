@@ -1792,9 +1792,10 @@ pub fn run_owned(conn: &Connection, run: i64, dispatcher: &str, generation: &str
     )?)
 }
 
-/// Stores the transcript of voice message `msg`, a wake of bot run `run`
-/// (`transcribe.rs`), under its `flags.transcript`. Fails when `msg` is not
-/// an inbound voice message waking that run.
+/// Stores the transcript of voice message `msg` (`transcribe.rs`) under its
+/// `flags.transcript`: a wake of bot run `run`, or one still queued for that
+/// run's bot while `run` is live (transcribed on arrival, so a hook can take
+/// it mid-run). Fails when `msg` is neither.
 pub fn set_transcript(
     conn: &Connection,
     run: i64,
@@ -1804,13 +1805,52 @@ pub fn set_transcript(
     let n = conn.execute(
         "UPDATE bot_messages SET flags=json_set(flags,'$.transcript',json(?1))
          WHERE id=?2 AND kind='voice' AND direction='in'
-           AND EXISTS (SELECT 1 FROM bot_wakes w WHERE w.message_ref=?2 AND w.run_id=?3)",
+           AND EXISTS (SELECT 1 FROM bot_wakes w WHERE w.message_ref=?2 AND (w.run_id=?3
+             OR (w.run_id IS NULL AND w.bot_id=(SELECT bot_id FROM bot_runs
+                 WHERE id=?3 AND ended_at IS NULL))))",
         params![serde_json::to_string(t)?, msg, run],
     )?;
     if n == 0 {
         bail!("message {msg} is not a voice message of bot run {run}");
     }
     Ok(())
+}
+
+/// A voice message queued for a live bot run, still without a transcript
+/// ([`queued_voices`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedVoice {
+    pub bot: String,
+    pub run: i64,
+    pub message: i64,
+}
+
+/// The voice messages queued (not yet taken) for the live bot runs of
+/// `dispatcher`, still without a transcript: the node transcribes them
+/// while the run works, so its hooks can deliver them (task 2710).
+pub fn queued_voices(
+    conn: &Connection,
+    dispatcher: &str,
+    generation: &str,
+) -> Result<Vec<QueuedVoice>> {
+    Ok(conn
+        .prepare(
+            "SELECT b.name, r.id, m.id FROM bot_runs r JOIN bots b ON b.id=r.bot_id
+             JOIN bot_wakes w ON w.bot_id=r.bot_id AND w.run_id IS NULL
+             JOIN bot_messages m ON m.id=w.message_ref
+             WHERE r.ended_at IS NULL AND r.dispatcher=?1 AND r.generation=?2
+               AND m.kind='voice' AND m.direction='in'
+               AND json_extract(m.flags,'$.transcript') IS NULL
+             ORDER BY m.id",
+        )?
+        .query_map(params![dispatcher, generation], |r| {
+            Ok(QueuedVoice {
+                bot: r.get(0)?,
+                run: r.get(1)?,
+                message: r.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// Records the spawned command and its log; `mode` and `session_id` are final.
