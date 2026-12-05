@@ -2287,6 +2287,42 @@ pub fn inbox(
     })
 }
 
+/// Where the wake of inbound message `msg` of bot `name` stands, for the
+/// Telegram status line ([`MessageWake`]); `None` when it has no wake.
+pub fn message_wake(conn: &Connection, name: &str, msg: i64) -> Result<Option<MessageWake>> {
+    Ok(conn
+        .query_row(
+            "SELECT w.run_id IS NOT NULL, w.delivered_via,
+               EXISTS (SELECT 1 FROM bot_runs r WHERE r.bot_id=b.id AND r.ended_at IS NULL)
+             FROM bot_wakes w JOIN bots b ON b.id=w.bot_id WHERE b.name=?1 AND w.message_ref=?2",
+            params![name, msg],
+            |r| {
+                let (taken, via, live): (bool, Option<String>, bool) =
+                    (r.get(0)?, r.get(1)?, r.get(2)?);
+                Ok(match (taken, via.as_deref()) {
+                    (true, Some("hook")) => MessageWake::Hook,
+                    (true, _) => MessageWake::Prompt,
+                    (false, _) if live => MessageWake::Queued,
+                    (false, _) => MessageWake::Pending,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// [`message_wake`]: an owner message's wake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageWake {
+    /// Not taken, no live run: the next run takes it in its prompt.
+    Pending,
+    /// Not taken while a run is live: a hook or the next run takes it.
+    Queued,
+    /// Taken by a hook of the live run.
+    Hook,
+    /// Taken into a run's prompt.
+    Prompt,
+}
+
 /// ` (replying to: "…")` for a stored reply target: its first 60 chars on one
 /// line; empty when the target is not stored or has no text.
 fn reply_snippet(text: Option<&str>) -> String {

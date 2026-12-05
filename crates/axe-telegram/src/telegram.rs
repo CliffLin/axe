@@ -21,8 +21,7 @@ use serde_json::{json, Value};
 
 use crate::ask;
 use crate::board;
-use crate::bot::{self, NewMessage};
-use crate::channel::MessageWake;
+use crate::bot::{self, MessageWake, NewMessage};
 use crate::config;
 pub use crate::core::Axe;
 use crate::db::{Actor, Forbidden};

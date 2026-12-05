@@ -249,7 +249,7 @@ around the bot's replies, owner msg #7006), holding its frame for the rest of th
 second) until the run woken there ends, or 5 minutes if none starts; a 429
 pauses it (`thinking_pass`). It stops once the bot sends to that chat
 (`TgBot::awaits_reply`); Telegram clears the draft then, or after 30 s.
-The line also reads the owner message's wake (`channel::message_wake`):
+The line also reads the owner message's wake (`bot::message_wake`):
 stored while a run is live but not yet taken, its word is `QUEUED_WORD`;
 once a hook takes it, `Read: "<first 40 chars>"` for one word cycle
 (`read_word`), then the usual words; taken into a new run's prompt, nothing
