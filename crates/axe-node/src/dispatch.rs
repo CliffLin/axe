@@ -1791,7 +1791,7 @@ impl Dispatcher {
         let secret_env = crate::sealed::launch_env(&secrets);
         env.extend(secret_env.iter().map(|(k, v)| (k.as_str(), v.clone())));
         // Its own temp folder, never the node's shared /tmp.
-        let tmp = crate::run_workspace::scratch_dir(&cwd, false)?;
+        let tmp = crate::run_workspace::scratch_dir(&cwd)?;
         env.extend(crate::run_workspace::scratch_env(&tmp));
         let mut remove = vec!["AXE_WORKTREE"];
         remove.extend(unset);
