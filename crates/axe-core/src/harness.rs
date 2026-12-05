@@ -177,6 +177,21 @@ pub struct Harness {
     /// login directory, with `{bot_agent}` (`axe-<bot>`, which
     /// [`Harness::bot_args`] names). Written before each bot run.
     pub bot_agent_file: Option<&'static str>,
+    /// The inbox hook adapter a bot run writes for a CLI whose hooks run
+    /// inside its own process, named by `{hook_plugin}`
+    /// ([`crate::bot::hook_plugin`]).
+    pub hook_plugin: HookPlugin,
+}
+
+/// An in-process inbox hook adapter ([`Harness::hook_plugin`]): it calls
+/// `axe bot inbox --take --hook ... --format text` and turns the text into
+/// its runtime's own action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookPlugin {
+    None,
+    /// An OpenCode 2.x plugin directory (`server.js`), loaded from inline
+    /// config `plugins`.
+    OpenCode,
 }
 
 /// A config file axe writes for a runtime ([`Harness::config`]).
@@ -404,6 +419,7 @@ pub const HARNESSES: &[Harness] = &[
         cli_env: &[],
         home_own: &[],
         bot_agent_file: None,
+        hook_plugin: HookPlugin::None,
     },
     Harness {
         name: "codex",
@@ -480,6 +496,7 @@ pub const HARNESSES: &[Harness] = &[
         cli_env: &[],
         home_own: &[],
         bot_agent_file: None,
+        hook_plugin: HookPlugin::None,
     },
     // Antigravity CLI (`agy`), verified on 1.5.22 (installed from Google's
     // manifest, https://antigravity.google/docs/getting-started?tab=cli; not
@@ -560,6 +577,7 @@ pub const HARNESSES: &[Harness] = &[
         ],
         home_own: &[".gemini", ".config/antigravity"],
         bot_agent_file: Some(".gemini/config/agents/{bot_agent}/agent.md"),
+        hook_plugin: HookPlugin::None,
     },
     // OpenCode 2.x (`@opencode/cli`), verified on 2.4.3 in a scratch home
     // against a local provider mock (store doc
@@ -622,11 +640,13 @@ pub const HARNESSES: &[Harness] = &[
         device_login: (&[], false),
         shared: &[],
         bot_args: &[],
-        // The bot's system prompt as an `instructions` file in inline config
-        // (verified: the file's text reaches the model's system prompt).
+        // The bot's system prompt as an `instructions` file and the inbox
+        // hook plugin ([`HookPlugin::OpenCode`]) as a local `plugins` entry
+        // in inline config (both verified on 2.4.3: the file's text reaches
+        // the model's system prompt, the plugin's hooks run under `run`).
         bot_env: &[(
             "OPENCODE_CONFIG_CONTENT",
-            r#"{"instructions":["{system_prompt_file}"]}"#,
+            r#"{"instructions":["{system_prompt_file}"],"plugins":["{hook_plugin}"]}"#,
         )],
         model_args: &["-m", "{model}"],
         // Effort only as a model variant (`run --help`: provider/model#variant).
@@ -640,6 +660,7 @@ pub const HARNESSES: &[Harness] = &[
         cli_env: &[],
         home_own: &[],
         bot_agent_file: None,
+        hook_plugin: HookPlugin::OpenCode,
     },
     // Pi (`@earendil-works/pi-coding-agent`), verified on 1.7.0 in a scratch
     // home against a local provider mock (store doc
@@ -709,6 +730,7 @@ pub const HARNESSES: &[Harness] = &[
         cli_env: &[],
         home_own: &[],
         bot_agent_file: None,
+        hook_plugin: HookPlugin::None,
     },
 ];
 
@@ -798,6 +820,7 @@ const TEST_HARNESSES: &[Harness] = &[Harness {
     cli_env: &[],
     home_own: &[],
     bot_agent_file: None,
+    hook_plugin: HookPlugin::None,
 }];
 
 /// The harness whose CLI binary is `bin` (a file name).

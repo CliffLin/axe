@@ -1703,11 +1703,23 @@ fn pre_tool_hook_denies_the_batch_with_an_owner_message_once() {
         let inbox =
             bot::inbox(conn, &human, "b", Some(c.run), true, Some(hook), None, now).unwrap();
         let event = bot::hook_event(hook, "claude", None);
-        let out = bot::hook_output(hook, event, &inbox);
-        (
-            inbox,
-            out.map(|o| serde_json::from_str::<Value>(&o).unwrap()),
-        )
+        let out = bot::hook_output(hook, event, &inbox)
+            .map(|o| serde_json::from_str::<Value>(&o).unwrap());
+        // `--format text` (the OpenCode plugin) prints the JSON's text alone.
+        let field = out.as_ref().map(|o| {
+            let h = &o["hookSpecificOutput"];
+            [
+                &h["permissionDecisionReason"],
+                &h["additionalContext"],
+                &o["reason"],
+            ]
+            .into_iter()
+            .find_map(|v| v.as_str())
+            .unwrap()
+            .to_string()
+        });
+        assert_eq!(bot::hook_text(hook, &inbox), field);
+        (inbox, out)
     };
     assert_eq!(
         take(&mut conn, "pre-tool", T0 + 5).1,

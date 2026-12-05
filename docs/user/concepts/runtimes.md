@@ -121,7 +121,9 @@ a model, that model is declared under its provider too
 list yet, and an `other` model is known only from the rule. Keys reach OpenCode as
 environment variables (`DEEPSEEK_API_KEY`), where its built-in providers read
 them. A bot's system prompt goes in `OPENCODE_CONFIG_CONTENT` as an
-`instructions` file (`Harness::bot_env`), and a rule's effort as a model
+`instructions` file and the run's inbox hook plugin (owner messages
+mid-run, see [bots](../primitives/bot.md)) as a `plugins` entry
+(`Harness::bot_env`, `Harness::hook_plugin`), and a rule's effort as a model
 variant (`-m deepseek/deepseek-flash#high`). Failures come from its `error`
 line: 401 is a login failure, 402 out of credit, 429 and 5xx an unavailable
 provider (`failure::opencode`). OpenCode keeps sessions in its own database,

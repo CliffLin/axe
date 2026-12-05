@@ -2659,6 +2659,32 @@ fn hooks(axe: &str, format: &str) -> Value {
     json!({"PreToolUse":pre,post_event:post,"Stop":hook("stop")})
 }
 
+/// The in-process inbox hook adapter of a bot run ([`HookPlugin`]): the
+/// files to write under `dir` (relative path, contents) and the path
+/// `{hook_plugin}` names; `axe` is the binary path. `None` for a CLI without
+/// one.
+pub fn hook_plugin(
+    kind: crate::harness::HookPlugin,
+    axe: &str,
+) -> Option<(Vec<(&'static str, String)>, &'static str)> {
+    use crate::harness::HookPlugin;
+    // A JSON string is a JavaScript string literal.
+    let quoted = serde_json::to_string(axe).expect("a string is JSON");
+    let js = |src: &str| src.replace("\"{axe}\"", &quoted);
+    match kind {
+        HookPlugin::None => None,
+        // OpenCode loads a configured local plugin from a directory, by its
+        // `server.js`.
+        HookPlugin::OpenCode => Some((
+            vec![(
+                "opencode-plugin/server.js",
+                js(include_str!("hook_plugins/opencode.js")),
+            )],
+            "opencode-plugin",
+        )),
+    }
+}
+
 /// The Codex [`hooks`] as a TOML inline table, for `{hooks_toml}` (Codex
 /// `-c hooks=...`).
 pub fn hooks_toml(axe: &str) -> String {
@@ -2692,9 +2718,12 @@ pub fn toml_string(s: &str) -> String {
     toml::Value::String(s.to_string()).to_string()
 }
 
-/// Hook stdout for `axe bot inbox --take --hook`, or `None` for no output;
-/// `event` is the hook event it answers ([`hook_event`]).
-pub fn hook_output(hook: &str, event: &str, inbox: &Inbox) -> Option<String> {
+/// What `axe bot inbox --take --hook` delivers, or `None` for nothing: a
+/// `pre-tool` denial reason, `post-tool` context or a `stop` reason, capped
+/// at [`HOOK_CONTEXT_CAP`]. `--format text` prints it as is, for the
+/// in-process adapters (OpenCode plugin) that turn it into their runtime's
+/// own action; [`hook_output`] wraps it in hook JSON.
+pub fn hook_text(hook: &str, inbox: &Inbox) -> Option<String> {
     let mut text = String::new();
     if hook == "pre-tool" {
         if inbox.wakes.is_empty() && !inbox.batch_denied {
@@ -2726,39 +2755,42 @@ pub fn hook_output(hook: &str, event: &str, inbox: &Inbox) -> Option<String> {
     if !inbox.wakes.is_empty() {
         text.push_str(&open_cards_text(&inbox.open_cards));
     }
-    let cap = |mut t: String| {
-        const MORE: &str = "\n… truncated; run `axe bot tg log` for the full messages.";
-        if t.chars().count() > HOOK_CONTEXT_CAP {
-            let keep = HOOK_CONTEXT_CAP - MORE.chars().count();
-            let end = t.char_indices().nth(keep).map_or(t.len(), |(i, _)| i);
-            t.truncate(end);
-            t.push_str(MORE);
-        }
-        t
-    };
-    match hook {
-        "pre-tool" => Some(
-            json!({"hookSpecificOutput":{"hookEventName":event,"permissionDecision":"deny",
-                "permissionDecisionReason":cap(text)}})
-            .to_string(),
-        ),
-        "post-tool" => {
-            if let Some(n) = &inbox.nudge {
-                if !text.is_empty() {
-                    text.push('\n');
-                }
-                text.push_str(n);
+    if hook == "post-tool" {
+        if let Some(n) = &inbox.nudge {
+            if !text.is_empty() {
+                text.push('\n');
             }
-            (!text.is_empty()).then(|| {
-                json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":cap(text)}})
-                    .to_string()
-            })
+            text.push_str(n);
         }
-        "stop" => {
-            (!text.is_empty()).then(|| json!({"decision":"block","reason":cap(text)}).to_string())
-        }
-        _ => None,
     }
+    if text.is_empty() || !HOOKS.contains(&hook) {
+        return None;
+    }
+    const MORE: &str = "\n… truncated; run `axe bot tg log` for the full messages.";
+    if text.chars().count() > HOOK_CONTEXT_CAP {
+        let keep = HOOK_CONTEXT_CAP - MORE.chars().count();
+        let end = text.char_indices().nth(keep).map_or(text.len(), |(i, _)| i);
+        text.truncate(end);
+        text.push_str(MORE);
+    }
+    Some(text)
+}
+
+/// Hook stdout for `axe bot inbox --take --hook`, or `None` for no output;
+/// `event` is the hook event it answers ([`hook_event`]).
+pub fn hook_output(hook: &str, event: &str, inbox: &Inbox) -> Option<String> {
+    let text = hook_text(hook, inbox)?;
+    Some(
+        match hook {
+            "pre-tool" => json!({"hookSpecificOutput":{"hookEventName":event,
+                "permissionDecision":"deny","permissionDecisionReason":text}}),
+            "post-tool" => {
+                json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":text}})
+            }
+            _ => json!({"decision":"block","reason":text}),
+        }
+        .to_string(),
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

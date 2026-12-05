@@ -541,6 +541,21 @@ impl Dispatcher {
         let exe = exe.strip_suffix(" (deleted)").unwrap_or(&exe);
         std::fs::write(&settings_file, bot::settings_json(exe))
             .with_context(|| format!("write {}", settings_file.display()))?;
+        // A CLI whose hooks run in its own process (OpenCode): the adapter
+        // calling `axe bot inbox`, written next to the settings.
+        let mut hook_plugin = String::new();
+        let plugin = crate::harness::get(&rt.harness).map(|h| h.hook_plugin);
+        if let Some((files, named)) = plugin.and_then(|k| bot::hook_plugin(k, exe)) {
+            for (rel, body) in files {
+                let path = dir.join(rel);
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .with_context(|| format!("create {}", parent.display()))?;
+                }
+                std::fs::write(&path, body).with_context(|| format!("write {}", path.display()))?;
+            }
+            hook_plugin = dir.join(named).display().to_string();
+        }
 
         // A CLI that reads a bot's system prompt from an agent file
         // (Antigravity `--agent`): that file in the runtime's login directory.
@@ -571,6 +586,7 @@ impl Dispatcher {
             ("system_prompt_toml", bot::toml_string(&system)),
             ("hooks_toml", bot::hooks_toml(exe)),
             ("bot_agent", bot_agent),
+            ("hook_plugin", hook_plugin),
         ]);
         let template = match resume {
             Some(_) => agent.resume_cmd.as_ref().expect("resume template checked"),
