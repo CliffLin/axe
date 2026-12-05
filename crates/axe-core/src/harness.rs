@@ -9,6 +9,7 @@ pub const DEFAULT_HARNESS: &str = "claude-code";
 /// harness's built-in agent (`claude`).
 pub const DEFAULT_AGENT: &str = "claude";
 
+use crate::harness_cli::{Archive, Cli, Source};
 use crate::log_format::LogFormat;
 
 /// Who serves a harness's models ([`crate::provider`]).
@@ -156,13 +157,10 @@ pub struct Harness {
     /// The config file axe writes into a runtime's login directory, from
     /// the provider logins it holds; [`ConfigFile::None`]: the CLI's own.
     pub config: ConfigFile,
-    /// The npm package of its CLI and the version axe is verified with,
-    /// for installs (`npm install -g <package>@<version>`); `None`: the
-    /// CLI is installed by hand.
-    pub package: Option<(&'static str, &'static str)>,
-    /// How people install a CLI that has no [`Harness::package`]: an npm
-    /// command or a link ([`Harness::install`]; docs/user/concepts/runtimes.md).
-    pub install: &'static str,
+    /// Its CLI's source and the version axe is verified with, whose
+    /// `MAJOR.MINOR` line runs: the node installs it itself
+    /// ([`crate::harness_cli`]; docs/user/concepts/runtimes.md).
+    pub cli: Cli,
     /// Variables every launch of the CLI gets (runs, logins, probes), on
     /// any login: Antigravity's self-update off, as axe pins the version.
     pub cli_env: &'static [(&'static str, &'static str)],
@@ -399,9 +397,13 @@ pub const HARNESSES: &[Harness] = &[
         log: LogFormat::Claude,
         inbox_hook: true,
         config: ConfigFile::None,
-        package: None,
-        install: "npm install -g @anthropic-ai/claude-code",
-        cli_env: &[],
+        cli: Cli {
+            source: Source::Npm("@anthropic-ai/claude-code"),
+            min: "2.1.332",
+        },
+        // `DISABLE_AUTOUPDATER`: Claude Code's own updates off, as axe pins
+        // the version (a variable 2.1.332 reads).
+        cli_env: &[("DISABLE_AUTOUPDATER", "1")],
         home_own: &[],
         bot_agent_file: None,
     },
@@ -475,8 +477,10 @@ pub const HARNESSES: &[Harness] = &[
         log: LogFormat::Codex,
         inbox_hook: false,
         config: ConfigFile::None,
-        package: None,
-        install: "npm install -g @openai/codex",
+        cli: Cli {
+            source: Source::Npm("@openai/codex"),
+            min: "0.173.0",
+        },
         cli_env: &[],
         home_own: &[],
         bot_agent_file: None,
@@ -547,8 +551,39 @@ pub const HARNESSES: &[Harness] = &[
         log: LogFormat::Antigravity,
         inbox_hook: false,
         config: ConfigFile::None,
-        package: None,
-        install: "https://antigravity.google/docs/cli/install",
+        // Google's installer (https://antigravity.google/cli/install.sh)
+        // reads `manifests/<platform>.json` (`version`, `url`, `sha512`),
+        // which names only the latest release: the pinned version's archives
+        // (sha512 checked on download, task 2735) are here.
+        cli: Cli {
+            source: Source::Manifest {
+                manifest: "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/{platform}.json",
+                member: "antigravity",
+                archives: &[
+                    Archive {
+                        platform: "linux_amd64",
+                        url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.22-5241614164164608/linux-x64/cli_linux_x64.tar.gz",
+                        sha512: "eeaee801572073a8fa8c1b9faaac62fd2d7e9b76e8b9bd27d5f14707cfa5c64ee8661e08e57ebba8a25efe0714c5fe9d029a29e0412c352eb6714c9699d1fb35",
+                    },
+                    Archive {
+                        platform: "linux_arm64",
+                        url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.22-5241614164164608/linux-arm/cli_linux_arm64.tar.gz",
+                        sha512: "c42f8dbf045f4041634155bcc42ad8297cbe34bf6c3e08da87cb31d9b857556496dc6bb06c57ada81e6010457c750008bacd7a4d6d599b3c951870681a857f2b",
+                    },
+                    Archive {
+                        platform: "darwin_arm64",
+                        url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.22-5241614164164608/darwin-arm/cli_mac_arm64.tar.gz",
+                        sha512: "0c48778d90b3e30b90d037e5049b359f4b74c90b63bf080d68f3362808a948aaf09e5476ad114b962c0135a5a6c91a1490228266bf406d5b5d3d0aee423e2f80",
+                    },
+                    Archive {
+                        platform: "darwin_amd64",
+                        url: "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.22-5241614164164608/darwin-x64/cli_mac_x64.tar.gz",
+                        sha512: "abc9a0c92e8df23b5635fb61bd08e947d0fa333f1cc5719e24e195b54f0fae769984c4ba41607dd6c9db5c92dda2c43725daaabdf2b0b7d6fd410c42cdd18e11",
+                    },
+                ],
+            },
+            min: "1.5.22",
+        },
         // `AGY_CLI_DISABLE_AUTO_UPDATE`: https://antigravity.google/docs/cli/troubleshooting/.
         // `AGY_CLI_FORCE_FILE_TOKEN_STORAGE` is undocumented (seen in 1.5.21
         // and 1.5.22 logs: "Using file-based token storage because
@@ -635,8 +670,10 @@ pub const HARNESSES: &[Harness] = &[
         log: LogFormat::OpenCode,
         inbox_hook: false,
         config: ConfigFile::OpenCode,
-        package: Some(("@opencode/cli", "2.4.3")),
-        install: "",
+        cli: Cli {
+            source: Source::Npm("@opencode/cli"),
+            min: "2.4.3",
+        },
         cli_env: &[],
         home_own: &[],
         bot_agent_file: None,
@@ -704,8 +741,10 @@ pub const HARNESSES: &[Harness] = &[
         log: LogFormat::Pi,
         inbox_hook: false,
         config: ConfigFile::Pi,
-        package: Some(("@earendil-works/pi-coding-agent", "1.7.0")),
-        install: "",
+        cli: Cli {
+            source: Source::Npm("@earendil-works/pi-coding-agent"),
+            min: "1.7.0",
+        },
         cli_env: &[],
         home_own: &[],
         bot_agent_file: None,
@@ -727,13 +766,12 @@ impl Harness {
             }
     }
 
-    /// How people install its CLI: `npm install -g <package>@<version>`
-    /// ([`Harness::package`]), else the row's [`Harness::install`] pointer.
+    /// How its CLI gets installed, for people: the node installs it.
     pub fn install(&self) -> String {
-        match self.package {
-            Some((p, v)) => format!("npm install -g {p}@{v}"),
-            None => self.install.to_string(),
-        }
+        format!(
+            "Install in /runtimes or `axe runtimes install {}` (axe installs {} {})",
+            self.name, self.bin, self.cli.min
+        )
     }
 
     /// Whether logins accumulate, one per provider ([`Providers::Table`]).
@@ -793,8 +831,10 @@ const TEST_HARNESSES: &[Harness] = &[Harness {
     log: LogFormat::Codex,
     inbox_hook: false,
     config: ConfigFile::None,
-    package: None,
-    install: "",
+    cli: Cli {
+        source: Source::Npm("keys-test"),
+        min: "1.0.0",
+    },
     cli_env: &[],
     home_own: &[],
     bot_agent_file: None,
@@ -948,8 +988,21 @@ mod tests {
                 let t = h.model_effort_args.join(" ");
                 assert!(t.contains("{model}") && t.contains("{effort}"), "{n}");
             }
-            if let Some((pkg, version)) = h.package {
-                assert!(!pkg.is_empty() && version.split('.').count() == 3, "{n}");
+            // A pinned version is `x.y.z`; a manifest source pins an archive
+            // for each platform a node runs on.
+            assert!(
+                crate::harness_cli::Version::parse(h.cli.min).is_some(),
+                "{n}"
+            );
+            if let Source::Manifest {
+                manifest, archives, ..
+            } = h.cli.source
+            {
+                assert!(manifest.contains("{platform}"), "{n}");
+                for p in ["linux_amd64", "linux_arm64"] {
+                    let a = archives.iter().find(|a| a.platform == p).expect(p);
+                    assert!(a.url.contains(h.cli.min) && a.sha512.len() == 128, "{n}");
+                }
             }
             assert_eq!(by_bin(h.bin).map(|x| x.name), Some(n));
         }
@@ -1019,7 +1072,8 @@ mod tests {
             .config
             .render(&[d("deepseek")])
             .is_empty());
-        assert_eq!(h.package, Some(("@opencode/cli", "2.4.3")));
+        assert_eq!(h.cli.source, Source::Npm("@opencode/cli"));
+        assert_eq!(h.cli.min, "2.4.3");
     }
 
     /// Pi's settings: the first provider and its model, never a key, in
@@ -1060,10 +1114,8 @@ mod tests {
         );
         let text = &h.config.render(&[])[0].1;
         assert!(!text.contains("default"), "{text}");
-        assert_eq!(
-            h.package,
-            Some(("@earendil-works/pi-coding-agent", "1.7.0"))
-        );
+        assert_eq!(h.cli.source, Source::Npm("@earendil-works/pi-coding-agent"));
+        assert_eq!(h.cli.min, "1.7.0");
         assert_eq!(
             crate::rule::Use {
                 harness: "pi".into(),
