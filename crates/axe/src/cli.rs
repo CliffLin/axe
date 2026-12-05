@@ -5483,17 +5483,15 @@ fn run_cmd(cli: &Cli) -> Result<()> {
                 std::fs::create_dir_all(dir)
                     .with_context(|| format!("create {}", dir.display()))?;
             }
-            let cfg = Config::parse(config::STARTER)?;
+            Config::parse(config::STARTER)?;
             std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
                 .open(&path)
                 .and_then(|mut f| std::io::Write::write_all(&mut f, config::STARTER.as_bytes()))
                 .with_context(|| format!("write {}", path.display()))?;
-            let demo = cfg.workspace_root().join("demo");
             println!("wrote {}", path.display());
             println!("first task, with the stub agent (no model):");
-            println!("  mkdir -p {}", demo.display());
             println!("  axe server &");
             println!("  axe task add --project demo --title \"first task\" --agent stub");
             println!("  axe node --once");

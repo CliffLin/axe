@@ -22,11 +22,9 @@ fn init_writes_a_starter_config_whose_stub_agent_finishes_a_first_task() {
     let out = init(&[]);
     assert!(out.status.success(), "{out:?}");
     let stdout = String::from_utf8(out.stdout).unwrap();
-    let demo = d.path().join("workspace/demo");
-    assert!(
-        stdout.contains(&format!("mkdir -p {}", demo.display())),
-        "{stdout}"
-    );
+    // Tasks run in generated run folders: no project folder to create.
+    assert!(!stdout.contains("mkdir"), "{stdout}");
+    assert!(stdout.contains("axe node --once"), "{stdout}");
     let written = std::fs::read_to_string(&cfg).unwrap();
     assert_eq!(
         String::from_utf8(init(&["--print"]).stdout).unwrap(),
@@ -39,7 +37,6 @@ fn init_writes_a_starter_config_whose_stub_agent_finishes_a_first_task() {
     assert_eq!(std::fs::read_to_string(&cfg).unwrap(), written);
 
     // The printed first task: the stub agent runs `axe` from PATH.
-    std::fs::create_dir_all(&demo).unwrap();
     let path = format!(
         "{}:{}",
         Path::new(BIN).parent().unwrap().display(),
@@ -63,4 +60,5 @@ fn init_writes_a_starter_config_whose_stub_agent_finishes_a_first_task() {
     assert!(s
         .ok(&["task", "log", id, "--full"])
         .contains("stub agent ran in"));
+    assert!(!d.path().join("workspace/demo").exists());
 }

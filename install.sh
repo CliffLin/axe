@@ -91,4 +91,5 @@ case ":$PATH:" in
 esac
 
 echo
-echo "Done. Now ask your coding agent to set up axe."
+echo "Done. Now ask your coding agent to \"Set up axe.\""
+echo "Or step by step (about five minutes): the Quickstart at https://axe-os.io/docs"
