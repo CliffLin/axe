@@ -23,6 +23,7 @@ pub mod goal;
 pub mod goal_board;
 pub mod harness;
 pub mod harness_cli;
+pub mod hosts;
 pub mod housekeeping;
 pub mod log_format;
 pub mod metrics;

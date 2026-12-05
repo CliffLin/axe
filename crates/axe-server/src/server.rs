@@ -25,6 +25,7 @@ use crate::db::{self, Actor, Changes, Claim, Filter, NewTask, RunFilter};
 use crate::doc;
 use crate::form;
 use crate::goal;
+use crate::hosts::{HostKind, Hosts};
 use crate::node_metrics;
 use crate::remote;
 use crate::routine;
@@ -119,6 +120,8 @@ struct State {
     /// Telegram gateway, when `[telegram]` is configured.
     telegram: Option<Arc<Gateway>>,
     blobs: blob::Store,
+    /// `[server] domain`'s host model; `None`: every host is the portal.
+    hosts: Option<Hosts>,
     /// The doc store; `None` when it could not open (no `git`).
     docs: Option<doc::Store>,
     /// Sealed forms; open ones kept in `forms.json` next to the db (`form.rs`).
@@ -513,6 +516,7 @@ pub fn run(opts: Options, cfg: Config, stop: Arc<AtomicBool>) -> Result<()> {
         #[cfg(not(feature = "telegram"))]
         telegram: None,
         blobs,
+        hosts: cfg.server.hosts()?,
         docs,
         forms: form::Forms::open(forms_path, remote::epoch()),
         logins: crate::login::Codes::default(),
@@ -813,32 +817,52 @@ fn board_press(req: &Request) -> bool {
 }
 
 /// The request comes from a page of this server: its `Origin` names the
-/// host it was sent to. Browsers send `Origin` on every POST, so a session
-/// write from another site (or with no `Origin`) is refused on top of the
-/// cookie's `SameSite=Lax`.
-fn same_origin(req: &Request) -> bool {
+/// host it was sent to (with `[server] scheme`, over that scheme, so an
+/// `http://` page cannot write to an `https` portal). Browsers send `Origin`
+/// on every POST, so a session write from another site (or with no
+/// `Origin`) is refused on top of the cookie's `SameSite=Lax`.
+fn same_origin(st: &State, req: &Request) -> bool {
     let (Some(origin), Some(host)) = (req.headers.get("origin"), req.headers.get("host")) else {
         return false;
     };
-    origin
-        .split_once("://")
-        .is_some_and(|(scheme, authority)| matches!(scheme, "http" | "https") && authority == host)
+    origin_matches(origin, host, st.hosts.as_ref().map(Hosts::scheme))
+}
+
+/// `Origin` is `<scheme>://<Host>`, over `scheme` when the server has one.
+fn origin_matches(origin: &str, host: &str, scheme: Option<&str>) -> bool {
+    origin.split_once("://").is_some_and(|(s, authority)| {
+        let scheme_ok = match scheme {
+            Some(want) => s == want,
+            None => matches!(s, "http" | "https"),
+        };
+        scheme_ok && authority == host
+    })
 }
 
 /// Longest sealed message link a Telegram button carries.
 #[cfg(feature = "telegram")]
 const SEALED_LINK_MAX: usize = 4096;
 
-/// Name of the dashboard's read-session cookie.
-const SESSION_COOKIE: &str = "axe_read";
+/// The dashboard's read-session cookie name and attributes. Over `https`
+/// (`[server] scheme`) it is `__Host-axe_read` and `Secure`: browsers keep a
+/// `__Host-` cookie only when it has no `Domain`, so no sibling host can set
+/// one for the portal, and a plain `axe_read` is never read there.
+fn session_cookie_name(st: &State) -> (&'static str, &'static str) {
+    if st.hosts.as_ref().is_some_and(Hosts::https) {
+        ("__Host-axe_read", "; Secure")
+    } else {
+        ("axe_read", "")
+    }
+}
 
 /// The expiry of the request's valid read-session cookie.
 fn session(st: &State, req: &Request) -> Option<i64> {
     let cookies = req.headers.get("cookie")?;
+    let (name, _) = session_cookie_name(st);
     cookies
         .split(';')
         .filter_map(|c| c.trim().split_once('='))
-        .filter(|(k, _)| *k == SESSION_COOKIE)
+        .filter(|(k, _)| *k == name)
         .find_map(|(_, v)| st.blobs.verify_session(v, remote::epoch()))
 }
 
@@ -848,8 +872,9 @@ fn session(st: &State, req: &Request) -> Option<i64> {
 /// ([`board_press`], [`same_origin`]), so it carries no cross-site write.
 fn session_cookie(st: &State) -> (String, i64) {
     let exp = remote::epoch() + blob::SESSION_SECS;
+    let (name, secure) = session_cookie_name(st);
     let cookie = format!(
-        "{SESSION_COOKIE}={}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax",
+        "{name}={}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax{secure}",
         st.blobs.session_value(exp),
         blob::SESSION_SECS
     );
@@ -885,12 +910,15 @@ fn session_route(st: &State, req: &Request) -> (Response, Option<String>) {
             (reply(200, open(Some(exp))), Some(cookie))
         }
         ("POST", false) => (error(401, "unauthorized"), None),
-        ("POST", true) => (
-            reply(200, open(None)),
-            Some(format!(
-                "{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"
-            )),
-        ),
+        ("POST", true) => {
+            let (name, secure) = session_cookie_name(st);
+            (
+                reply(200, open(None)),
+                Some(format!(
+                    "{name}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax{secure}"
+                )),
+            )
+        }
         _ => (error(405, "use GET or POST"), None),
     }
 }
@@ -909,6 +937,10 @@ fn write_head(
     );
     if let Some(len) = length {
         head.push_str(&format!("Content-Length: {len}\r\n"));
+    }
+    // API JSON is never sniffed as anything else (blob responses set their own).
+    if content_type == "application/json" && !extra.contains("X-Content-Type-Options") {
+        head.push_str("X-Content-Type-Options: nosniff\r\n");
     }
     if let Some(origin) = cors {
         head.push_str(&format!(
@@ -967,7 +999,7 @@ fn allowed(st: &State, req: &Request) -> bool {
     session(st, req).is_some()
         && ((read && !private_read(&req.path))
             || store_read(req)
-            || (board_press(req) && same_origin(req)))
+            || (board_press(req) && same_origin(st, req)))
 }
 
 /// Who a board press is from: the body's actor with the token; the owner
@@ -1118,12 +1150,31 @@ fn handle(st: &State, stream: TcpStream) -> Result<()> {
     // HEAD answers a link with GET's headers (media players probe with it).
     let is_link =
         matches!(req.method.as_str(), "GET" | "HEAD") && req.path.first().is_some_and(|p| p == "b");
-    // The blob site (`[blobs] link_url`) serves signed links and nothing
-    // else: no API, no sign-in, and it never reads or sets a cookie.
-    if st
-        .blobs
-        .is_link_host(req.headers.get("host").map(String::as_str))
-    {
+    // With `[server] domain`, the `Host` picks the site: the portal, the
+    // blob site, or 404. Probes and scrapers (`/healthz`, `/metrics`) reach
+    // the pod by IP, so those two answer on any host.
+    let host = req.headers.get("host").map(String::as_str);
+    let blob_site = match &st.hosts {
+        None => st.blobs.is_link_host(host),
+        Some(h) => match h.classify(host) {
+            HostKind::Portal => false,
+            HostKind::Blob => true,
+            HostKind::Unknown
+                if matches!(req.method.as_str(), "GET" | "HEAD")
+                    && matches!(req.path.as_slice(), [p] if p == "healthz" || p == "metrics") =>
+            {
+                false
+            }
+            HostKind::Unknown => {
+                observe(404);
+                return Ok(write_response(&mut w, &error(404, "unknown host"), None)?);
+            }
+        },
+    };
+    // The blob site (`[blobs] link_url`, or `b{sep}D`) serves signed links
+    // and nothing else: no API, no sign-in, and it never reads or sets a
+    // cookie.
+    if blob_site {
         if is_link {
             return blob_link_get(st, &mut w, &req, &observe);
         }
@@ -4925,7 +4976,33 @@ fn connect_dispatcher(
 
 #[cfg(test)]
 mod tests {
-    use super::{byte_range, doc_redirect, reason, ByteRange::*};
+    use super::{byte_range, doc_redirect, origin_matches, reason, ByteRange::*};
+
+    #[test]
+    fn session_writes_need_the_portal_origin_over_its_scheme() {
+        // No `[server] scheme`: either scheme, the same host.
+        assert!(origin_matches("http://axe.lan", "axe.lan", None));
+        assert!(origin_matches("https://axe.lan", "axe.lan", None));
+        assert!(!origin_matches("http://t-x.axe.lan", "axe.lan", None));
+        assert!(!origin_matches("null", "axe.lan", None));
+        // `scheme = "https"`: an http page cannot write.
+        assert!(origin_matches(
+            "https://u1.axe.example",
+            "u1.axe.example",
+            Some("https")
+        ));
+        assert!(!origin_matches(
+            "http://u1.axe.example",
+            "u1.axe.example",
+            Some("https")
+        ));
+        assert!(!origin_matches(
+            "https://b-u1.axe.example",
+            "u1.axe.example",
+            Some("https")
+        ));
+        assert!(origin_matches("http://axe.lan", "axe.lan", Some("http")));
+    }
 
     #[test]
     fn old_doc_links_go_to_the_short_link() {
