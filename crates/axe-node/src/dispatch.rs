@@ -473,6 +473,11 @@ impl Dispatcher {
             plain.runtimes = None;
             Registry::load(&plain).expect("implicit runtimes always load")
         });
+        // The node installs its runtimes' CLIs into `cli_dir` (first on its
+        // PATH since `axe node` started; task 2735).
+        let runtimes = runtimes.with_clis(crate::harness_cli::Clis::new(
+            crate::harness_cli::Store::new(cfg.cli_dir()),
+        ));
         Dispatcher {
             store,
             runs: Vec::new(),
@@ -873,6 +878,12 @@ impl Dispatcher {
                     .runtimes
                     .create(&self.cfg, q["harness"].as_str().unwrap_or(""))
                     .map(|name| json!({"runtime": name})),
+                // `/runtimes` Install and `axe runtimes install|upgrade`:
+                // started here, finished in the background.
+                Some("runtime_install") => {
+                    self.runtimes.install(q["target"].as_str().unwrap_or(""))
+                }
+                Some("runtime_upgrade") => self.runtimes.upgrade(q["runtime"].as_str()),
                 Some("runtime_remove") => {
                     let name = q["runtime"].as_str().unwrap_or("");
                     let live = self.in_use(name);
@@ -952,7 +963,11 @@ impl Dispatcher {
                     // their own.
                     if !matches!(
                         a.class.as_str(),
-                        runtime::LOGIN_OK | runtime::LOGIN_FAILED | runtime::NEARLY_OUT
+                        runtime::LOGIN_OK
+                            | runtime::LOGIN_FAILED
+                            | runtime::NEARLY_OUT
+                            | runtime::INSTALLED
+                            | runtime::INSTALL_FAILED
                     ) && !a.credit_check()
                         && a.provider.is_none()
                     {

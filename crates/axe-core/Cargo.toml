@@ -42,6 +42,7 @@ ts-rs = { workspace = true, optional = true }
 opus-pure.workspace = true
 bzip2.workspace = true
 tar.workspace = true
+flate2.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

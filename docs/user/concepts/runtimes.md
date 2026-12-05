@@ -46,22 +46,57 @@ or needs_login, or its weekly quota reaching 80%, sends the owner one card
 [runtimes from Telegram](../guides/runtimes-from-telegram.md)). Without `[runtimes]`, every agent the config sets, plus `claude`, is a runtime on the default
 login and always healthy.
 
-**Installed.** A runtime can run and log in only when the program its agent
-template starts (the harness row's `bin` for the built-in agents: `claude`,
-`codex`, `agy`, `opencode`, `pi`) is on the node's `PATH`
-(`harness::on_path`). The node checks it with every report: a runtime whose
-CLI is missing reports state `not_installed` (`runtime::NOT_INSTALLED`, never
-stored; not healthy) with its `install` pointer, and the report lists the
-harnesses whose CLI is missing (`not_installed`). `axe runtimes list` shows
-it as `not installed (install: ...)`, `/runtimes` offers it no login, and
-Add refuses the harness ("Antigravity is not installed on this node (agy is
-not on its PATH). Install: ..."; `Registry::create`). It comes back as
-before once the CLI is installed. The install pointer is the row's
-(`Harness::install`): `npm install -g <package>@<version>` for a CLI with an
-npm package axe is verified with (OpenCode, Pi), otherwise
-`npm install -g @anthropic-ai/claude-code` (Claude),
-`npm install -g @openai/codex` (Codex) and
-<https://antigravity.google/docs/cli/install> (Antigravity).
+**Installed.** The node installs each runtime's CLI itself, at the version
+axe pins. Each harness row pins its CLI (`Harness::cli`, `harness_cli.rs`): a
+source, and the version axe was verified with. The source is an npm package
+(Claude `@anthropic-ai/claude-code`, Codex `@openai/codex`, OpenCode
+`@opencode/cli`, Pi `@earendil-works/pi-coding-agent`) or, for Antigravity,
+Google's release manifest plus the pinned version's archives (sha512
+checked). That version's `MAJOR.MINOR` is the runtime's **line**: a stable
+release of the same line at or above the pinned version is compatible
+(Claude 2.1.x from 2.1.332, Codex 0.173.x, Antigravity 1.5.x from 1.5.22,
+OpenCode 2.4.x from 2.4.3, Pi 1.7.x). A breaking line is another harness
+row; patches never are.
+
+- **Where.** `cli_dir` (default `~/.local/state/axe/clis`; `$AXE_CLI_DIR`
+  wins) holds `<harness>/<version>/` per installed version and
+  `bin/<bin>`, a link to the current one, which `axe node` puts first on
+  its `PATH` at start. Every run, login and probe finds the node's own
+  copy first. The node keeps the current version and the one it replaced,
+  and removes older ones.
+- **Which copy runs.** The first `bin` on the `PATH` (the node's copy first)
+  runs when its `--version` is in the line. A hand install in the line is
+  used as it is, and so is a program that prints no version (a wrapper or a
+  test stub). A copy outside the line is never used: the node installs the
+  pinned version in front of it.
+- **When it installs.** The node checks with every report. A runtime whose
+  CLI is missing or outside its line reports `not_installed`
+  (`runtime::NOT_INSTALLED`, never stored, not healthy) with the reason in
+  `install`. The node then installs the pinned version in the background
+  and reports `installing` meanwhile. When the install finishes, a card goes
+  out: *Log in* for a runtime that needs one. A failed install (offline, npm
+  missing, a sha512 mismatch) leaves the runtime `not_installed`, with the
+  failing step as its reason. The node does not retry it on its own: it
+  tries again on *Install* (`/runtimes`), `axe runtimes install <runtime>`,
+  or the next node start.
+- **Upgrades** happen only when someone runs `axe runtimes upgrade
+  [RUNTIME]` (every runtime's CLI when no runtime is named). It installs
+  the latest stable release in the line (`npm view <package> versions`, or
+  the manifest's release when it is in the line), prints `claude-code:
+  2.1.332 -> 2.1.337` or `already the latest in its line`, and never leaves
+  the line. Operators who want regular upgrades schedule that command
+  themselves (a routine). A pin bump, which can be a new line, ships as an
+  axe release; the node then installs it for any runtime whose CLI falls
+  outside the new line.
+- **Self-update stays off**, because axe pins the version. Claude gets
+  `DISABLE_AUTOUPDATER=1` and Antigravity `AGY_CLI_DISABLE_AUTO_UPDATE=true`
+  (`Harness::cli_env`, on every launch). OpenCode's config sets `update:
+  disable`, and Pi runs `--offline`.
+
+npm installs need Node.js with npm on the node. `GET /api/runtimes` shows
+each harness's CLI under `clis` (state, version, whether it is the node's
+own, the line, and the last install or upgrade), and each runtime's under
+`cli`. `axe runtimes list` shows the version (`cli 2.1.332`).
 
 **Providers.** A provider is who serves and bills the model; the provider
 table holds one row each (`provider.rs`: `deepseek`, `openrouter`, `openai`,
@@ -157,8 +192,8 @@ unavailable provider (`failure::pi`). Its session transcripts
 Claude's (`retention::scan_pi`).
 
 **Antigravity.** The `antigravity` row runs Google's Antigravity CLI
-(`agy`, verified on 1.5.22; not on npm, installed from Google's release
-manifest by hand) as `agy --output-format stream-json
+(`agy`, verified on 1.5.22; not on npm, installed by the node from Google's
+release manifest, see Installed above) as `agy --output-format stream-json
 --dangerously-skip-permissions --print=<prompt>`, and resumes with
 `--conversation <id>`, the id its `init` line printed (`jsonl:conversation_id`;
 an empty one, from a run that failed before a conversation, is none). Tools

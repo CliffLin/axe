@@ -2737,6 +2737,40 @@ fn use_help() -> String {
     )
 }
 
+/// Waits for the node to finish installing or upgrading the CLIs of
+/// `harnesses` (started at node time `since`), printing each outcome as it
+/// lands; false when one failed.
+fn wait_clis(client: &Client, harnesses: &[String], since: i64) -> Result<bool> {
+    let started = std::time::Instant::now();
+    let mut left: Vec<&String> = harnesses.iter().collect();
+    let mut ok = true;
+    while !left.is_empty() {
+        if started.elapsed() > std::time::Duration::from_secs(1800) {
+            anyhow::bail!(
+                "the node has not finished {} after 30 minutes; see `axe runtimes list`",
+                left.iter()
+                    .map(|h| h.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        let v: Value = client.get("/api/runtimes", &[])?;
+        left.retain(|h| {
+            let c = &v["clis"][h.as_str()];
+            let last = &c["last"];
+            let done =
+                c["state"] != "installing" && last["at"].as_i64().is_some_and(|a| a >= since);
+            if done {
+                println!("{}", crate::harness_cli::outcome_line(h, last));
+                ok &= last["error"].is_null();
+            }
+            !done
+        });
+    }
+    Ok(ok)
+}
+
 #[derive(Subcommand)]
 enum RuntimesCmd {
     /// Every runtime with its state, limit, last failure and quota
@@ -2773,6 +2807,16 @@ enum RuntimesCmd {
     /// Remove a runtime from the node (refused while it has live runs); its
     /// stored credentials are deleted
     Rm { runtime: String },
+    /// Install the pinned CLI of a runtime (or a harness) on the node, as
+    /// /runtimes Install does; waits for it and prints the version
+    Install {
+        /// A runtime, or a harness
+        target: String,
+    },
+    /// Upgrade a runtime's CLI (every runtime's, with none) to the latest
+    /// release in axe's pinned line, printing old -> new; the node never
+    /// upgrades on its own
+    Upgrade { runtime: Option<String> },
 }
 
 #[derive(Subcommand)]
@@ -5375,6 +5419,9 @@ fn run_cmd(cli: &Cli) -> Result<()> {
             housekeep,
         } => {
             let cfg = Config::load(&config::default_path()?)?;
+            // Runs, logins and probes find the node's own harness CLIs
+            // first (task 2735); set before any thread starts.
+            crate::harness_cli::put_first_on_path(&cfg.cli_dir().join("bin"));
             // The node owns the runtime registry: a broken `[runtimes] dir`
             // stops it here, not the server or the CLI.
             crate::runtime::Registry::load(&cfg).context("runtimes")?;
@@ -5585,6 +5632,43 @@ fn run_cmd(cli: &Cli) -> Result<()> {
                 let v: Value =
                     client().send("POST", &format!("/api/runtimes/{runtime}/login"), body)?;
                 println!("{}", v["text"].as_str().unwrap_or_default());
+            }
+            RuntimesCmd::Install { target } => {
+                let v: Value = client().send(
+                    "POST",
+                    &format!("/api/runtimes/{target}/install"),
+                    json!({}),
+                )?;
+                let h = v["harness"].as_str().unwrap_or_default().to_string();
+                println!(
+                    "installing {h} {} on the node…",
+                    v["version"].as_str().unwrap_or_default()
+                );
+                let since = v["at"].as_i64().unwrap_or(0);
+                if !wait_clis(&client(), &[h], since)? {
+                    std::process::exit(1);
+                }
+            }
+            RuntimesCmd::Upgrade { runtime } => {
+                let v: Value =
+                    client().send("POST", "/api/runtimes/upgrade", json!({"runtime": runtime}))?;
+                let mut ok = true;
+                if let Some(refused) = v["refused"].as_object() {
+                    for (h, why) in refused {
+                        println!("{h}: not upgraded: {}", why.as_str().unwrap_or_default());
+                        ok = false;
+                    }
+                }
+                let hs: Vec<String> = v["harnesses"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|h| h.as_str().map(String::from))
+                    .collect();
+                let since = v["at"].as_i64().unwrap_or(0);
+                if !(wait_clis(&client(), &hs, since)? && ok) {
+                    std::process::exit(1);
+                }
             }
             RuntimesCmd::Rm { runtime } => {
                 let v: Value =

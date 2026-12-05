@@ -197,6 +197,8 @@ const DONE_BUTTON: &str = "rtdone";
 const CHECK_BUTTON: &str = "rtcheck:";
 const PROVIDER_BUTTON: &str = "rtprov:";
 const KEY_BUTTON: &str = "rtkey:";
+/// Install a runtime's pinned CLI on the node (task 2735).
+const INSTALL_BUTTON: &str = "rtinst:";
 /// Buttons of the retired mixed `/runtimes` row (primary, backup, no
 /// backup, cancel a removal) and of the retired ready-card model pick
 /// (models come from routing rules): a press on an old message only gets
@@ -232,6 +234,8 @@ enum RuntimePress<'a> {
     Confirm(&'a str),
     /// Check a login now: a passing check ends out of credit.
     Check(&'a str),
+    /// Install a runtime's CLI on the node.
+    Install(&'a str),
     Routing,
     Done,
     Retired,
@@ -254,6 +258,9 @@ impl<'a> RuntimePress<'a> {
         }
         if let Some(n) = data.strip_prefix(CHECK_BUTTON) {
             return Some(RuntimePress::Check(n));
+        }
+        if let Some(n) = data.strip_prefix(INSTALL_BUTTON) {
+            return Some(RuntimePress::Install(n));
         }
         if let Some(n) = data.strip_prefix(LOGIN_CANCEL) {
             return Some(RuntimePress::CancelLogin(n));
@@ -328,6 +335,7 @@ fn runtimes_screen(r: &Routing, c: &Clock) -> Screen {
                     .unwrap_or_else(|| h.display.to_string());
                 button(label, format!("{ADD_BUTTON}{}", h.name))
             })
+            .chain(install_buttons(r))
             .collect();
         return (text, fit(buttons.chunks(3).map(<[_]>::to_vec).collect()));
     }
@@ -351,9 +359,16 @@ fn runtimes_screen(r: &Routing, c: &Clock) -> Screen {
     (text, fit(rows))
 }
 
-/// One runtime (A2): Log in when it needs one, Remove…, Back.
+/// One runtime (A2): Install when its CLI is missing, Log in when it needs
+/// one, Remove…, Back.
 fn runtime_screen(r: &Routing, a: &Account, c: &Clock) -> Screen {
     let mut rows = vec![];
+    if r.managed && a.state == crate::runtime::NOT_INSTALLED {
+        rows.push(vec![button(
+            "Install",
+            format!("{INSTALL_BUTTON}{}", a.name),
+        )]);
+    }
     let can_login = !crate::runtime::login_methods(&a.harness).is_empty();
     if r.managed && can_login && a.state == crate::runtime::NEEDS_LOGIN {
         rows.push(vec![button("Log in", format!("{LOGIN_BUTTON}{}", a.name))]);
@@ -396,11 +411,26 @@ fn installed(r: &Routing) -> impl Iterator<Item = &'static crate::harness::Harne
         .filter(|h| !r.not_installed.iter().any(|n| n == h.name))
 }
 
-/// Pick a provider (A3): the tools the node has installed, then a line
-/// on how to install each other one.
+/// `Install <Tool>` for each tool the node has not installed: Add, which
+/// installs it first ([`crate::runtime::Registry::create`]).
+fn install_buttons(r: &Routing) -> impl Iterator<Item = (String, String)> + '_ {
+    r.not_installed
+        .iter()
+        .filter_map(|n| crate::harness::get(n))
+        .map(|h| {
+            button(
+                format!("Install {}", h.display),
+                format!("{ADD_BUTTON}{}", h.name),
+            )
+        })
+}
+
+/// Pick a provider (A3): the tools the node has installed, then Install
+/// for each other one.
 fn add_screen(r: &Routing) -> Screen {
     let buttons: Vec<_> = installed(r)
         .map(|h| button(h.display, format!("{ADD_BUTTON}{}", h.name)))
+        .chain(install_buttons(r))
         .collect();
     let mut rows: Vec<_> = buttons.chunks(3).map(<[_]>::to_vec).collect();
     rows.push(vec![button("Cancel", RUNTIMES_BUTTON)]);
@@ -497,6 +527,16 @@ fn login_screen(name: &str, harness: &str) -> Screen {
     (crate::runtime_views::login_text(name, harness), fit(rows))
 }
 
+/// An install runs on the node (`/runtimes` Install or Add of a tool it
+/// lacks): its card follows.
+fn installing_screen(harness: &str) -> Screen {
+    let version = crate::harness::get(harness).map_or("", |h| h.cli.min);
+    (
+        crate::runtime_views::installing_text(harness, version),
+        vec![vec![button("Back", RUNTIMES_BUTTON)]],
+    )
+}
+
 /// Confirm removing `a` (A6): Keep, or Remove.
 fn remove_screen(r: &Routing, a: &Account) -> Screen {
     let text = crate::runtime_views::remove_text(a, r.primary_of(&a.name).len());
@@ -524,8 +564,8 @@ fn routing_screen(r: &Routing, me: &str, c: &Clock) -> Screen {
 fn card_buttons(a: &Value, r: &Routing) -> (Vec<(String, String)>, bool) {
     use crate::failure::OUT_OF_CREDIT;
     use crate::runtime::{
-        ADD_REMOVED, CREDIT_FAILED, CREDIT_OK, DEGRADED, LIMITED, LOGIN_FAILED, LOGIN_OK,
-        NEARLY_OUT, NEEDS_LOGIN, REMOVED,
+        ADD_REMOVED, CREDIT_FAILED, CREDIT_OK, DEGRADED, INSTALLED, INSTALL_FAILED, LIMITED,
+        LOGIN_FAILED, LOGIN_OK, NEARLY_OUT, NEEDS_LOGIN, REMOVED,
     };
     let name = a["runtime"].as_str().unwrap_or_default();
     let harness = a["harness"].as_str().unwrap_or_default();
@@ -561,6 +601,15 @@ fn card_buttons(a: &Value, r: &Routing) -> (Vec<(String, String)>, bool) {
             true,
         ),
         (Some(LOGIN_FAILED), _) => (vec![done()], false),
+        (Some(INSTALLED), Some(NEEDS_LOGIN)) => (
+            vec![button("Log in", format!("{LOGIN_BUTTON}{name}")), done()],
+            false,
+        ),
+        (Some(INSTALLED), _) => (vec![done()], false),
+        (Some(INSTALL_FAILED), _) => (
+            vec![button("Install", format!("{INSTALL_BUTTON}{name}")), done()],
+            false,
+        ),
         (Some(CREDIT_OK), _) => (vec![], false),
         (Some(CREDIT_FAILED), _) => (vec![done()], false),
         // Out of credit (402): the owner tops up, then checks (no end time).
@@ -1885,6 +1934,7 @@ impl Gateway {
             | RuntimePress::Add(_)
             | RuntimePress::New
             | RuntimePress::Check(_)
+            | RuntimePress::Install(_)
             | RuntimePress::Retired => screen || card,
             _ => screen,
         };
@@ -1942,15 +1992,30 @@ impl Gateway {
             RuntimePress::Account(name) => account(name),
             RuntimePress::New => add_screen(&r),
             // A bot with no runtime yet starts on its first login (the action).
+            // A tool the node lacks is installed first: its card offers the
+            // login.
             RuntimePress::Add(harness) => match store.runtime_add(actor, harness, Some(&me)) {
                 Ok(name) => {
                     self.login_started(&name, &me, chat);
-                    first_login_screen(&name, harness)
+                    match r.not_installed.iter().any(|h| h == harness) {
+                        true => installing_screen(harness),
+                        false => first_login_screen(&name, harness),
+                    }
                 }
                 Err(e) => {
                     let (text, rows) = runtimes_screen(&r, &clock);
                     let p = routing::tool_name(harness);
                     (format!("No {p} runtime added: {e:#}\n\n{text}"), rows)
+                }
+            },
+            RuntimePress::Install(name) => match store.runtime_install(name) {
+                Ok(v) => {
+                    self.login_started(name, &me, chat);
+                    installing_screen(v["harness"].as_str().unwrap_or_default())
+                }
+                Err(e) => {
+                    let (text, rows) = account(name);
+                    (format!("Not installed: {e:#}\n\n{text}"), rows)
                 }
             },
             RuntimePress::Menu(name) => {
@@ -4693,25 +4758,24 @@ mod tests {
         }
 
         /// A harness whose CLI the node lacks (`agy` not on its PATH): its
-        /// runtime shows "not installed" with how to install it and no
-        /// login, and Add offers it no button (task 2734).
+        /// runtime shows "not installed" with why and Install, no login
+        /// (task 2734); Add offers Install <tool>, which installs it first,
+        /// and the install's card offers the login (task 2735).
         #[test]
-        fn a_harness_not_installed_offers_no_login() {
+        fn a_harness_not_installed_offers_install_then_login() {
             let c = Clock::new("Asia/Taipei", NOW);
-            let install = "https://antigravity.google/docs/cli/install";
+            let why = "agy is not installed on the node";
             let agy = json!({"name": "antigravity-1", "harness": "antigravity",
                              "agent": "antigravity", "state": "not_installed",
                              "healthy": false, "in_use": 0, "never_logged_in": true,
-                             "install": install});
+                             "install": why});
             let v = json!({"managed": true, "report_age_seconds": 3, "stale": false,
                            "runtimes": [rt("claude-1", "ok", None, 0), agy],
                            "not_installed": ["antigravity"]});
             let r = Routing::build(&v, &[], &[]);
             let (text, _) = runtimes_screen(&r, &c);
             assert!(
-                text.contains(&format!(
-                    "! Antigravity 1 is not installed on the node. Install: {install}"
-                )),
+                text.contains("! Antigravity 1 is not installed on the node: tap it to install."),
                 "{text}"
             );
             assert!(text.contains("Antigravity 1   not installed"), "{text}");
@@ -4721,36 +4785,80 @@ mod tests {
                 text.starts_with("Antigravity 1 · Antigravity\nNot installed."),
                 "{text}"
             );
+            assert!(text.contains(&format!("Why: {why}.")), "{text}");
             assert!(
-                text.contains(&format!("Install it on the node: {install}")),
+                text.contains("Install puts Antigravity 1.5.22 on the node"),
                 "{text}"
             );
-            assert_eq!(labels(&rows), [vec!["Remove…"], vec!["Back"]]);
+            assert_eq!(
+                labels(&rows),
+                [vec!["Install"], vec!["Remove…"], vec!["Back"]]
+            );
+            assert_eq!(data(&rows)[0], "rtinst:antigravity-1");
+            assert_eq!(
+                RuntimePress::parse("rtinst:antigravity-1"),
+                Some(RuntimePress::Install("antigravity-1"))
+            );
             let (text, rows) = add_screen(&r);
             assert_eq!(
                 text,
-                format!(
-                    "Add a runtime\nWhich one?\nAntigravity is not installed on the node. \
-                     Install: {install}"
-                )
+                "Add a runtime\nWhich one?\nAntigravity is not installed on the node: Install \
+                 Antigravity puts agy 1.5.22 there."
             );
             assert_eq!(
                 labels(&rows),
                 [
                     vec!["Claude", "Codex", "OpenCode"],
-                    vec!["Pi"],
+                    vec!["Pi", "Install Antigravity"],
                     vec!["Cancel"]
                 ]
             );
-            // No runtime yet: no login button for it either.
+            assert!(data(&rows).contains(&"rtadd:antigravity"));
+            let (text, rows) = installing_screen("antigravity");
+            assert_eq!(
+                text,
+                "Installing Antigravity 1.5.22 on the node…\nA card follows when it is done (a \
+                 minute or two), with the login."
+            );
+            assert_eq!(labels(&rows), [vec!["Back"]]);
+            // No runtime yet: Install, never a login, for it.
             let v = json!({"managed": true, "report_age_seconds": 3, "stale": false,
                            "runtimes": [], "not_installed": ["antigravity"]});
             let (text, rows) = runtimes_screen(&Routing::build(&v, &[], &[]), &c);
-            assert!(text.ends_with(&format!("Install: {install}")), "{text}");
             assert!(
-                !data(&rows).iter().any(|d| d.contains("antigravity")),
+                text.ends_with("Install Antigravity puts agy 1.5.22 there."),
+                "{text}"
+            );
+            assert!(
+                labels(&rows).concat().contains(&"Install Antigravity"),
                 "{rows:?}"
             );
+            // The install's cards: the login once it is in, Install again
+            // after a failure.
+            let ok = json!({"runtime": "antigravity-1", "harness": "antigravity",
+                            "state": "needs_login", "class": "installed", "message": "1.5.22"});
+            assert_eq!(
+                crate::runtime_views::alert_text(&ok, &r, Some("cos"), &c),
+                "Antigravity 1: Antigravity 1.5.22 is installed on the node.\nLog in to use it."
+            );
+            let (b, state_card) = card_buttons(&ok, &r);
+            assert_eq!(
+                b,
+                [
+                    ("Log in".to_string(), "rtlogin:antigravity-1".to_string()),
+                    ("Done".to_string(), "rtdone".to_string())
+                ]
+            );
+            assert!(!state_card);
+            let failed = json!({"runtime": "antigravity-1", "harness": "antigravity",
+                                "state": "needs_login", "class": "install_failed",
+                                "message": "download https://x: Connection refused"});
+            assert_eq!(
+                crate::runtime_views::alert_text(&failed, &r, Some("cos"), &c),
+                "Antigravity 1: Antigravity could not be installed on the node.\nWhy: download \
+                 https://x: Connection refused\nIt stays not installed; tap Install to try again."
+            );
+            assert_eq!(card_buttons(&failed, &r).0[0].1, "rtinst:antigravity-1");
         }
 
         #[test]

@@ -348,6 +348,10 @@ const TWINS: &[(&str, &str)] = &[
     ("runtime_add", r#"("POST", ["api", "runtimes"])"#),
     ("runtime_remove", r#"("DELETE", ["api", "runtimes", name])"#),
     (
+        "runtime_install",
+        r#"("POST", ["api", "runtimes", target, "install"])"#,
+    ),
+    (
         "runtime_check",
         r#"("POST", ["api", "runtimes", name, "check"])"#,
     ),

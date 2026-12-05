@@ -96,6 +96,8 @@ impl Server {
             .env("AXE_CONFIG", &self.config)
             .env("AXE_DB", "/nonexistent/forbidden.sqlite")
             .env("AXE_BIN", BIN)
+            // The node's own CLI installs stay in the test's folder (task 2735).
+            .env("AXE_CLI_DIR", self.config.with_file_name("clis"))
             .envs(env.iter().copied())
             .env("PATH", self.harness_path(env))
             .stdout(Stdio::piped())
@@ -103,8 +105,9 @@ impl Server {
         Worker(c.spawn().unwrap())
     }
     /// The node's `PATH`: the test's own (`env`'s `PATH`, else the
-    /// process's), then a directory with a stub (exits 1: signed out) for
-    /// every harness CLI. A node offers no login for a CLI it lacks (task
+    /// process's), then a directory with a stub (exits 1: signed out, and
+    /// prints no version, so the node uses it as it is) for every harness
+    /// CLI. A node offers no login for a CLI it lacks (task
     /// 2734), so tests behave the same on hosts with and without the real
     /// CLIs; a test's own fakes, earlier on the PATH, still win.
     fn harness_path(&self, env: &[(&str, &str)]) -> String {

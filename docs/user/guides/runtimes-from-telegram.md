@@ -23,10 +23,12 @@ Codex shows none. One button per runtime (marked
 one button per tool, three a row (*Log in Claude*, *Log in Codex*, *Antigravity*, *Set up OpenCode*,
 *Set up Pi*: a label that would pass 16 characters is the tool's name alone), both from the harness rows
 (`runtime_views::tools`, `telegram::runtimes_screen`). A tool whose CLI the
-node has not installed gets no button there or under *Add runtime*, only a
-line with how to install it ("Antigravity is not installed on the node.
-Install: ..."; see [Runtimes](../concepts/runtimes.md), Installed), so a
-sign-in that could not start is never offered. Every button edits
+node has not installed gets *Install <tool>* there and under *Add runtime*
+instead of a login. It adds the runtime and has the node install the pinned
+CLI ("Installing Antigravity 1.5.22 on the node…"). A card follows when the
+install finishes: *Log in* on success, or the reason and *Install* to try
+again (see [Runtimes](../concepts/runtimes.md), Installed). A sign-in that
+could not start is never offered. Every button edits
 the same message in place (`Gateway::runtimes_press`); runtime screens
 never change what a bot or task runs on.
 
@@ -34,9 +36,10 @@ never change what a bot or task runs on.
   a runtime that holds several provider keys, one line per provider), with
   *Log in* when it needs one, *Check* when it is out of credit, *Remove…*
   and *Back* (`telegram::runtime_screen`). A runtime whose CLI is not
-  installed on the node shows "Not installed." and how to install it, with
-  no *Log in* or *Add provider* (only *Remove…* and *Back*); it works as
-  before once the CLI is installed.
+  installed on the node shows "Not installed." and why, with *Install* (the
+  node installs axe's pinned version; then its card offers *Log in*) and no
+  *Log in* or *Add provider*. While the install runs, it shows "installing".
+  `axe runtimes install <runtime>` does the same from the CLI.
 - **Add runtime** asks "Which one?" (the tool), then the login method
   (`telegram::add_screen`, `telegram::login_screen`). Add (login first)
   writes `<dir>/<name>/runtime.toml` under the next free name (`claude-2`)

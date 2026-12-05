@@ -193,6 +193,9 @@ impl crate::core::Axe for State {
     fn runtime_remove(&self, runtime: &str) -> Result<String> {
         runtime_remove(self, runtime)
     }
+    fn runtime_install(&self, target: &str) -> Result<serde_json::Value> {
+        runtime_install(self, target)
+    }
     fn runtime_check(&self, runtime: &str) -> Result<()> {
         runtime_job(self, json!({"kind": "runtime_check", "runtime": runtime}))?;
         eprintln!("axe server: runtime {runtime}: check requested");
@@ -291,6 +294,13 @@ fn runtime_remove(st: &State, runtime: &str) -> Result<String> {
     let v = runtime_job(st, json!({"kind": "runtime_remove", "runtime": runtime}))?;
     eprintln!("axe server: runtime {runtime} removed");
     Ok(v["note"].as_str().unwrap_or("").to_string())
+}
+
+/// Has the node install `target`'s pinned CLI (a runtime or a harness).
+fn runtime_install(st: &State, target: &str) -> Result<serde_json::Value> {
+    let v = runtime_job(st, json!({"kind": "runtime_install", "target": target}))?;
+    eprintln!("axe server: {target}: CLI install requested");
+    Ok(v)
 }
 
 /// Has the node set or release its admission hold (a file on its host).
@@ -2957,6 +2967,20 @@ fn route(st: &State, req: &Request) -> Result<Response> {
         ("POST", ["api", "runtimes", name, "check"]) => {
             runtime_job(st, json!({"kind": "runtime_check", "runtime": name}))?;
             ok(200, &json!({"runtime": name, "checking": true}))
+        }
+        // The node installs a runtime's (or a harness's) pinned CLI, or
+        // upgrades CLIs within their line, in the background (task 2735);
+        // `GET /api/runtimes` `clis` shows the outcome.
+        ("POST", ["api", "runtimes", target, "install"]) => ok(200, &runtime_install(st, target)?),
+        ("POST", ["api", "runtimes", "upgrade"]) => {
+            let b: serde_json::Value = req.json()?;
+            ok(
+                200,
+                &runtime_job(
+                    st,
+                    json!({"kind": "runtime_upgrade", "runtime": b["runtime"].as_str()}),
+                )?,
+            )
         }
         ("DELETE", ["api", "runtimes", name]) => {
             let note = runtime_remove(st, name)?;
