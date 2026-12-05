@@ -363,8 +363,8 @@ pub fn install_lines(not_installed: &[String]) -> Vec<String> {
 pub fn installing_text(harness: &str, version: &str) -> String {
     let tool = crate::harness::get(harness).map_or(harness, |h| h.display);
     format!(
-        "Installing {tool} {version} on the node…
-A card follows when it is done (a minute or          two), with the login."
+        "Installing {tool} {version} on the node…\nA card follows when it is done (a minute \
+         or two), with the login."
     )
 }
 

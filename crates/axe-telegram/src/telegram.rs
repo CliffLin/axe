@@ -4815,9 +4815,10 @@ mod tests {
             );
             assert!(data(&rows).contains(&"rtadd:antigravity"));
             let (text, rows) = installing_screen("antigravity");
-            assert!(
-                text.starts_with("Installing Antigravity 1.5.22 on the node…"),
-                "{text}"
+            assert_eq!(
+                text,
+                "Installing Antigravity 1.5.22 on the node…\nA card follows when it is done (a \
+                 minute or two), with the login."
             );
             assert_eq!(labels(&rows), [vec!["Back"]]);
             // No runtime yet: Install, never a login, for it.
