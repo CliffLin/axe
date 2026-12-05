@@ -593,6 +593,9 @@ enum Job {
     Done(Outcome),
 }
 
+/// A `--version` answer and the file it came from (modified, size).
+type Seen = (SystemTime, u64, Option<Version>);
+
 /// The node's CLI installs: their state, shared with the install threads.
 pub struct Clis {
     pub store: Store,
@@ -602,7 +605,7 @@ pub struct Clis {
     /// Outcomes not yet turned into cards.
     finished: Mutex<Vec<(&'static str, Outcome)>>,
     /// `--version` answers by path, keyed by its modification time and size.
-    versions: Mutex<HashMap<PathBuf, (SystemTime, u64, Option<Version>)>>,
+    versions: Mutex<HashMap<PathBuf, Seen>>,
 }
 
 fn now() -> i64 {

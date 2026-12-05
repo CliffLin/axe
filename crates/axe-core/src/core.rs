@@ -86,6 +86,12 @@ pub trait Axe: Send + Sync + 'static {
     fn runtime_remove(&self, _runtime: &str) -> Result<String> {
         anyhow::bail!("runtime changes need an axe server")
     }
+    /// Has the node install the pinned CLI of `target` (a runtime or a
+    /// harness, `runtime::Registry::install`) in the background; the
+    /// runtime's card reports the outcome.
+    fn runtime_install(&self, _target: &str) -> Result<serde_json::Value> {
+        anyhow::bail!("runtime changes need an axe server")
+    }
     /// Checks node runtime `runtime`'s login now
     /// (`runtime::Registry::check_now`); the outcome comes back as a card.
     fn runtime_check(&self, _runtime: &str) -> Result<()> {

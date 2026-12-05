@@ -10,8 +10,9 @@ use serde_json::Value;
 use crate::failure::OUT_OF_CREDIT;
 use crate::routing::{display, tool_name, Account, Effect, Live, Routing, TaskEffect};
 use crate::runtime::{
-    ADD_LOGIN_WAIT, ADD_REMOVED, CREDIT_FAILED, CREDIT_OK, DEGRADED, DISABLED, LIMITED,
-    LOGIN_FAILED, LOGIN_OK, NEARLY_OUT, NEEDS_LOGIN, NOT_INSTALLED, OK, PROBE_EVERY, REMOVED,
+    ADD_LOGIN_WAIT, ADD_REMOVED, CREDIT_FAILED, CREDIT_OK, DEGRADED, DISABLED, INSTALLED,
+    INSTALLING, INSTALL_FAILED, LIMITED, LOGIN_FAILED, LOGIN_OK, NEARLY_OUT, NEEDS_LOGIN,
+    NOT_INSTALLED, OK, PROBE_EVERY, REMOVED,
 };
 
 fn when(t: &Value) -> String {
@@ -43,7 +44,7 @@ pub fn render(v: &Value) -> String {
     for r in &list {
         let state = r["state"].as_str().unwrap_or("?");
         let label = match (r["never_logged_in"] == true, r["out_of_credit"] == true) {
-            _ if state == NOT_INSTALLED => state_label(state),
+            _ if state == NOT_INSTALLED || state == INSTALLING => state_label(state),
             (true, _) => "not logged in",
             (_, true) => "out of credit",
             _ => state_label(state),
@@ -55,7 +56,10 @@ pub fn render(v: &Value) -> String {
             label
         );
         if let Some(i) = r["install"].as_str().filter(|i| !i.is_empty()) {
-            line.push_str(&format!(" (install: {i})"));
+            line.push_str(&format!(" ({i})"));
+        }
+        if let Some(v) = r["cli"]["version"].as_str() {
+            line.push_str(&format!(", cli {v}"));
         }
         if !r["until"].is_null() {
             line.push_str(&format!(" until {}", when(&r["until"])));
@@ -173,6 +177,7 @@ fn status(a: &Account, c: &Clock) -> String {
     };
     match a.state.as_str() {
         NOT_INSTALLED => "not installed".into(),
+        INSTALLING => "installing".into(),
         NEEDS_LOGIN if a.never_logged_in => "not logged in".into(),
         NEEDS_LOGIN => match a.failed_at {
             Some(t) => format!("needs login since {}", c.at(t)),
@@ -196,10 +201,8 @@ fn banner(a: &Account, c: &Clock) -> Option<String> {
         None => format!("! {n} is {w}."),
     };
     Some(match a.state.as_str() {
-        NOT_INSTALLED => match a.install.as_deref().filter(|i| !i.is_empty()) {
-            Some(i) => format!("! {n} is not installed on the node. Install: {i}"),
-            None => format!("! {n} is not installed on the node."),
-        },
+        NOT_INSTALLED => format!("! {n} is not installed on the node: tap it to install."),
+        INSTALLING => format!("{n}: installing its CLI on the node…"),
         NEEDS_LOGIN => format!("! {n} needs a login."),
         LIMITED if a.out_of_credit => format!("! {n} is out of credit."),
         LIMITED => until("out"),
@@ -310,8 +313,16 @@ pub fn runtime_text(a: &Account, c: &Clock) -> String {
         line.push_str(" Top up, then tap Check.");
     }
     out.push(line);
-    if let Some(i) = a.install.as_deref().filter(|i| !i.is_empty()) {
-        out.push(format!("Install it on the node: {i}"));
+    if a.state == NOT_INSTALLED {
+        if let Some(i) = a.install.as_deref().filter(|i| !i.is_empty()) {
+            out.push(format!("Why: {i}."));
+        }
+        if let Some(h) = crate::harness::get(&a.harness) {
+            out.push(format!(
+                "Install puts {} {} on the node (axe's tested version), then you can log in.",
+                h.display, h.cli.min
+            ));
+        }
     }
     // One line per provider login of a runtime that holds several.
     if crate::harness::get(&a.harness).is_some_and(|h| h.accumulates()) {
@@ -333,16 +344,28 @@ pub fn add_text(not_installed: &[String]) -> String {
 }
 
 /// One line per tool the node has not installed (`not_installed`, harness
-/// names), on how to install it: the screens offer it no login.
+/// names): its Install button installs it, then offers the login.
 pub fn install_lines(not_installed: &[String]) -> Vec<String> {
     not_installed
         .iter()
         .filter_map(|n| crate::harness::get(n))
-        .map(|h| match h.install() {
-            i if i.is_empty() => format!("{} is not installed on the node.", h.display),
-            i => format!("{} is not installed on the node. Install: {i}", h.display),
+        .map(|h| {
+            format!(
+                "{} is not installed on the node: Install {} puts {} {} there.",
+                h.display, h.display, h.bin, h.cli.min
+            )
         })
         .collect()
+}
+
+/// The screen after an Install press: the install runs on the node, and a
+/// card follows.
+pub fn installing_text(harness: &str, version: &str) -> String {
+    let tool = crate::harness::get(harness).map_or(harness, |h| h.display);
+    format!(
+        "Installing {tool} {version} on the node…
+A card follows when it is done (a minute or          two), with the login."
+    )
 }
 
 /// The tools a runtime can be set up with, for people, from the harness
@@ -852,6 +875,20 @@ pub fn alert_text(a: &Value, r: &Routing, me: Option<&str>, c: &Clock) -> String
         (Some(LOGIN_FAILED), _) => {
             format!("{n}: the new login didn't work; it keeps working on its old one.{said}")
         }
+        (Some(INSTALLED), _) => {
+            let tool = tool_name(harness);
+            match a["state"].as_str() {
+                Some(NEEDS_LOGIN) => {
+                    format!("{n}: {tool} {message} is installed on the node.\nLog in to use it.")
+                }
+                _ => format!("{n}: {tool} {message} is installed on the node."),
+            }
+        }
+        (Some(INSTALL_FAILED), _) => format!(
+            "{n}: {} could not be installed on the node.\nWhy: {message}\nIt stays not \
+             installed; tap Install to try again.",
+            tool_name(harness)
+        ),
         (Some(CREDIT_OK), _) => format!("{n} works again."),
         (Some(CREDIT_FAILED), _) => {
             format!("{n} is still out of credit: the check didn't pass.{said}")

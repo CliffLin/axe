@@ -1595,7 +1595,7 @@ impl Registry {
         let st = clis.start(h, "install", runtime.clone())?;
         Ok(
             json!({"harness": h.name, "runtime": runtime, "state": status_name(&st),
-                  "version": h.cli.min}),
+                  "version": h.cli.min, "at": unix_now()}),
         )
     }
 
