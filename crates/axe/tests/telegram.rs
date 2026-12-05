@@ -2751,6 +2751,8 @@ fn pausing_after_repeated_failures_alerts_the_owner() {
             .unwrap()
     };
     assert_eq!(state(&rig).0, "paused");
+    // The stub logs sendMessage before the server stores the reply's row.
+    wait_for("alert stored", 20, || !rig.messages().is_empty());
     let tg_id = rig.messages()[0].3;
     rig.stub
         .push(json!({"update_id": 30, "callback_query": {"id": "q-resume",
