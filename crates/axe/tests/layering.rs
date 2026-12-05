@@ -381,6 +381,7 @@ const CHANNEL_ONLY: &[&str] = &[
     "set_text_edited",
     "set_flag",
     "live_chats",
+    "message_wake",
     "last_bot_event",
     "bot_event",
     "attention_since",

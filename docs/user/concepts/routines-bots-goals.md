@@ -22,8 +22,10 @@ code gains no branches for them.
   (`subscription.rs`) and the Telegram gateway (`telegram.rs`, `board.rs`).
   A voice message reaches the bot as a local transcript marked
   `[voice message, auto-transcribed, may contain errors]`: the node runs
-  SenseVoice-Small (sherpa-onnx) in a child process before the run, with no
-  API or key, and keeps the audio as the message's attachment
+  SenseVoice-Small (sherpa-onnx) in a child process before the run, or, while
+  a run is live, as soon as the message arrives so the run's hooks can take
+  it mid-run like text (hooks skip it until then), with no API or key, and
+  keeps the audio as the message's attachment
   (`transcribe.rs`; off with `[defaults] transcribe_voice = false`). The
   server replies "Transcribing…" to the voice message at once and edits that
   reply into the transcript, or a failure line, when the node stores it

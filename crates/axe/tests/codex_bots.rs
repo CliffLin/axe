@@ -107,13 +107,33 @@ fn a_codex_agent_runs_bots_with_default_args() {
         ["--x"]
     );
     assert!(cfg.validate_bot_agent("other").is_err());
-    // The hooks override is the Claude settings' hooks object, as TOML.
+    // The hooks override is the Claude settings' hooks object, as TOML,
+    // with per-tool PostToolUse for Claude's PostToolBatch (Codex has no
+    // batch event) and `--format codex`.
     let toml_hooks: toml::Table =
         toml::from_str(&format!("v = {}", bot::hooks_toml("/opt/it's/axe"))).unwrap();
     let settings: Value = serde_json::from_str(&bot::settings_json("/opt/it's/axe")).unwrap();
+    let mut claude = settings["hooks"].clone();
+    let mut post = claude
+        .as_object_mut()
+        .unwrap()
+        .remove("PostToolBatch")
+        .unwrap();
+    post[0]["matcher"] = json!("*");
+    claude["PostToolUse"] = post;
+    let claude = claude
+        .to_string()
+        .replace("--format claude", "--format codex");
     assert_eq!(
         serde_json::to_value(&toml_hooks["v"]).unwrap(),
-        settings["hooks"]
+        serde_json::from_str::<Value>(&claude).unwrap()
+    );
+    let pre = toml_hooks["v"]["PreToolUse"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        pre,
+        r"'/opt/it'\''s/axe' bot inbox --take --hook pre-tool --format codex"
     );
     let s = "line one\n\"quoted\" \\ tab\t and ''' end";
     let t: toml::Table = toml::from_str(&format!("v = {}", bot::toml_string(s))).unwrap();
@@ -153,12 +173,23 @@ fn a_codex_bot_gets_its_system_prompt_and_hooks_and_resumes_its_thread() {
         .as_str()
         .unwrap();
     assert!(
-        post.ends_with(" bot inbox --take --hook post-tool"),
+        post.ends_with(" bot inbox --take --hook post-tool --format codex"),
         "{post}"
     );
     assert_eq!(hooks["PostToolUse"][0]["matcher"].as_str(), Some("*"));
+    let pre = hooks["PreToolUse"][0]["hooks"][0]["command"]
+        .as_str()
+        .unwrap();
+    assert!(
+        pre.ends_with(" bot inbox --take --hook pre-tool --format codex"),
+        "{pre}"
+    );
+    assert_eq!(hooks["PreToolUse"][0]["matcher"].as_str(), Some("*"));
     let stop = hooks["Stop"][0]["hooks"][0]["command"].as_str().unwrap();
-    assert!(stop.ends_with(" bot inbox --take --hook stop"), "{stop}");
+    assert!(
+        stop.ends_with(" bot inbox --take --hook stop --format codex"),
+        "{stop}"
+    );
     // The bot arguments go before the prompt, which stays last.
     assert!(a.last().unwrap().starts_with("Run 1 (fresh)"), "{a:?}");
 

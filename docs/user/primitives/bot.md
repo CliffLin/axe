@@ -23,6 +23,7 @@ lines it writes for you, with what needs your decision first. Heavy work it hand
 | `axe bot add --file bot.json` | Create a bot: `name`, `project`, `agent`, `identity`, `conduct` |
 | `axe bot wake NAME --now --note TEXT` | Wake it with a message (`--in`, `--at` for later) |
 | `axe bot inbox NAME` / `axe bot wake rm ID` / `axe bot wake set ID --in 4h` | List its queued wakes, cancel one, change one's time or `--note` |
+| `axe bot inbox --take --hook pre-tool --format codex` | Run by a live run's hooks, never by hand: `--hook pre-tool`, `post-tool` or `stop`, `--format claude` (default) or `codex`; delivers new owner messages mid-run (see below) |
 | `axe bot schedule add SCHEDULE --bot NAME --cron … --objective … --why …` | A recurring wake |
 | `axe bot subscribe NAME --why …` / `axe bot watch ID --bot NAME --why …` | Wake on task, service or routine events, or on one task |
 | `axe bot show NAME` / `axe bot log NAME` / `axe bot show NAME --notes` | State, history, notebook |
@@ -48,6 +49,20 @@ prompt. Notes already over the cap stay readable; the next
 `axe bot set --notes-file` must fit. See `NOTES_CAP`, `Rotation` and
 `notes_archive_path` in `crates/axe-core/src/bot.rs`.
 
+Owner messages that arrive while a run is live reach it through hooks the
+node installs for Claude Code and Codex runs. A message is waiting about 1
+second after the last one of a burst for a new run; a hook takes it at once.
+If one is waiting when the model calls a tool, that call is denied with the
+message as the reason (every call of a parallel batch is denied, and the
+message is delivered once). One that arrives while a tool runs or the model
+writes is added before the next model call (Claude Code `PostToolBatch`,
+Codex per-tool `PostToolUse`), and the stop hook keeps the run going when it
+took one. A voice message is taken once the node has transcribed it, which
+it does as soon as the message arrives while a run is live. A running tool is
+never interrupted. Other runtimes get mid-run
+messages in their next run. See `inbox` and `hook_output` in
+`crates/axe-core/src/bot.rs`.
+
 Telegram owner commands (`/status`, `/node`, `/cost`, `/runtimes`,
 `/board`, ...) are answered by the server without waking the bot. Each one is
 recorded in `axe bot log NAME` as a `command` event with the command name
@@ -68,10 +83,13 @@ thinking_activity = true` (off by default) it adds a second, italic line
 with what the run is doing now, as on the portal's bots list (for example
 "Bash: cargo test", cut to 60 characters with "…"), and a turning braille
 spinner before the word ("⠋ Thinking…", a frame every second; it stops
-turning if Telegram rate-limits the chat). If the run ends
-without sending a message there (for example it only edited a card), the
-line does not just vanish: the server replies "Noted" to the owner's
-message, silently. The server sets no ack reaction in any chat; reactions
+turning if Telegram rate-limits the chat). A message sent while a run is
+live shows "Queued for the bot…" until the run takes it, then `Read:
+"<first 40 characters>"` for one word cycle. If the run ends without sending
+a message there (for example it only edited a card), the line's last frame
+is "Read, no reply needed", which Telegram clears after about 30 seconds:
+nothing is added to the chat. A button press that the run answers only by
+editing its card leaves nothing either. The server sets no ack reaction in any chat; reactions
 are left for the bot's real replies. Groups get `typing` only, and a client without draft support shows
 `typing` only. See `TgBot::accepted` and `typing_loop` in
 `crates/axe-telegram/src/telegram.rs`.

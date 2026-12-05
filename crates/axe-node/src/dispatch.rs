@@ -222,6 +222,9 @@ pub struct Dispatcher {
     /// Claimed bot runs whose voice messages are being transcribed before
     /// they spawn; they hold a bot slot (`dispatch/bots.rs`).
     preparing: Vec<bots::Preparing>,
+    /// Voice messages queued for live bot runs being transcribed on arrival,
+    /// one worker at a time (`dispatch/bots.rs`, `poll_queued_voices`).
+    queued_voices: Option<bots::VoiceWorker>,
     /// Where the speech engine and model are cached (`transcribe.rs`).
     pub stt_dir: Option<PathBuf>,
     /// The server refused bot operations (an older server); logged once.
@@ -490,6 +493,7 @@ impl Dispatcher {
             lapse_retry: None,
             bots: Vec::new(),
             preparing: Vec::new(),
+            queued_voices: None,
             stt_dir: crate::transcribe::default_dir(),
             bots_unsupported: false,
             drain: None,

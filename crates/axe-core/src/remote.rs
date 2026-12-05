@@ -308,6 +308,7 @@ pub fn operation(conn: &Connection, v: &Value) -> Result<Value> {
     let result = match op {
         "bot_ready" => json!(crate::bot::ready(&tx, epoch())?),
         "bot_control" => json!(crate::bot::control(&tx, id, generation)?),
+        "bot_queued_voices" => json!(crate::bot::queued_voices(&tx, id, generation)?),
         "bot_claim" => json!(crate::bot::claim(
             &tx,
             field(b, "bot")?,
@@ -572,6 +573,7 @@ pub fn read_only(op: &str) -> bool {
             | "session"
             | "bot_ready"
             | "bot_control"
+            | "bot_queued_voices"
             | "runtime_layers"
             | "routine_profile"
     )
