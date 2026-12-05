@@ -29,3 +29,21 @@ artifacts preview store links inline (images, text, Markdown, sandboxed
 HTML), re-signing an expired link from its sha256. Older artifact URLs open
 too when a link-map doc (any doc path ending in `.links.tsv`, with `url` and
 `sha256` columns; `blob_refs.rs`) maps them to a blob.
+
+`[blobs.s3]` (`crates/axe-core/src/config.rs`, `BlobsS3`) names the
+endpoint, bucket, region, key prefix and path style, and how to
+authenticate: SigV4 with an access key pair read from
+`access_key_id_file` and `secret_access_key_file`, or a bearer token from
+`bearer_token_url`, a URL that answers a GET (with any
+`bearer_token_headers`) with JSON `{"access_token": ..., "expires_in": ...}`,
+such as a cloud metadata server handing a workload its own identity. The
+token is cached, fetched again a minute before it expires, and once more
+when the bucket answers 401.
+
+```toml
+[blobs.s3]
+endpoint = "https://storage.example"
+bucket = "axe-blobs"
+bearer_token_url = "http://metadata.example/token"
+bearer_token_headers = { "Metadata-Flavor" = "Google" }
+```

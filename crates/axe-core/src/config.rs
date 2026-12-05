@@ -421,8 +421,10 @@ pub struct Blobs {
     pub s3: Option<BlobsS3>,
 }
 
-/// `[blobs.s3]`: an S3-compatible bucket (AWS S3, MinIO, ...). Keys are read
-/// from files and never stored in the config.
+/// `[blobs.s3]`: an S3-compatible bucket (AWS S3, MinIO, ...). Requests are
+/// signed with an access key pair read from files (never stored in the
+/// config), or carry a bearer token fetched from `bearer_token_url` (for
+/// example a cloud metadata server handing out the workload's identity).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BlobsS3 {
@@ -437,8 +439,45 @@ pub struct BlobsS3 {
     /// `https://endpoint/bucket/key` (default) instead of `https://bucket.endpoint/key`.
     #[serde(default = "default_true")]
     pub path_style: bool,
-    pub access_key_id_file: String,
-    pub secret_access_key_file: String,
+    /// SigV4 signing: files holding the access key id and secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_key_id_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret_access_key_file: Option<String>,
+    /// Bearer auth instead of the key files: a URL that answers a GET with
+    /// JSON `{"access_token": "...", "expires_in": <seconds>}`. The token is
+    /// cached, fetched again a minute before it expires, and once more when
+    /// the bucket answers 401.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bearer_token_url: Option<String>,
+    /// Headers sent with the token request, e.g. `{ "Metadata-Flavor" = "Google" }`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bearer_token_headers: BTreeMap<String, String>,
+}
+
+impl BlobsS3 {
+    fn validate(&self) -> Result<()> {
+        let keys = (&self.access_key_id_file, &self.secret_access_key_file);
+        match (keys, &self.bearer_token_url) {
+            ((Some(_), Some(_)), None) => {}
+            ((None, None), Some(url)) => {
+                if !(url.starts_with("http://") || url.starts_with("https://")) {
+                    bail!("blobs.s3.bearer_token_url {url:?}: want an http(s) URL");
+                }
+            }
+            ((None, None), None) => bail!(
+                "blobs.s3: set access_key_id_file and secret_access_key_file, or bearer_token_url"
+            ),
+            ((Some(_), Some(_)), Some(_)) => {
+                bail!("blobs.s3: bearer_token_url replaces the key files; set one or the other")
+            }
+            _ => bail!("blobs.s3: access_key_id_file and secret_access_key_file go together"),
+        }
+        if self.bearer_token_url.is_none() && !self.bearer_token_headers.is_empty() {
+            bail!("blobs.s3.bearer_token_headers needs bearer_token_url");
+        }
+        Ok(())
+    }
 }
 
 fn default_s3_region() -> String {
@@ -1309,6 +1348,9 @@ impl Config {
         }
         self.services.validate()?;
         self.node_metrics.validate()?;
+        if let Some(s3) = &self.blobs.s3 {
+            s3.validate()?;
+        }
         for (name, r) in &self.repos {
             r.validate().with_context(|| format!("repos.{name}"))?;
         }

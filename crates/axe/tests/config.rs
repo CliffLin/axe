@@ -420,3 +420,33 @@ fn node_section_is_the_dispatcher_section() {
     assert_eq!(old.dispatcher.housekeep, Housekeep::Apply);
     assert_eq!(new.dispatcher, old.dispatcher);
 }
+
+/// `[blobs.s3]` authenticates with the key files or `bearer_token_url`,
+/// never both or neither.
+#[test]
+fn blobs_s3_takes_keys_or_a_bearer_token_url() {
+    let s3 = |rest: &str| {
+        Config::parse(&format!(
+            "[blobs.s3]\nendpoint = \"https://s3.example\"\nbucket = \"b\"\n{rest}"
+        ))
+    };
+    let keys = "access_key_id_file = \"/k\"\nsecret_access_key_file = \"/s\"\n";
+    let bearer = "bearer_token_url = \"http://metadata.example/token\"\n";
+    assert!(s3(keys).is_ok());
+    let c = s3(&format!(
+        "{bearer}bearer_token_headers = {{ \"Metadata-Flavor\" = \"Google\" }}\n"
+    ))
+    .unwrap();
+    let got = c.blobs.s3.unwrap();
+    assert_eq!(got.bearer_token_headers["Metadata-Flavor"], "Google");
+    assert_eq!(got.access_key_id_file, None);
+    for bad in [
+        String::new(),
+        format!("{keys}{bearer}"),
+        "access_key_id_file = \"/k\"\n".to_string(),
+        format!("{keys}bearer_token_headers = {{ \"A\" = \"b\" }}\n"),
+        "bearer_token_url = \"metadata.example/token\"\n".to_string(),
+    ] {
+        assert!(s3(&bad).is_err(), "{bad}");
+    }
+}

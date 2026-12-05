@@ -9,7 +9,8 @@
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
@@ -63,7 +64,7 @@ fn link_site(url: &str) -> Result<(String, String)> {
 
 enum Backend {
     Local(PathBuf),
-    S3(S3),
+    S3(Box<S3>),
 }
 
 impl Store {
@@ -85,7 +86,7 @@ impl Store {
             .map_or_else(|| dir.join("link.key"), config::expand_tilde);
         let key = link_key(&key_path)?;
         let backend = match &cfg.s3 {
-            Some(s3) => Backend::S3(S3::new(s3)?),
+            Some(s3) => Backend::S3(Box::new(S3::new(s3)?)),
             None => {
                 let data = dir.join("sha256");
                 std::fs::create_dir_all(&data)?;
@@ -558,10 +559,78 @@ struct S3 {
     region: String,
     prefix: String,
     path_style: bool,
-    access_key: String,
-    secret_key: String,
+    auth: S3Auth,
     agent: ureq::Agent,
 }
+
+/// How requests to the bucket authenticate.
+enum S3Auth {
+    /// SigV4 with an access key pair.
+    Keys {
+        access_key: String,
+        secret_key: String,
+    },
+    /// `Authorization: Bearer` with a token from `bearer_token_url`.
+    Bearer(Bearer),
+}
+
+/// A bearer token source (`[blobs.s3] bearer_token_url`) and its cached
+/// token with the time to fetch a new one.
+struct Bearer {
+    url: String,
+    headers: Vec<(String, String)>,
+    cached: Mutex<Option<(String, Instant)>>,
+}
+
+/// How long before a token expires it is fetched again.
+const TOKEN_MARGIN_SECS: u64 = 60;
+
+impl Bearer {
+    /// The cached token, or a new one when there is none or it is due. One
+    /// fetch at a time: concurrent requests wait for it.
+    fn token(&self, agent: &ureq::Agent) -> Result<String> {
+        let mut cached = self.cached.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((token, refresh_at)) = cached.as_ref() {
+            if Instant::now() < *refresh_at {
+                return Ok(token.clone());
+            }
+        }
+        let mut req = agent.get(&self.url);
+        for (k, v) in &self.headers {
+            req = req.set(k, v);
+        }
+        let body: serde_json::Value = req
+            .call()
+            .map_err(|e| anyhow::anyhow!("blob store token from {}: {e}", self.url))?
+            .into_json()
+            .with_context(|| format!("blob store token from {}: not JSON", self.url))?;
+        let token = body["access_token"]
+            .as_str()
+            .filter(|t| !t.is_empty())
+            .with_context(|| format!("blob store token from {}: no access_token", self.url))?
+            .to_string();
+        // Refresh a minute early; a token shorter-lived than that, halfway.
+        let life = body["expires_in"].as_u64().unwrap_or(300);
+        let refresh_in = if life > 2 * TOKEN_MARGIN_SECS {
+            life - TOKEN_MARGIN_SECS
+        } else {
+            life / 2
+        };
+        *cached = Some((
+            token.clone(),
+            Instant::now() + Duration::from_secs(refresh_in),
+        ));
+        Ok(token)
+    }
+
+    /// Drops the cached token (the bucket refused it).
+    fn forget(&self) {
+        *self.cached.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// One sent request's outcome, before it is mapped to an error.
+type Sent = std::result::Result<ureq::Response, ureq::Error>;
 
 const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
@@ -589,6 +658,28 @@ impl S3 {
             let host = format!("{}.{host}", cfg.bucket);
             (format!("{scheme}://{host}"), host)
         };
+        let auth = match (
+            &cfg.bearer_token_url,
+            &cfg.access_key_id_file,
+            &cfg.secret_access_key_file,
+        ) {
+            (Some(url), _, _) => S3Auth::Bearer(Bearer {
+                url: url.clone(),
+                headers: cfg
+                    .bearer_token_headers
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+                cached: Mutex::new(None),
+            }),
+            (None, Some(id), Some(secret)) => S3Auth::Keys {
+                access_key: read(id)?,
+                secret_key: read(secret)?,
+            },
+            _ => bail!(
+                "blobs.s3: set access_key_id_file and secret_access_key_file, or bearer_token_url"
+            ),
+        };
         Ok(S3 {
             endpoint,
             host,
@@ -596,8 +687,7 @@ impl S3 {
             region: cfg.region.clone(),
             prefix: cfg.prefix.clone(),
             path_style: cfg.path_style,
-            access_key: read(&cfg.access_key_id_file)?,
-            secret_key: read(&cfg.secret_access_key_file)?,
+            auth,
             agent: ureq::AgentBuilder::new()
                 .timeout_connect(Duration::from_secs(10))
                 .timeout_read(Duration::from_secs(120))
@@ -620,14 +710,32 @@ impl S3 {
         }
     }
 
-    /// A signed request; `query` must already be sorted by key.
+    /// An authenticated request; `query` must already be sorted by key.
     fn request(
         &self,
         method: &str,
         path: &str,
         query: &[(&str, &str)],
         payload_sha: &str,
-    ) -> ureq::Request {
+    ) -> Result<ureq::Request> {
+        let qs = canonical_query(query);
+        let url = if qs.is_empty() {
+            format!("{}{path}", self.endpoint)
+        } else {
+            format!("{}{path}?{qs}", self.endpoint)
+        };
+        let (access_key, secret_key) = match &self.auth {
+            S3Auth::Bearer(b) => {
+                return Ok(self.agent.request(method, &url).set(
+                    "Authorization",
+                    &format!("Bearer {}", b.token(&self.agent)?),
+                ));
+            }
+            S3Auth::Keys {
+                access_key,
+                secret_key,
+            } => (access_key, secret_key),
+        };
         let now = time::OffsetDateTime::now_utc();
         let amz_date = format!(
             "{:04}{:02}{:02}T{:02}{:02}{:02}Z",
@@ -646,29 +754,36 @@ impl S3 {
             payload_sha,
             amz_date: &amz_date,
             region: &self.region,
-            access_key: &self.access_key,
-            secret_key: &self.secret_key,
+            access_key,
+            secret_key,
             extra_headers: &[],
         });
-        let qs = canonical_query(query);
-        let url = if qs.is_empty() {
-            format!("{}{path}", self.endpoint)
-        } else {
-            format!("{}{path}?{qs}", self.endpoint)
-        };
-        self.agent
+        Ok(self
+            .agent
             .request(method, &url)
             .set("Host", &self.host)
             .set("X-Amz-Date", &amz_date)
             .set("X-Amz-Content-Sha256", payload_sha)
-            .set("Authorization", &auth)
+            .set("Authorization", &auth))
+    }
+
+    /// Runs `send` (builds and sends one request). With a bearer token, a
+    /// 401 drops the cached token and sends once more with a new one; every
+    /// request here is idempotent.
+    fn send(&self, send: impl Fn() -> Result<Sent>) -> Result<Sent> {
+        let sent = send()?;
+        match (&sent, &self.auth) {
+            (Err(ureq::Error::Status(401, _)), S3Auth::Bearer(b)) => {
+                b.forget();
+                send()
+            }
+            _ => Ok(sent),
+        }
     }
 
     fn head(&self, sha: &str) -> Result<Option<Meta>> {
-        match self
-            .request("HEAD", &self.path(&self.key(sha)), &[], EMPTY_SHA256)
-            .call()
-        {
+        let path = self.path(&self.key(sha));
+        match self.send(|| Ok(self.request("HEAD", &path, &[], EMPTY_SHA256)?.call()))? {
             Ok(r) => Ok(Some(s3_meta(sha, &r))),
             Err(ureq::Error::Status(404, _)) => Ok(None),
             Err(e) => Err(s3_error("HEAD", e)),
@@ -676,10 +791,8 @@ impl S3 {
     }
 
     fn get(&self, sha: &str) -> Result<Option<(Meta, Box<dyn Read + Send>)>> {
-        match self
-            .request("GET", &self.path(&self.key(sha)), &[], EMPTY_SHA256)
-            .call()
-        {
+        let path = self.path(&self.key(sha));
+        match self.send(|| Ok(self.request("GET", &path, &[], EMPTY_SHA256)?.call()))? {
             Ok(r) => Ok(Some((s3_meta(sha, &r), Box::new(r.into_reader())))),
             Err(ureq::Error::Status(404, _)) => Ok(None),
             Err(e) => Err(s3_error("GET", e)),
@@ -691,15 +804,14 @@ impl S3 {
             return Ok(false);
         }
         // The payload hash of a blob is its id.
-        self.request(
-            "PUT",
-            &self.path(&self.key(&meta.sha256)),
-            &[],
-            &meta.sha256,
-        )
-        .set("Content-Type", &meta.content_type)
-        .set("Content-Length", &meta.size.to_string())
-        .send(File::open(file)?)
+        let path = self.path(&self.key(&meta.sha256));
+        self.send(|| {
+            Ok(self
+                .request("PUT", &path, &[], &meta.sha256)?
+                .set("Content-Type", &meta.content_type)
+                .set("Content-Length", &meta.size.to_string())
+                .send(File::open(file)?))
+        })?
         .map_err(|e| s3_error("PUT", e))?;
         Ok(true)
     }
@@ -715,9 +827,9 @@ impl S3 {
             }
             query.push(("list-type", "2"));
             query.push(("prefix", prefix.as_str()));
+            let root = self.path("");
             let body = self
-                .request("GET", &self.path(""), &query, EMPTY_SHA256)
-                .call()
+                .send(|| Ok(self.request("GET", &root, &query, EMPTY_SHA256)?.call()))?
                 .map_err(|e| s3_error("LIST", e))?
                 .into_string()?;
             for item in xml_all(&body, "Contents") {
@@ -1061,5 +1173,143 @@ mod tests {
         );
         assert_eq!(clean_content_type("text/html\r\nX: y"), OCTET_STREAM);
         assert_eq!(clean_content_type(""), OCTET_STREAM);
+    }
+
+    /// (request line, Authorization) of each request a mock received.
+    type Log = std::sync::Arc<Mutex<Vec<(String, String)>>>;
+
+    /// A one-thread HTTP mock: each request's (request line, Authorization)
+    /// is logged and answered by `reply` with (status, body).
+    fn mock(reply: impl Fn(&str, usize) -> (u16, String) + Send + 'static) -> (String, Log) {
+        use std::io::{BufRead, BufReader};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let log = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let seen = std::sync::Arc::clone(&log);
+        std::thread::spawn(move || {
+            for (n, stream) in listener.incoming().enumerate() {
+                let Ok(mut stream) = stream else { return };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let (mut auth, mut len) = (String::new(), 0usize);
+                loop {
+                    let mut h = String::new();
+                    reader.read_line(&mut h).unwrap();
+                    let h = h.trim_end();
+                    if h.is_empty() {
+                        break;
+                    }
+                    let (k, v) = h.split_once(':').unwrap();
+                    match k.to_ascii_lowercase().as_str() {
+                        "authorization" => auth = v.trim().to_string(),
+                        "content-length" => len = v.trim().parse().unwrap(),
+                        _ => {}
+                    }
+                }
+                let mut body = vec![0; len];
+                reader.read_exact(&mut body).unwrap();
+                let line = line.trim_end().to_string();
+                let (status, out) = reply(&line, n);
+                seen.lock().unwrap().push((line, auth));
+                write!(
+                    stream,
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
+                    out.len()
+                )
+                .unwrap();
+            }
+        });
+        (url, log)
+    }
+
+    fn bearer_s3(bucket: &str, token_url: &str) -> S3 {
+        S3::new(&BlobsS3 {
+            endpoint: bucket.into(),
+            bucket: "b".into(),
+            region: "auto".into(),
+            prefix: String::new(),
+            path_style: true,
+            access_key_id_file: None,
+            secret_access_key_file: None,
+            bearer_token_url: Some(format!("{token_url}/token")),
+            bearer_token_headers: [("Metadata-Flavor".to_string(), "Google".to_string())].into(),
+        })
+        .unwrap()
+    }
+
+    /// `[blobs.s3] bearer_token_url`: requests carry the cached token; a 401
+    /// fetches a new one and retries once; a second 401 is an error; a
+    /// token near its expiry is fetched again.
+    #[test]
+    fn bearer_auth_caches_refreshes_and_retries_once_on_401() {
+        let sha = "a".repeat(64);
+        let (tokens, token_log) = mock(|_, n| {
+            (
+                200,
+                format!(r#"{{"access_token":"t{n}","expires_in":3600}}"#),
+            )
+        });
+        // Bucket: 404, then 401 then 200, then 401 twice.
+        let (bucket, bucket_log) = mock(|_, n| match n {
+            0 => (404, String::new()),
+            1 | 3 | 4 => (401, String::new()),
+            _ => (200, String::new()),
+        });
+        let s3 = bearer_s3(&bucket, &tokens);
+        assert!(s3.head(&sha).unwrap().is_none());
+        assert!(s3.head(&sha).unwrap().is_some(), "retried after 401");
+        let err = s3.head(&sha).unwrap_err().to_string();
+        assert!(err.contains("401"), "{err}");
+        let auth: Vec<String> = bucket_log
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, a)| a.clone())
+            .collect();
+        assert_eq!(
+            auth,
+            [
+                "Bearer t0",
+                "Bearer t0",
+                "Bearer t1",
+                "Bearer t1",
+                "Bearer t2"
+            ]
+        );
+        let fetched = token_log.lock().unwrap().clone();
+        assert_eq!(fetched.len(), 3);
+        assert!(
+            fetched.iter().all(|(l, _)| l == "GET /token HTTP/1.1"),
+            "{fetched:?}"
+        );
+        assert!(bucket_log.lock().unwrap()[0]
+            .0
+            .starts_with(&format!("HEAD /b/sha256/{sha} ")));
+
+        // A token that lives under the margin is fetched again each time
+        // its half-life has passed (here: at once).
+        let (tokens, token_log) =
+            mock(|_, n| (200, format!(r#"{{"access_token":"s{n}","expires_in":1}}"#)));
+        let (bucket, bucket_log) = mock(|_, _| (404, String::new()));
+        let s3 = bearer_s3(&bucket, &tokens);
+        s3.head(&sha).unwrap();
+        s3.head(&sha).unwrap();
+        assert_eq!(token_log.lock().unwrap().len(), 2);
+        let auth: Vec<String> = bucket_log
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, a)| a.clone())
+            .collect();
+        assert_eq!(auth, ["Bearer s0", "Bearer s1"]);
+
+        // A token endpoint that fails is the request's error.
+        let (tokens, _) = mock(|_, _| (500, String::new()));
+        let err = bearer_s3(&bucket, &tokens)
+            .head(&sha)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("token"), "{err}");
     }
 }
