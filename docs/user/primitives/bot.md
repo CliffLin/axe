@@ -29,7 +29,7 @@ lines it writes for you, with what needs your decision first. Heavy work it hand
 | `axe bot subscribe NAME --why …` / `axe bot watch ID --bot NAME --why …` | Wake on task, service or routine events, or on one task |
 | `axe bot show NAME` / `axe bot log NAME` / `axe bot show NAME --notes` | State, history, notebook |
 | `axe bot board show` | What the owner should see (`--bot NAME`) |
-| `axe bot set NAME --notes-file F --why …` | Replace its notebook (12 KiB cap; over it is refused) |
+| `axe bot set NAME --notes-file F --why …` | Replace its notebook (12 KiB cap; over it is refused; `--notes-file -` reads stdin) |
 | `axe bot notes archive --bot NAME --file F` | Append done history to its notes archive, the store doc `bots/NAME/notes-archive.md` |
 | `axe bot set NAME …` | Change identity, conduct, repos, runtime or session rotation (with `--why`) |
 | `axe bot pause` / `resume` / `stop` | Control its runs (Telegram `/cancel` aborts the live run and keeps queued messages; an automatic pause alert has a *Resume* button) |

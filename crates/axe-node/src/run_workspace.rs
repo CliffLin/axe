@@ -183,6 +183,39 @@ pub fn build_bot(
     Ok((dir, out.cloned))
 }
 
+/// Name of a run's own temp folder inside its run folder.
+pub const SCRATCH: &str = ".tmp";
+
+/// The temp folder of the run folder `run` (a task's or bot's cwd): `.tmp`
+/// in it, a 0700 folder that is `$TMPDIR` (and `TMP`, `TEMP`,
+/// [`scratch_env`]) of every task, pre-check and bot run, so runs on one node
+/// never share scratch files through `/tmp`. A task keeps it across its runs
+/// (its session resumes) and it goes with the run folder (housekeeping); with
+/// `empty` (a bot run: its folder never goes, and the caller guarantees no
+/// live run) it starts empty.
+pub fn scratch_dir(run: &Path, empty: bool) -> Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let dir = run.join(SCRATCH);
+    match std::fs::symlink_metadata(&dir) {
+        Ok(m) if !m.is_dir() => std::fs::remove_file(&dir)?,
+        Ok(_) if empty => std::fs::remove_dir_all(&dir)?,
+        _ => {}
+    }
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir)
+        .with_context(|| format!("create {}", dir.display()))?;
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+    Ok(dir)
+}
+
+/// The run environment that points temp files at `dir` ([`scratch_dir`]).
+pub fn scratch_env(dir: &Path) -> [(&'static str, String); 3] {
+    let d = dir.display().to_string();
+    [("TMPDIR", d.clone()), ("TMP", d.clone()), ("TEMP", d)]
+}
+
 /// The bot layout in `dir`; [`build_bot`] in [`Mode::Run`]. In
 /// [`Mode::Local`] the attached docs and bundles are also written in full and
 /// indexed, `AGENTS.md` names the bot's system prompt (`.axe/system.md`,

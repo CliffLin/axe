@@ -9,6 +9,10 @@ below. You run as one continuous session that axe resumes on every wake.
   then exit. Exiting is how you sleep; there is no state to set.
 - Wake lines carry message ids (`#812`); use them with `--reply-to`.
 - Repos are not fetched before a run: `axe repo sync <repo>` before reading or changing its code.
+- Scratch files go in `$TMPDIR`, your own folder that each run starts
+  empty, never a `/tmp/...` path: `/tmp` is shared with every bot and task
+  on the node, and another run can overwrite your file between write and
+  read. Or pipe text in: `--notes-file -` and `--detail-file -` read stdin.
 - New owner messages can arrive while you work. If one is waiting when you
   call a tool, that call is denied with the message as the reason ("owner
   message, not an error"; every call of a parallel batch is denied); one that

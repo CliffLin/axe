@@ -24,7 +24,7 @@ the workflow: axe has no pipelines.
 
 | Command | What it does |
 |---|---|
-| `axe task add --project P --title T --detail-file spec.md` | Queue a task (`--repo`, `--owner`, `--label`, `--agent`, `--use`, `--goal`, `--blocked-by`) |
+| `axe task add --project P --title T --detail-file spec.md` | Queue a task (`--repo`, `--owner`, `--label`, `--agent`, `--use`, `--goal`, `--blocked-by`; `--detail-file -` reads stdin) |
 | `axe node` | Claim ready tasks and run their agent sessions (`--once` for one pass) |
 | `axe task list` / `axe task show ID` / `axe task log ID` | Follow work; `--state escalated` is what waits on you |
 | `axe task note ID TEXT` / `axe task artifact ID URL` | Record evidence |

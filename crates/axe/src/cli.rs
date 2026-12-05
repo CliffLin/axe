@@ -362,6 +362,7 @@ pub(crate) enum TaskCmd {
         goal: Option<String>,
         #[arg(long, conflicts_with = "detail_file")]
         detail: Option<String>,
+        /// Read the detail (spec) from this file; `-` reads stdin
         #[arg(long)]
         detail_file: Option<PathBuf>,
         /// pending when ready to dispatch; escalated for human decisions;
@@ -442,6 +443,7 @@ pub(crate) enum TaskCmd {
         title: Option<String>,
         #[arg(long, conflicts_with = "detail_file")]
         detail: Option<String>,
+        /// Read the detail (spec) from this file; `-` reads stdin
         #[arg(long)]
         detail_file: Option<PathBuf>,
         #[arg(long)]
@@ -1078,7 +1080,13 @@ const HOLD_CONFIRM: std::time::Duration = std::time::Duration::from_secs(20);
 /// Longest body line `axe task log` prints without `--full`.
 const LOG_LINE_MAX: usize = 300;
 
+/// Reads a `--*-file` argument; `-` reads stdin.
 fn read_file(p: &PathBuf) -> Result<String> {
+    if p.as_os_str() == "-" {
+        let mut s = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin(), &mut s).context("read stdin")?;
+        return Ok(s);
+    }
     std::fs::read_to_string(p).with_context(|| format!("read {}", p.display()))
 }
 
@@ -2370,7 +2378,7 @@ enum BotCmd {
     Set {
         #[arg(env = "AXE_BOT")]
         name: String,
-        /// Replace the notebook with this file
+        /// Replace the notebook with this file; `-` reads stdin
         #[arg(long)]
         notes_file: Option<PathBuf>,
         /// Switch the bot's runtime (an agent or runtime name, e.g. codex-1;
@@ -4900,14 +4908,7 @@ fn run_bot(c: &Client, command: &BotCmd) -> Result<()> {
                 .filter(|b| !b.is_empty())
                 .context("give --bot NAME or set $AXE_BOT")?;
             let NotesCmd::Archive { file, json } = command;
-            let text = if file.as_os_str() == "-" {
-                let mut s = String::new();
-                std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)
-                    .context("read stdin")?;
-                s
-            } else {
-                read_file(file)?
-            };
+            let text = read_file(file)?;
             let v: Value = c.send(
                 "POST",
                 &format!("/api/bots/{bot}/notes/archive"),

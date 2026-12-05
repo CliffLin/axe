@@ -660,6 +660,9 @@ impl Dispatcher {
         env.push(("AXE_SECRETS_DIR", secrets.display().to_string()));
         let secret_env = crate::sealed::launch_env(&secrets);
         env.extend(secret_env.iter().map(|(k, v)| (k.as_str(), v.clone())));
+        // Its own temp folder, emptied for each run, never the node's shared /tmp.
+        let tmp = crate::run_workspace::scratch_dir(&cwd, true)?;
+        env.extend(crate::run_workspace::scratch_env(&tmp));
         let mut remove = vec!["AXE_TASK", "AXE_WORKTREE"];
         remove.extend(unset);
         let log = OpenOptions::new()
@@ -671,7 +674,7 @@ impl Dispatcher {
         let event = json!({"run":c.run,"mode":mode,"agent":rt.name,"session_id":session_id,
             "log":log_path,"prompt_file":prompt_path,"system_prompt_file":system_file,
             "settings_file":settings_file,"cmd":agent_proc::logged_cmd(&shown, &prompt_path),
-            "worktree":cwd,"repos_cloned":repos_cloned,"wakes":c.wakes.iter().map(|w| w.id).collect::<Vec<_>>(),
+            "worktree":cwd,"tmpdir":tmp,"repos_cloned":repos_cloned,"wakes":c.wakes.iter().map(|w| w.id).collect::<Vec<_>>(),
             "rule":pick.map(|p| p.rule.clone()),"use":with.as_ref().map(|u| u.to_string())});
         self.store.request::<serde_json::Value>(
             "bot_started",

@@ -866,6 +866,7 @@ const PINNED_RUN_FOLDER: &str = r#".agents/
 .agents/skills -> ../skills
 .claude/
 .claude/skills -> ../skills
+.tmp/
 AGENTS.md:
 # Task {id}: t
 
