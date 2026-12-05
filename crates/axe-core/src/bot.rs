@@ -2659,35 +2659,72 @@ fn hooks(axe: &str, format: &str) -> Value {
     json!({"PreToolUse":pre,post_event:post,"Stop":hook("stop")})
 }
 
-/// The in-process inbox hook adapter of a bot run ([`HookPlugin`]): the
-/// files to write under `dir` (relative path, contents) and the path
-/// `{hook_plugin}` names; `axe` is the binary path. `None` for a CLI without
-/// one.
-pub fn hook_plugin(
-    kind: crate::harness::HookPlugin,
-    axe: &str,
-) -> Option<(Vec<(&'static str, String)>, &'static str)> {
+/// The inbox hook adapter files of a bot run ([`hook_plugin`]).
+pub struct HookPluginFiles {
+    /// Under the run folder (the CLI's workspace) rather than the bot's log
+    /// folder.
+    pub in_run_folder: bool,
+    /// Relative path and contents of each file.
+    pub files: Vec<(&'static str, String)>,
+    /// The relative path `{hook_plugin}` names.
+    pub named: &'static str,
+}
+
+/// The inbox hook adapter of a bot run whose CLI does not read Claude-style
+/// hook settings ([`HookPlugin`]); `axe` is the binary path. `None` for a CLI
+/// without one.
+pub fn hook_plugin(kind: crate::harness::HookPlugin, axe: &str) -> Option<HookPluginFiles> {
     use crate::harness::HookPlugin;
     // A JSON string is a JavaScript string literal.
     let quoted = serde_json::to_string(axe).expect("a string is JSON");
     let js = |src: &str| src.replace("\"{axe}\"", &quoted);
-    match kind {
-        HookPlugin::None => None,
+    let (in_run_folder, files, named) = match kind {
+        HookPlugin::None => return None,
         // OpenCode loads a configured local plugin from a directory, by its
         // `server.js`.
-        HookPlugin::OpenCode => Some((
+        HookPlugin::OpenCode => (
+            false,
             vec![(
                 "opencode-plugin/server.js",
                 js(include_str!("hook_plugins/opencode.js")),
             )],
             "opencode-plugin",
-        )),
+        ),
         // Pi loads an extension file named by `-e`.
-        HookPlugin::Pi => Some((
+        HookPlugin::Pi => (
+            false,
             vec![("pi-extension.js", js(include_str!("hook_plugins/pi.js")))],
             "pi-extension.js",
-        )),
-    }
+        ),
+        // Antigravity loads workspace hooks from `.agents/hooks.json`, so
+        // only bot runs get them (not task runs on the same runtime home).
+        HookPlugin::Antigravity => (
+            true,
+            vec![(".agents/hooks.json", agy_hooks_json(axe))],
+            ".agents/hooks.json",
+        ),
+    };
+    Some(HookPluginFiles {
+        in_run_folder,
+        files,
+        named,
+    })
+}
+
+/// Antigravity `hooks.json` installing the inbox hooks
+/// (https://antigravity.google/docs/hooks; verified on agy 1.5.22 under
+/// `-p`): `PreToolUse` (pre-tool), `PreInvocation` before each model call
+/// (post-tool) and `Stop`, each `axe bot inbox --take --hook ... --format
+/// agy` with the documented default 30 s timeout.
+pub fn agy_hooks_json(axe: &str) -> String {
+    let quoted = format!("'{}'", axe.replace('\'', r"'\''"));
+    let cmd = |kind: &str| json!({"type":"command","command":format!("{quoted} bot inbox --take --hook {kind} --format agy"),"timeout":30});
+    serde_json::to_string_pretty(&json!({"axe-inbox":{
+        "PreToolUse":[{"matcher":"*","hooks":[cmd("pre-tool")]}],
+        "PreInvocation":[cmd("post-tool")],
+        "Stop":[cmd("stop")],
+    }}))
+    .expect("static JSON")
 }
 
 /// The Codex [`hooks`] as a TOML inline table, for `{hooks_toml}` (Codex
@@ -2779,6 +2816,21 @@ pub fn hook_text(hook: &str, inbox: &Inbox) -> Option<String> {
         text.push_str(MORE);
     }
     Some(text)
+}
+
+/// Antigravity hook stdout ([`agy_hooks_json`]), or `None` for no output: a
+/// `PreToolUse` deny with the reason, a `PreInvocation` user message
+/// injected before the model call, a `Stop` continue with the reason.
+pub fn hook_output_agy(hook: &str, inbox: &Inbox) -> Option<String> {
+    let text = hook_text(hook, inbox)?;
+    Some(
+        match hook {
+            "pre-tool" => json!({"decision":"deny","reason":text}),
+            "post-tool" => json!({"injectSteps":[{"userMessage":text}]}),
+            _ => json!({"decision":"continue","reason":text}),
+        }
+        .to_string(),
+    )
 }
 
 /// Hook stdout for `axe bot inbox --take --hook`, or `None` for no output;

@@ -192,6 +192,9 @@ pub enum HookPlugin {
     OpenCode,
     /// A Pi extension file, loaded with `-e`.
     Pi,
+    /// Antigravity workspace hooks, `.agents/hooks.json` in the run folder
+    /// (they call the CLI with `--format agy`).
+    Antigravity,
 }
 
 /// A config file axe writes for a runtime ([`Harness::config`]).
@@ -614,7 +617,7 @@ pub const HARNESSES: &[Harness] = &[
         ],
         home_own: &[".gemini", ".config/antigravity"],
         bot_agent_file: Some(".gemini/config/agents/{bot_agent}/agent.md"),
-        hook_plugin: HookPlugin::None,
+        hook_plugin: HookPlugin::Antigravity,
     },
     // OpenCode 2.x (`@opencode/cli`), verified on 2.4.3 in a scratch home
     // against a local provider mock (store doc

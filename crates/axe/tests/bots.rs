@@ -1719,6 +1719,25 @@ fn pre_tool_hook_denies_the_batch_with_an_owner_message_once() {
             .to_string()
         });
         assert_eq!(bot::hook_text(hook, &inbox), field);
+        // `--format agy` (Antigravity) carries the same text.
+        let agy =
+            bot::hook_output_agy(hook, &inbox).map(|o| serde_json::from_str::<Value>(&o).unwrap());
+        let agy_text = agy.as_ref().map(|o| {
+            let (key, value) = match hook {
+                "pre-tool" => ("decision", "deny"),
+                "post-tool" => ("", ""),
+                _ => ("decision", "continue"),
+            };
+            if !key.is_empty() {
+                assert_eq!(o[key], value, "{o}");
+            }
+            [&o["reason"], &o["injectSteps"][0]["userMessage"]]
+                .into_iter()
+                .find_map(|v| v.as_str())
+                .unwrap()
+                .to_string()
+        });
+        assert_eq!(agy_text, field);
         (inbox, out)
     };
     assert_eq!(

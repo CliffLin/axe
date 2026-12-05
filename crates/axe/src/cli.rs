@@ -2471,9 +2471,9 @@ enum BotCmd {
         uses: Vec<String>,
     },
     /// Undelivered wakes; --take delivers the due ones to the live run.
-    /// --hook prints hook JSON (Claude Code or Codex, --format; text: the
-    /// message alone, for the OpenCode plugin and Pi extension) and never
-    /// fails the hook: pre-tool denies the call with a pending owner
+    /// --hook prints hook JSON (Claude Code, Codex or Antigravity, --format;
+    /// text: the message alone, for the OpenCode plugin and Pi extension)
+    /// and never fails the hook: pre-tool denies the call with a pending owner
     /// message, post-tool adds new wakes before the next model call, stop
     /// keeps the run going with them
     Inbox {
@@ -2486,7 +2486,7 @@ enum BotCmd {
         /// The runtime reading the hook output (`text`: the message alone,
         /// for the in-process adapters: OpenCode plugin, Pi extension)
         #[arg(long, requires = "hook", default_value = "claude",
-              value_parser = PossibleValuesParser::new(["claude", "codex", "text"]))]
+              value_parser = PossibleValuesParser::new(["claude", "codex", "agy", "text"]))]
         format: String,
         #[arg(long, env = "AXE_BOT_RUN")]
         run: Option<i64>,
@@ -4429,7 +4429,10 @@ fn inbox_hook(c: &Client, name: &str, run: Option<i64>, hook: &str, format: &str
         let _ = std::io::stdin().read_to_string(&mut input);
     }
     let input = serde_json::from_str::<Value>(&input).unwrap_or_default();
-    let stop_hook_active = input["stop_hook_active"].as_bool();
+    // Antigravity names it `continuationActive`.
+    let stop_hook_active = input["stop_hook_active"]
+        .as_bool()
+        .or(input["continuationActive"].as_bool());
     let event = crate::bot::hook_event(hook, format, input["hook_event_name"].as_str());
     let result: Result<crate::bot::Inbox> = c.send(
         "POST",
@@ -4440,6 +4443,7 @@ fn inbox_hook(c: &Client, name: &str, run: Option<i64>, hook: &str, format: &str
         Ok(inbox) => {
             let out = match format {
                 "text" => crate::bot::hook_text(hook, &inbox),
+                "agy" => crate::bot::hook_output_agy(hook, &inbox),
                 _ => crate::bot::hook_output(hook, event, &inbox),
             };
             if let Some(out) = out {
