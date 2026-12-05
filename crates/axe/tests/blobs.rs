@@ -754,3 +754,141 @@ fn refs_and_resolve_use_links_and_link_maps() {
     assert_eq!(st["docs"], tally(1, map_len));
     assert_eq!(fetch(&format!("{}/api/store/stats", srv.url)).0, 401);
 }
+
+/// `[server] domain`: the portal answers on `D` and loopback, blob links on
+/// `b{sep}D`, any other host gets 404 but for `/healthz` and `/metrics`
+/// (probes and scrapers use the pod address), and API JSON is `nosniff`.
+#[test]
+fn server_domain_routes_by_host() {
+    for (cfg, blob_host) in [
+        ("[server]\ndomain = \"axe.lan\"\n", "b.axe.lan"),
+        (
+            "[server]\ndomain = \"u1.axe.example\"\nhost_sep = \"-\"\n",
+            "b-u1.axe.example",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        std::fs::write(&config, cfg).unwrap();
+        // The CLI reaches the server on 127.0.0.1: loopback is the portal.
+        let srv = Server::start_with(dir.path(), &config, Some(TOKEN), &[], &[]);
+        let portal = if blob_host.starts_with("b.") {
+            "axe.lan"
+        } else {
+            "u1.axe.example"
+        };
+        let f = dir.path().join("a.txt");
+        std::fs::write(&f, "hello").unwrap();
+        let sha = srv
+            .ok(&["blob", "add", f.to_str().unwrap()])
+            .trim()
+            .to_string();
+        let link = json(&srv.ok(&["blob", "link", &sha, "--json"]));
+        let url = link["url"].as_str().unwrap();
+        let target = url
+            .strip_prefix(&format!("http://{blob_host}"))
+            .unwrap_or_else(|| panic!("{url}"));
+
+        // Blob host: links only.
+        let (status, _, body) = raw_get(&srv, blob_host, target, "");
+        assert_eq!((status, body.as_str()), (200, "hello"), "{blob_host}");
+        assert_eq!(raw_get(&srv, blob_host, "/api/tasks", "").0, 404);
+        // Portal: old links redirect to the blob host; the API answers.
+        let (status, h, _) = raw_get(&srv, portal, target, "");
+        assert_eq!(status, 302);
+        assert_eq!(h["location"], format!("http://{blob_host}{target}"));
+        let bearer = format!("Authorization: Bearer {TOKEN}\r\n");
+        for host in [portal, &format!("{portal}:80"), "localhost:1", "[::1]:1"] {
+            let (status, h, _) = raw_get(&srv, host, "/api/tasks", &bearer);
+            assert_eq!(status, 200, "{host}");
+            assert_eq!(h["x-content-type-options"], "nosniff", "{host}");
+        }
+        // Unknown hosts: 404, even with the token, and no portal or link.
+        for host in [
+            "nope.axe.lan",
+            "t-x.axe.lan",
+            "10.0.0.7:8790",
+            "axe-blob.lan",
+        ] {
+            for path in ["/", "/api/tasks", "/login", target] {
+                let (status, h, body) = raw_get(&srv, host, path, &bearer);
+                assert_eq!(status, 404, "{host}{path}");
+                assert!(body.contains("unknown host"), "{host}{path}: {body}");
+                assert!(!h.contains_key("set-cookie"));
+            }
+            // Probes and the scraper still reach the pod by address.
+            assert_eq!(raw_get(&srv, host, "/healthz", "").0, 200, "{host}");
+            assert_eq!(raw_get(&srv, host, "/metrics", "").0, 200, "{host}");
+        }
+        // No Host at all (HTTP/1.0): unknown.
+        assert_eq!(raw(&srv, "GET /api/tasks HTTP/1.0\r\n\r\n").0, 404);
+    }
+}
+
+/// `scheme = "https"`: the session cookie is `__Host-axe_read` (`Secure`,
+/// host-only) and a plain `axe_read`, which a sibling host could plant, is
+/// not read.
+#[test]
+fn https_portal_uses_a_host_prefixed_secure_cookie() {
+    let session = |cfg: &str, host: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.toml");
+        std::fs::write(&config, cfg).unwrap();
+        let srv = Server::start_with(dir.path(), &config, Some(TOKEN), &[], &[]);
+        let (status, h, _) = raw(
+            &srv,
+            &format!(
+                "POST /api/session HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: 0\r\n\r\n"
+            ),
+        );
+        assert_eq!(status, 200);
+        let set = h["set-cookie"].clone();
+        let (name, value) = set
+            .split(';')
+            .next()
+            .unwrap()
+            .split_once('=')
+            .map(|(n, v)| (n.to_string(), v.to_string()))
+            .unwrap();
+        let reads =
+            |cookie: &str| raw_get(&srv, host, "/api/tasks", &format!("Cookie: {cookie}\r\n")).0;
+        let read_as_named = reads(&format!("{name}={value}"));
+        let read_as_plain = reads(&format!("axe_read={value}"));
+        let read_as_host = reads(&format!("__Host-axe_read={value}"));
+        let (_, end, _) = raw(
+            &srv,
+            &format!("POST /api/session-end HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\n\r\n"),
+        );
+        (
+            set,
+            read_as_named,
+            read_as_plain,
+            read_as_host,
+            end["set-cookie"].clone(),
+        )
+    };
+
+    let (set, named, plain, prefixed, end) = session(
+        "[server]\ndomain = \"u1.axe.example\"\nhost_sep = \"-\"\nscheme = \"https\"\n",
+        "u1.axe.example",
+    );
+    assert!(set.starts_with("__Host-axe_read="), "{set}");
+    for attr in ["Secure", "HttpOnly", "SameSite=Lax", "Path=/"] {
+        assert!(set.contains(attr), "{attr}: {set}");
+    }
+    assert!(!set.contains("Domain"), "{set}");
+    assert_eq!((named, plain, prefixed), (200, 401, 200));
+    assert!(
+        end.starts_with("__Host-axe_read=;") && end.contains("Secure"),
+        "{end}"
+    );
+
+    // http (default): the plain cookie, never Secure.
+    let (set, named, plain, prefixed, end) = session("[server]\ndomain = \"axe.lan\"\n", "axe.lan");
+    assert!(
+        set.starts_with("axe_read=") && !set.contains("Secure"),
+        "{set}"
+    );
+    assert_eq!((named, plain, prefixed), (200, 200, 401));
+    assert!(end.starts_with("axe_read=;"), "{end}");
+}

@@ -420,3 +420,47 @@ fn node_section_is_the_dispatcher_section() {
     assert_eq!(old.dispatcher.housekeep, Housekeep::Apply);
     assert_eq!(new.dispatcher, old.dispatcher);
 }
+
+/// `[server] domain`, `host_sep` and `scheme` derive `[blobs] public_url`
+/// and `link_url`; configs without them keep their own URLs.
+#[test]
+fn server_domain_derives_blob_urls() {
+    let urls = |s: &str| {
+        let c = Config::parse(s).unwrap();
+        (c.blobs.public_url, c.blobs.link_url)
+    };
+    let some = |a: &str, b: &str| (Some(a.to_string()), Some(b.to_string()));
+    assert_eq!(
+        urls("[server]\ndomain = \"axe.lan\"\n"),
+        some("http://axe.lan", "http://b.axe.lan")
+    );
+    assert_eq!(
+        urls("[server]\ndomain = \"u1.axe.example\"\nhost_sep = \"-\"\nscheme = \"https\"\n"),
+        some("https://u1.axe.example", "https://b-u1.axe.example")
+    );
+    // Legacy: no domain, the URLs as written.
+    assert_eq!(
+        urls("[blobs]\npublic_url = \"http://axe.test/\"\nlink_url = \"http://blobs.test\"\n"),
+        some("http://axe.test/", "http://blobs.test")
+    );
+    assert_eq!(urls(""), (None, None));
+    // The same values written out (as `axe config` prints them) parse again.
+    let printed =
+        toml::to_string_pretty(&Config::parse("[server]\ndomain = \"axe.lan\"\n").unwrap())
+            .unwrap();
+    assert_eq!(urls(&printed), some("http://axe.lan", "http://b.axe.lan"));
+
+    for bad in [
+        "[server]\nhost_sep = \"-\"\n",
+        "[server]\nscheme = \"https\"\n",
+        "[server]\ndomain = \"axe.lan\"\nhost_sep = \"/\"\n",
+        "[server]\ndomain = \"axe.lan\"\nscheme = \"ftp\"\n",
+        "[server]\ndomain = \"http://axe.lan\"\n",
+        "[server]\ndomain = \"axe.lan:8790\"\n",
+        "[server]\ndomain = \"axe.lan\"\n[blobs]\npublic_url = \"http://other.lan\"\n",
+        "[server]\ndomain = \"axe.lan\"\n[blobs]\nlink_url = \"http://axe-blob.lan\"\n",
+        "[server]\ndomain = \"axe.lan\"\nscheme = \"https\"\n[blobs]\npublic_url = \"http://axe.lan\"\n",
+    ] {
+        assert!(Config::parse(bad).is_err(), "{bad}");
+    }
+}

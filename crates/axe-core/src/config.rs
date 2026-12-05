@@ -409,7 +409,8 @@ pub struct Blobs {
     /// server's, so it is a different site for cookies. When set, links use
     /// it, the server answers only `/b/...` on that host (never a session or
     /// the API), blob HTML may run inline scripts there in a no-network
-    /// sandbox, and `/b/...` on any other host redirects to it.
+    /// sandbox, and `/b/...` on any other host redirects to it. With
+    /// `[server] domain`, both URLs derive from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_url: Option<String>,
     /// File holding the link signing key (default: `link.key` in `dir`,
@@ -1111,6 +1112,22 @@ pub struct ServerConfig {
     /// bot of each ready pending task gets one wake naming the cause.
     #[serde(default = "default_pause_wake_seconds")]
     pub pause_wake_seconds: u64,
+    /// The domain `D` the portal answers on (`axe.example`). When set,
+    /// signed blob links live on `b{host_sep}D`, `[blobs] public_url` and
+    /// `link_url` derive from it, and any other `Host` gets 404 (but for
+    /// `/healthz`, `/metrics` and loopback hosts). Unset: every host is the
+    /// portal, as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// `"."` (default: `b.axe.example`) or `"-"` (`b-axe.example`, one
+    /// label, so one wildcard certificate covers every host).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_sep: Option<String>,
+    /// `"http"` (default) or `"https"`: how browsers reach `domain` (TLS may
+    /// end before the server). With `"https"` the session cookie is
+    /// `__Host-axe_read` and `Secure`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheme: Option<String>,
 }
 
 impl Default for ServerConfig {
@@ -1118,6 +1135,26 @@ impl Default for ServerConfig {
         ServerConfig {
             cors_origins: default_cors_origins(),
             pause_wake_seconds: default_pause_wake_seconds(),
+            domain: None,
+            host_sep: None,
+            scheme: None,
+        }
+    }
+}
+
+impl ServerConfig {
+    /// The host model, when `domain` is set.
+    pub fn hosts(&self) -> Result<Option<crate::hosts::Hosts>> {
+        match &self.domain {
+            Some(d) => Ok(Some(crate::hosts::Hosts::new(
+                d,
+                self.host_sep.as_deref(),
+                self.scheme.as_deref(),
+            )?)),
+            None if self.host_sep.is_some() || self.scheme.is_some() => {
+                bail!("server.host_sep and server.scheme need server.domain")
+            }
+            None => Ok(None),
         }
     }
 }
@@ -1278,7 +1315,17 @@ impl Config {
             }
         }
         cfg.validate()?;
+        cfg.derive_urls();
         Ok(cfg)
+    }
+
+    /// With `[server] domain`, fills `[blobs] public_url` and `link_url`
+    /// from it (validation has refused values that differ).
+    fn derive_urls(&mut self) {
+        if let Ok(Some(h)) = self.server.hosts() {
+            self.blobs.public_url = Some(h.portal_url());
+            self.blobs.link_url = Some(h.blob_url());
+        }
     }
 
     /// A bot's agent must be an `[agents.*]` entry whose template has bot
@@ -1309,6 +1356,23 @@ impl Config {
         }
         self.services.validate()?;
         self.node_metrics.validate()?;
+        if let Some(h) = self.server.hosts()? {
+            // One source of truth: the derived URLs, or the same values
+            // written out (`axe config` prints them).
+            for (key, set, want) in [
+                ("public_url", &self.blobs.public_url, h.portal_url()),
+                ("link_url", &self.blobs.link_url, h.blob_url()),
+            ] {
+                if let Some(v) = set {
+                    if v.trim_end_matches('/') != want {
+                        bail!(
+                            "blobs.{key} {v:?} conflicts with server.domain (it would be {want:?}); \
+                             remove blobs.{key}"
+                        );
+                    }
+                }
+            }
+        }
         for (name, r) in &self.repos {
             r.validate().with_context(|| format!("repos.{name}"))?;
         }
