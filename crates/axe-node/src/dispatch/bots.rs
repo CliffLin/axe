@@ -51,6 +51,13 @@ pub(super) struct Preparing {
     done: mpsc::Receiver<Vec<(i64, Transcript)>>,
 }
 
+/// Voice messages queued for live bot runs, transcribed on arrival in
+/// parallel with the run, so its hooks can deliver them like text (task
+/// 2710); [`Dispatcher::poll_queued_voices`] stores the results.
+pub(super) struct VoiceWorker {
+    done: mpsc::Receiver<Vec<(bot::QueuedVoice, Transcript)>>,
+}
+
 /// The voice messages among `c`'s wakes still without a transcript.
 pub fn voice_wakes(c: &Claimed) -> Vec<i64> {
     c.wakes
@@ -298,6 +305,106 @@ impl Dispatcher {
             config,
             done: rx,
         });
+    }
+
+    /// Transcribes the voice messages queued for this node's live bot runs
+    /// while they work (one worker at a time, the same engine as before a
+    /// spawn), and stores each transcript when it is back; a hook then takes
+    /// the message mid-run. A bot with `transcribe_voice` off is skipped; a
+    /// message a new run claims first is transcribed again before its spawn.
+    pub(super) fn poll_queued_voices(&mut self) -> Result<()> {
+        if let Some(w) = &self.queued_voices {
+            let results = match w.done.try_recv() {
+                Ok(r) => r,
+                Err(mpsc::TryRecvError::Empty) => return Ok(()),
+                Err(mpsc::TryRecvError::Disconnected) => Vec::new(),
+            };
+            self.queued_voices = None;
+            for (v, t) in &results {
+                eprintln!(
+                    "axe node: bot {} voice #{} (queued for run {}): {}",
+                    v.bot,
+                    v.message,
+                    v.run,
+                    match (&t.text, &t.error) {
+                        (Some(text), _) => format!(
+                            "{} chars, {:.1}s audio, {} ms",
+                            text.chars().count(),
+                            t.audio_secs.unwrap_or_default(),
+                            t.ms
+                        ),
+                        (None, e) =>
+                            format!("transcription failed: {}", e.as_deref().unwrap_or("-")),
+                    }
+                );
+                if let Err(e) = self.store.request::<serde_json::Value>(
+                    "bot_transcript",
+                    json!({"run":v.run,"message":v.message,"transcript":t}),
+                ) {
+                    eprintln!(
+                        "axe node: bot {} voice #{}: store transcript: {e:#}",
+                        v.bot, v.message
+                    );
+                }
+            }
+            return Ok(());
+        }
+        if self.bots.is_empty() {
+            return Ok(());
+        }
+        // An older server has no such operation: nothing to do.
+        let queued: Vec<bot::QueuedVoice> = self
+            .store
+            .request("bot_queued_voices", json!({}))
+            .unwrap_or_default();
+        let mut voices = Vec::new();
+        for v in queued {
+            let on = self
+                .runtime_config(json!({"bot":v.bot}), "")
+                .map(|c| c.transcribe_voice)
+                .unwrap_or(false);
+            if on {
+                voices.push(v);
+            }
+        }
+        if voices.is_empty() {
+            return Ok(());
+        }
+        let client = self
+            .store
+            .client
+            .clone()
+            .retrying(std::time::Duration::from_secs(15));
+        let cache = self.stt_dir.clone();
+        eprintln!(
+            "axe node: transcribing voice message(s) {:?} queued for live bot runs",
+            voices.iter().map(|v| v.message).collect::<Vec<_>>()
+        );
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let results = voices
+                .into_iter()
+                .map(|v| {
+                    let t = match &cache {
+                        Some(dir) => {
+                            let engine = transcribe::SenseVoice::new(dir.clone());
+                            transcribe_voices(&client, &engine, &v.bot, &[v.message])
+                                .pop()
+                                .map(|(_, t)| t)
+                                .unwrap_or_default()
+                        }
+                        None => Transcript {
+                            error: Some("no cache folder for the speech model".into()),
+                            ..Default::default()
+                        },
+                    };
+                    (v, t)
+                })
+                .collect();
+            let _ = tx.send(results);
+        });
+        self.queued_voices = Some(VoiceWorker { done: rx });
+        Ok(())
     }
 
     /// Spawns the preparing runs whose transcripts are back, after storing
@@ -586,6 +693,7 @@ impl Dispatcher {
     /// Finishes exited bot runs, and kills runs whose bot was stopped or paused.
     pub(super) fn reap_bots(&mut self) -> Result<()> {
         self.poll_preparing()?;
+        self.poll_queued_voices()?;
         if self.live_bots() == 0 {
             return Ok(());
         }

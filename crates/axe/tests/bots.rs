@@ -31,6 +31,7 @@ case "$BOTTEST_MODE" in
   hooks)
     hold hold
     "$AXE_BIN" bot inbox --take --hook post-tool > "$out/post-$run" < /dev/null
+    echo '{"hook_event_name":"PreToolUse"}' | "$AXE_BIN" bot inbox --take --hook pre-tool > "$out/pre-$run"
     hold hold2
     echo '{"stop_hook_active":false}' | "$AXE_BIN" bot inbox --take --hook stop > "$out/stop1-$run"
     echo '{"stop_hook_active":true}' | "$AXE_BIN" bot inbox --take --hook stop > "$out/stop2-$run" ;;
@@ -255,17 +256,30 @@ fn create_then_first_run_gets_system_prompt_and_only_wakes() {
     assert_eq!(rig.file("mode-1"), format!("fresh {session}\n"));
 
     let settings: Value = serde_json::from_str(&rig.file("settings-1")).unwrap();
-    let post = settings["hooks"]["PostToolUse"][0]["hooks"][0]["command"]
-        .as_str()
-        .unwrap();
+    // Claude Code: deny before a tool, deliver once per batch, and at stop.
+    let command = |event: &str| {
+        settings["hooks"][event][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let pre = command("PreToolUse");
     assert!(
-        post.ends_with(" bot inbox --take --hook post-tool"),
+        pre.ends_with(" bot inbox --take --hook pre-tool --format claude"),
+        "{pre}"
+    );
+    assert_eq!(settings["hooks"]["PreToolUse"][0]["matcher"], "*");
+    let post = command("PostToolBatch");
+    assert!(
+        post.ends_with(" bot inbox --take --hook post-tool --format claude"),
         "{post}"
     );
-    let stop = settings["hooks"]["Stop"][0]["hooks"][0]["command"]
-        .as_str()
-        .unwrap();
-    assert!(stop.ends_with(" bot inbox --take --hook stop"), "{stop}");
+    assert!(settings["hooks"].get("PostToolUse").is_none());
+    let stop = command("Stop");
+    assert!(
+        stop.ends_with(" bot inbox --take --hook stop --format claude"),
+        "{stop}"
+    );
 
     let runs = rig.runs();
     assert_eq!(runs.len(), 1);
@@ -308,35 +322,35 @@ fn burst_debounce_delivers_one_run_and_caps_at_fifteen_seconds() {
     finish(&conn, c.run, 0, T0 + 1);
     assert!(bot::ready(&conn, T0 + 2).unwrap().is_empty());
 
-    // Three messages within 3 s: one due time, 3 s after the last.
+    // Three messages a second apart: one due time, 1 s after the last.
     for (i, t) in [(1, 100), (2, 101), (3, 102)] {
         record_msg(&mut conn, "b", &message(i, "text", "hi"), T0 + t).unwrap();
     }
-    assert!(bot::ready(&conn, T0 + 104).unwrap().is_empty());
-    assert_eq!(bot::ready(&conn, T0 + 105).unwrap(), ["b"]);
-    let c = claim(&mut conn, "b", T0 + 105).unwrap();
+    assert!(bot::ready(&conn, T0 + 102).unwrap().is_empty());
+    assert_eq!(bot::ready(&conn, T0 + 103).unwrap(), ["b"]);
+    let c = claim(&mut conn, "b", T0 + 103).unwrap();
     assert_eq!(c.wakes.len(), 3);
-    assert!(claim(&mut conn, "b", T0 + 105).is_none(), "one live run");
-    finish(&conn, c.run, 0, T0 + 106);
+    assert!(claim(&mut conn, "b", T0 + 103).is_none(), "one live run");
+    finish(&conn, c.run, 0, T0 + 104);
 
-    // A message every 2 s never goes quiet: the burst is due 15 s after its first.
-    for i in 0..10 {
+    // A message every second never goes quiet: the burst is due 15 s after its first.
+    for i in 0..20 {
         record_msg(
             &mut conn,
             "b",
             &message(10 + i, "text", "more"),
-            T0 + 200 + 2 * i,
+            T0 + 200 + i,
         )
         .unwrap();
     }
     assert!(bot::ready(&conn, T0 + 214).unwrap().is_empty());
     let c = claim(&mut conn, "b", T0 + 215).unwrap();
-    assert_eq!(c.wakes.len(), 8, "messages at +200..=+214");
+    assert_eq!(c.wakes.len(), 16, "messages at +200..=+215");
     assert!(c.wakes.iter().all(|w| w.due_at == bot::ts(T0 + 215)));
     finish(&conn, c.run, 0, T0 + 216);
-    // The rest started a new burst at +216: due +219.
-    assert!(bot::ready(&conn, T0 + 218).unwrap().is_empty());
-    assert_eq!(claim(&mut conn, "b", T0 + 221).unwrap().wakes.len(), 2);
+    // The rest started a new burst at +216: due +220.
+    assert!(bot::ready(&conn, T0 + 219).unwrap().is_empty());
+    assert_eq!(claim(&mut conn, "b", T0 + 220).unwrap().wakes.len(), 4);
 }
 
 /// A voice message arriving mid-run is not taken by a hook before it has a
@@ -672,7 +686,8 @@ fn mid_run_wakes_are_taken_by_hooks_and_not_redelivered() {
         &mut rig.db(),
         "b",
         &message(5, "text", "also look at PR 12"),
-        remote::epoch() - 3,
+        // Still in its quiet window: a hook takes it at once.
+        remote::epoch(),
     )
     .unwrap();
     std::fs::remove_file(rig.out.join("hold")).unwrap();
@@ -680,7 +695,7 @@ fn mid_run_wakes_are_taken_by_hooks_and_not_redelivered() {
         std::fs::metadata(rig.out.join("post-1")).is_ok_and(|m| m.len() > 0)
     });
     let post: Value = serde_json::from_str(&rig.file("post-1")).unwrap();
-    assert_eq!(post["hookSpecificOutput"]["hookEventName"], "PostToolUse");
+    assert_eq!(post["hookSpecificOutput"]["hookEventName"], "PostToolBatch");
     let ctx = post["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .unwrap();
@@ -698,6 +713,7 @@ fn mid_run_wakes_are_taken_by_hooks_and_not_redelivered() {
     let stop1: Value = serde_json::from_str(&rig.file("stop1-1")).unwrap();
     assert_eq!(stop1["decision"], "block");
     assert!(stop1["reason"].as_str().unwrap().contains("check CI"));
+    assert_eq!(rig.file("pre-1"), "", "delivered once: the next tool runs");
     assert_eq!(rig.file("stop2-1"), "", "no new wakes: exit allowed");
     let log = rig.srv.ok(&["bot", "log", "b", "--full"]);
     assert!(log.contains("\"stop_hook_active\":false"), "{log}");
@@ -713,7 +729,8 @@ fn mid_run_wakes_are_taken_by_hooks_and_not_redelivered() {
         .collect();
     assert_eq!(via, ["prompt", "hook", "hook"]);
     // Public wake reads carry message metadata only.
-    assert_eq!(wakes[1]["message"]["text"], "");
+    let m = wakes.iter().find(|w| w["kind"] == "message").unwrap();
+    assert_eq!(m["message"]["text"], "");
     // Everything was delivered: no follow-up run.
     std::thread::sleep(Duration::from_secs(4));
     assert_eq!(rig.runs().len(), 1);
@@ -1616,7 +1633,7 @@ fn long_run_nudge_appears_after_nudge_after() {
             now,
         )
         .unwrap();
-        bot::hook_output("post-tool", &inbox)
+        bot::hook_output("post-tool", "PostToolUse", &inbox)
     };
     assert_eq!(take(&mut conn, T0 + 60), None, "nothing new, run is short");
     record_msg(&mut conn, "b", &message(1, "text", "status?"), T0 + 500).unwrap();
@@ -1632,10 +1649,13 @@ fn long_run_nudge_appears_after_nudge_after() {
         ),
         "{ctx}"
     );
-    // At most once per interval; the second message was still in its quiet window.
+    // A hook takes a message at once, before its quiet window ends.
+    assert!(ctx.contains("and PR 9"), "{ctx}");
+    // The nudge comes at most once per interval.
+    record_msg(&mut conn, "b", &message(3, "text", "and PR 10"), T0 + 699).unwrap();
     let later = take(&mut conn, T0 + 700).unwrap();
     assert!(
-        later.contains("and PR 9") && !later.contains("this run has taken"),
+        later.contains("and PR 10") && !later.contains("this run has taken"),
         "{later}"
     );
     let again = take(&mut conn, T0 + 1300).unwrap();
@@ -1652,7 +1672,7 @@ fn long_run_nudge_appears_after_nudge_after() {
         T0 + 1301,
     )
     .unwrap();
-    assert_eq!(bot::hook_output("stop", &inbox), None);
+    assert_eq!(bot::hook_output("stop", "Stop", &inbox), None);
     // A run that is not live cannot take wakes.
     finish(&conn, c.run, 0, T0 + 1302);
     assert!(bot::inbox(
@@ -1666,6 +1686,115 @@ fn long_run_nudge_appears_after_nudge_after() {
         T0 + 1303
     )
     .is_err());
+}
+
+/// A pre-tool hook denies the call with a pending owner message, at once
+/// (before its quiet window ends), delivers it once, and denies the rest of
+/// the batch for `BATCH_DENY_SECONDS` without repeating it. Other wakes are
+/// left for post-tool and stop.
+#[test]
+fn pre_tool_hook_denies_the_batch_with_an_owner_message_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = db::open(&dir.path().join("t.db")).unwrap();
+    let human = Actor::new("human");
+    bot::create(&mut conn, &human, &new_bot("b"), T0).unwrap();
+    let c = claim(&mut conn, "b", T0).unwrap();
+    let take = |conn: &mut rusqlite::Connection, hook: &str, now: i64| {
+        let inbox =
+            bot::inbox(conn, &human, "b", Some(c.run), true, Some(hook), None, now).unwrap();
+        let event = bot::hook_event(hook, "claude", None);
+        let out = bot::hook_output(hook, event, &inbox);
+        (
+            inbox,
+            out.map(|o| serde_json::from_str::<Value>(&o).unwrap()),
+        )
+    };
+    assert_eq!(
+        take(&mut conn, "pre-tool", T0 + 5).1,
+        None,
+        "nothing pending"
+    );
+    // A self-wake due now is not the owner's: the tool runs, post-tool gets it.
+    let wake = bot::WakeRequest {
+        in_seconds: None,
+        at: None,
+        now: true,
+        note: "check CI".into(),
+        key: None,
+        goal: None,
+    };
+    bot::request_wake(&mut conn, &human, "b", &wake, T0 + 6).unwrap();
+    assert_eq!(take(&mut conn, "pre-tool", T0 + 6).1, None);
+    let (inbox, _) = take(&mut conn, "post-tool", T0 + 6);
+    assert_eq!(inbox.wakes.len(), 1);
+
+    record_msg(
+        &mut conn,
+        "b",
+        &message(1, "text", "stop, don't deploy"),
+        T0 + 10,
+    )
+    .unwrap();
+    let (inbox, out) = take(&mut conn, "pre-tool", T0 + 10);
+    assert_eq!(inbox.wakes.len(), 1);
+    let out = out.unwrap();
+    assert_eq!(out["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+    assert_eq!(out["hookSpecificOutput"]["permissionDecision"], "deny");
+    let reason = out["hookSpecificOutput"]["permissionDecisionReason"]
+        .as_str()
+        .unwrap();
+    assert!(reason.starts_with(bot::DENY_PREFIX), "{reason}");
+    assert!(reason.contains("owner message, not an error"), "{reason}");
+    assert!(reason.contains("stop, don't deploy"), "{reason}");
+    // The other calls of the batch: denied, without the message again.
+    for now in [T0 + 10, T0 + 12] {
+        let (inbox, out) = take(&mut conn, "pre-tool", now);
+        assert!(inbox.wakes.is_empty() && inbox.batch_denied);
+        let reason = out.unwrap()["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(reason.starts_with(bot::DENY_PREFIX), "{reason}");
+        assert!(!reason.contains("stop, don't deploy"), "{reason}");
+    }
+    // Not sticky: the model's next call runs, and nothing is delivered twice.
+    assert_eq!(take(&mut conn, "pre-tool", T0 + 13).1, None);
+    assert_eq!(take(&mut conn, "post-tool", T0 + 13).1, None);
+    assert_eq!(take(&mut conn, "stop", T0 + 13).1, None);
+    let delivered: Vec<(String, Option<String>)> = conn
+        .prepare("SELECT kind, delivered_via FROM bot_wakes WHERE delivered_via='hook' ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    assert_eq!(
+        delivered,
+        [
+            ("wake".to_string(), Some("hook".to_string())),
+            ("message".to_string(), Some("hook".to_string()))
+        ]
+    );
+}
+
+#[test]
+fn hook_event_follows_the_input_then_the_format() {
+    assert_eq!(bot::hook_event("pre-tool", "codex", None), "PreToolUse");
+    assert_eq!(
+        bot::hook_event("post-tool", "claude", None),
+        "PostToolBatch"
+    );
+    assert_eq!(bot::hook_event("post-tool", "codex", None), "PostToolUse");
+    assert_eq!(bot::hook_event("stop", "codex", None), "Stop");
+    // A run started with the older settings (PostToolUse) keeps working.
+    assert_eq!(
+        bot::hook_event("post-tool", "claude", Some("PostToolUse")),
+        "PostToolUse"
+    );
+    assert_eq!(
+        bot::hook_event("post-tool", "claude", Some("Other")),
+        "PostToolBatch"
+    );
 }
 
 #[test]
@@ -1687,7 +1816,8 @@ fn hook_context_is_capped() {
         wakes: vec![w],
         ..Default::default()
     };
-    let out: Value = serde_json::from_str(&bot::hook_output("stop", &inbox).unwrap()).unwrap();
+    let out: Value =
+        serde_json::from_str(&bot::hook_output("stop", "Stop", &inbox).unwrap()).unwrap();
     let reason = out["reason"].as_str().unwrap();
     assert_eq!(reason.chars().count(), bot::HOOK_CONTEXT_CAP);
     assert!(reason.ends_with("run `axe bot tg log` for the full messages."));
@@ -3295,7 +3425,7 @@ fn owner_message_wakes_list_the_open_cards() {
     )
     .unwrap();
     assert_eq!(inbox.open_cards.len(), 1);
-    let hook = bot::hook_output("stop", &inbox).unwrap();
+    let hook = bot::hook_output("stop", "Stop", &inbox).unwrap();
     assert!(
         hook.contains("Your open cards") && hook.contains(&format!("#{card} sent")),
         "{hook}"

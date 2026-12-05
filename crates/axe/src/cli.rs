@@ -2471,14 +2471,21 @@ enum BotCmd {
         uses: Vec<String>,
     },
     /// Undelivered wakes; --take delivers the due ones to the live run.
-    /// --hook prints Claude Code hook JSON and never fails the hook
+    /// --hook prints hook JSON (Claude Code or Codex, --format) and never
+    /// fails the hook: pre-tool denies the call with a pending owner
+    /// message, post-tool adds new wakes before the next model call, stop
+    /// keeps the run going with them
     Inbox {
         #[arg(env = "AXE_BOT")]
         name: String,
         #[arg(long)]
         take: bool,
-        #[arg(long, value_parser = PossibleValuesParser::new(["post-tool", "stop"]))]
+        #[arg(long, value_parser = PossibleValuesParser::new(crate::bot::HOOKS))]
         hook: Option<String>,
+        /// The runtime reading the hook output
+        #[arg(long, requires = "hook", default_value = "claude",
+              value_parser = PossibleValuesParser::new(["claude", "codex"]))]
+        format: String,
         #[arg(long, env = "AXE_BOT_RUN")]
         run: Option<i64>,
         #[arg(long)]
@@ -4369,15 +4376,15 @@ fn task_inbox_hook(c: &Client, id: i64) {
 
 /// `axe bot inbox --hook`: hook JSON on stdout, or nothing. Never fails, so
 /// a server problem cannot break the agent's tool calls.
-fn inbox_hook(c: &Client, name: &str, run: Option<i64>, hook: &str) {
+fn inbox_hook(c: &Client, name: &str, run: Option<i64>, hook: &str, format: &str) {
     use std::io::{IsTerminal, Read};
     let mut input = String::new();
     if !std::io::stdin().is_terminal() {
         let _ = std::io::stdin().read_to_string(&mut input);
     }
-    let stop_hook_active = serde_json::from_str::<Value>(&input)
-        .ok()
-        .and_then(|v| v["stop_hook_active"].as_bool());
+    let input = serde_json::from_str::<Value>(&input).unwrap_or_default();
+    let stop_hook_active = input["stop_hook_active"].as_bool();
+    let event = crate::bot::hook_event(hook, format, input["hook_event_name"].as_str());
     let result: Result<crate::bot::Inbox> = c.send(
         "POST",
         &format!("/api/bots/{name}/inbox"),
@@ -4385,7 +4392,7 @@ fn inbox_hook(c: &Client, name: &str, run: Option<i64>, hook: &str) {
     );
     match result {
         Ok(inbox) => {
-            if let Some(out) = crate::bot::hook_output(hook, &inbox) {
+            if let Some(out) = crate::bot::hook_output(hook, event, &inbox) {
                 println!("{out}");
             }
         }
@@ -4669,11 +4676,12 @@ fn run_bot(c: &Client, command: &BotCmd) -> Result<()> {
             name,
             take,
             hook,
+            format,
             run,
             json,
         } => {
             if let Some(hook) = hook {
-                inbox_hook(c, name, *run, hook);
+                inbox_hook(c, name, *run, hook, format);
                 return Ok(());
             }
             let inbox: Inbox = c.send(

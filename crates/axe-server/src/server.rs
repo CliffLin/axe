@@ -3941,8 +3941,8 @@ fn bot_route(st: &State, req: &Request, path: &[&str]) -> Result<Option<Response
         ("POST", ["api", "bots", name, "inbox"]) => {
             let b: InboxBody = req.json()?;
             if let Some(h) = &b.hook {
-                if !matches!(h.as_str(), "post-tool" | "stop") {
-                    bail!("hook must be post-tool or stop");
+                if !bot::HOOKS.contains(&h.as_str()) {
+                    bail!("hook must be pre-tool, post-tool or stop");
                 }
             }
             ok(

@@ -91,7 +91,7 @@ pub const CONDUCT_CAP: usize = 16 * 1024;
 /// judgment. Done history goes to the archive ([`notes_archive_path`]).
 pub const NOTES_CAP: usize = 12 * 1024;
 /// A message wake is due after this long without a newer message in its chat...
-pub const QUIET_SECONDS: i64 = 3;
+pub const QUIET_SECONDS: i64 = 1;
 /// ...but no later than this long after the first message of the burst.
 pub const BURST_CAP_SECONDS: i64 = 15;
 /// Consecutive failures that clear the session, and that pause the bot.
@@ -217,6 +217,13 @@ fn rotation_of(conn: &Connection, bot: i64) -> Result<Rotation> {
 }
 /// Claude Code caps hook `additionalContext`; stay under it.
 pub const HOOK_CONTEXT_CAP: usize = 10_000;
+/// A `pre-tool` hook that finds nothing new still denies its call this long
+/// after another call of the run was denied with an owner message: the rest
+/// of that parallel batch (its hooks fire together; the model's next call
+/// takes longer than this).
+pub const BATCH_DENY_SECONDS: i64 = 2;
+/// The hooks `axe bot inbox --take --hook` takes.
+pub const HOOKS: [&str; 3] = ["pre-tool", "post-tool", "stop"];
 
 /// Fixed-width UTC for `epoch` seconds.
 pub fn ts(epoch: i64) -> String {
@@ -1518,10 +1525,11 @@ pub fn record_message(
         } else {
             "message"
         };
-        // The chat's undelivered burst still waiting for quiet.
+        // The chat's undelivered burst still waiting for quiet (due this
+        // second at the latest: times are whole seconds).
         let first: Option<String> = tx.query_row(
             "SELECT MIN(w.created_at) FROM bot_wakes w JOIN bot_messages m ON m.id=w.message_ref
-             WHERE w.bot_id=?1 AND w.run_id IS NULL AND m.chat_id=?2 AND w.due_at>?3",
+             WHERE w.bot_id=?1 AND w.run_id IS NULL AND m.chat_id=?2 AND w.due_at>=?3",
             params![b.id, m.chat_id, ts(now)],
             |r| r.get(0),
         )?;
@@ -1530,7 +1538,7 @@ pub fn record_message(
         tx.execute(
             "UPDATE bot_wakes SET due_at=?1 WHERE id IN (
                SELECT w.id FROM bot_wakes w JOIN bot_messages m ON m.id=w.message_ref
-               WHERE w.bot_id=?2 AND w.run_id IS NULL AND m.chat_id=?3 AND w.due_at>?4)",
+               WHERE w.bot_id=?2 AND w.run_id IS NULL AND m.chat_id=?3 AND w.due_at>=?4)",
             params![due, b.id, m.chat_id, ts(now)],
         )?;
         wake = Some(insert_wake(
@@ -1889,9 +1897,10 @@ pub fn run_owned(conn: &Connection, run: i64, dispatcher: &str, generation: &str
     )?)
 }
 
-/// Stores the transcript of voice message `msg`, a wake of bot run `run`
-/// (`transcribe.rs`), under its `flags.transcript`. Fails when `msg` is not
-/// an inbound voice message waking that run.
+/// Stores the transcript of voice message `msg` (`transcribe.rs`) under its
+/// `flags.transcript`: a wake of bot run `run`, or one still queued for that
+/// run's bot while `run` is live (transcribed on arrival, so a hook can take
+/// it mid-run). Fails when `msg` is neither.
 pub fn set_transcript(
     conn: &Connection,
     run: i64,
@@ -1901,13 +1910,52 @@ pub fn set_transcript(
     let n = conn.execute(
         "UPDATE bot_messages SET flags=json_set(flags,'$.transcript',json(?1))
          WHERE id=?2 AND kind='voice' AND direction='in'
-           AND EXISTS (SELECT 1 FROM bot_wakes w WHERE w.message_ref=?2 AND w.run_id=?3)",
+           AND EXISTS (SELECT 1 FROM bot_wakes w WHERE w.message_ref=?2 AND (w.run_id=?3
+             OR (w.run_id IS NULL AND w.bot_id=(SELECT bot_id FROM bot_runs
+                 WHERE id=?3 AND ended_at IS NULL))))",
         params![serde_json::to_string(t)?, msg, run],
     )?;
     if n == 0 {
         bail!("message {msg} is not a voice message of bot run {run}");
     }
     Ok(())
+}
+
+/// A voice message queued for a live bot run, still without a transcript
+/// ([`queued_voices`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QueuedVoice {
+    pub bot: String,
+    pub run: i64,
+    pub message: i64,
+}
+
+/// The voice messages queued (not yet taken) for the live bot runs of
+/// `dispatcher`, still without a transcript: the node transcribes them
+/// while the run works, so its hooks can deliver them (task 2710).
+pub fn queued_voices(
+    conn: &Connection,
+    dispatcher: &str,
+    generation: &str,
+) -> Result<Vec<QueuedVoice>> {
+    Ok(conn
+        .prepare(
+            "SELECT b.name, r.id, m.id FROM bot_runs r JOIN bots b ON b.id=r.bot_id
+             JOIN bot_wakes w ON w.bot_id=r.bot_id AND w.run_id IS NULL
+             JOIN bot_messages m ON m.id=w.message_ref
+             WHERE r.ended_at IS NULL AND r.dispatcher=?1 AND r.generation=?2
+               AND m.kind='voice' AND m.direction='in'
+               AND json_extract(m.flags,'$.transcript') IS NULL
+             ORDER BY m.id",
+        )?
+        .query_map(params![dispatcher, generation], |r| {
+            Ok(QueuedVoice {
+                bot: r.get(0)?,
+                run: r.get(1)?,
+                message: r.get(2)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// Records the spawned command and its log; `mode` and `session_id` are final.
@@ -2236,11 +2284,19 @@ pub struct Inbox {
     /// The bot's open cards, listed when a taken wake carries an owner message.
     #[serde(default)]
     pub open_cards: Vec<OpenCard>,
+    /// A `pre-tool` hook took nothing, but another call of the same batch
+    /// was just denied with an owner message: deny this one too.
+    #[serde(default)]
+    pub batch_denied: bool,
 }
 
 /// Lists undelivered wakes, or with `take` atomically marks the due ones as
-/// delivered to the live `run` through a hook. A `post-tool` hook also gets the
-/// long-run nudge, at most once per `nudge_after` interval.
+/// delivered to the live `run` (through a hook when `hook` is set). A hook
+/// takes an owner message at once, before its debounced due time. A
+/// `pre-tool` hook takes only owner messages and presses (it denies the
+/// call), and reports [`Inbox::batch_denied`] for the rest of a denied batch.
+/// A `post-tool` hook also gets the long-run nudge, at most once per
+/// `nudge_after` interval.
 #[allow(clippy::too_many_arguments)]
 pub fn inbox(
     conn: &mut Connection,
@@ -2275,9 +2331,16 @@ pub fn inbox(
     } else {
         ""
     };
+    // A hook takes a stored owner message at once: the debounce only
+    // batches messages for a new run's prompt.
+    let due = match hook {
+        Some("pre-tool") => " AND kind IN ('message','button') AND (due_at<=?2 OR kind='message')",
+        Some(_) => " AND (due_at<=?2 OR kind='message')",
+        None => " AND due_at<=?2",
+    };
     let ids: Vec<i64> = tx
         .prepare(&format!(
-            "SELECT id FROM bot_wakes WHERE bot_id=?1 AND run_id IS NULL AND due_at<=?2{held}
+            "SELECT id FROM bot_wakes WHERE bot_id=?1 AND run_id IS NULL{due}{held}
              ORDER BY due_at, id"
         ))?
         .query_map(params![b.id, ts(now)], |r| r.get(0))?
@@ -2293,6 +2356,32 @@ pub fn inbox(
         "w.run_id=?1 AND w.id IN (SELECT value FROM json_each(?2))",
         params![run, json!(ids).to_string()],
     )?;
+    let mut batch_denied = false;
+    if hook == Some("pre-tool") {
+        if ids.is_empty() {
+            batch_denied = tx
+                .query_row(
+                    "SELECT 1 FROM bot_events WHERE bot_id=?1 AND kind='pre_tool_deny'
+                       AND json_extract(body,'$.run')=?2 AND at>=?3 LIMIT 1",
+                    params![b.id, run, ts(now - BATCH_DENY_SECONDS)],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+        } else {
+            tx.execute(
+                "INSERT INTO bot_events (bot_id, at, actor, session, kind, body)
+                 VALUES (?1,?2,?3,?4,'pre_tool_deny',?5)",
+                params![
+                    b.id,
+                    ts(now),
+                    actor.name,
+                    actor.session,
+                    json!({"run":run,"wakes":ids}).to_string()
+                ],
+            )?;
+        }
+    }
     let mut nudge = None;
     if hook == Some("post-tool") {
         let (started, nudged): (String, Option<String>) = tx.query_row(
@@ -2339,7 +2428,44 @@ pub fn inbox(
         wakes,
         nudge,
         open_cards,
+        batch_denied,
     })
+}
+
+/// Where the wake of inbound message `msg` of bot `name` stands, for the
+/// Telegram status line ([`MessageWake`]); `None` when it has no wake.
+pub fn message_wake(conn: &Connection, name: &str, msg: i64) -> Result<Option<MessageWake>> {
+    Ok(conn
+        .query_row(
+            "SELECT w.run_id IS NOT NULL, w.delivered_via,
+               EXISTS (SELECT 1 FROM bot_runs r WHERE r.bot_id=b.id AND r.ended_at IS NULL)
+             FROM bot_wakes w JOIN bots b ON b.id=w.bot_id WHERE b.name=?1 AND w.message_ref=?2",
+            params![name, msg],
+            |r| {
+                let (taken, via, live): (bool, Option<String>, bool) =
+                    (r.get(0)?, r.get(1)?, r.get(2)?);
+                Ok(match (taken, via.as_deref()) {
+                    (true, Some("hook")) => MessageWake::Hook,
+                    (true, _) => MessageWake::Prompt,
+                    (false, _) if live => MessageWake::Queued,
+                    (false, _) => MessageWake::Pending,
+                })
+            },
+        )
+        .optional()?)
+}
+
+/// [`message_wake`]: an owner message's wake.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageWake {
+    /// Not taken, no live run: the next run takes it in its prompt.
+    Pending,
+    /// Not taken while a run is live: a hook or the next run takes it.
+    Queued,
+    /// Taken by a hook of the live run.
+    Hook,
+    /// Taken into a run's prompt.
+    Prompt,
 }
 
 /// ` (replying to: "…")` for a stored reply target: its first 60 chars on one
@@ -2509,46 +2635,95 @@ pub fn system_prompt(b: &Bot, parts: &[String]) -> String {
 
 /// Claude Code settings installing the inbox hooks; `axe` is the binary path.
 pub fn settings_json(axe: &str) -> String {
-    serde_json::to_string_pretty(&json!({"hooks":hooks(axe)})).expect("static JSON")
+    serde_json::to_string_pretty(&json!({"hooks":hooks(axe, "claude")})).expect("static JSON")
 }
 
-/// The inbox hooks of a bot run: `axe bot inbox --take --hook post-tool`
-/// after each tool call and `--hook stop` before the run ends. Claude Code
-/// and Codex read this same shape and the same hook output.
-fn hooks(axe: &str) -> Value {
+/// The inbox hooks of a bot run (`format` `claude` or `codex`): `axe bot
+/// inbox --take --hook pre-tool` before each tool call (it denies the call
+/// with a pending owner message), `--hook post-tool` before the next model
+/// call (Claude Code `PostToolBatch`, once per batch; Codex has no batch
+/// event, so its per-tool `PostToolUse`), and `--hook stop` before the run
+/// ends. Both CLIs read this shape and the same hook output.
+fn hooks(axe: &str, format: &str) -> Value {
     let quoted = format!("'{}'", axe.replace('\'', r"'\''"));
-    let hook = |kind: &str| json!([{"hooks":[{"type":"command","command":format!("{quoted} bot inbox --take --hook {kind}")}]}]);
+    let hook = |kind: &str| json!([{"hooks":[{"type":"command","command":format!("{quoted} bot inbox --take --hook {kind} --format {format}")}]}]);
+    let mut pre = hook("pre-tool");
+    pre[0]["matcher"] = json!("*");
     let mut post = hook("post-tool");
-    post[0]["matcher"] = json!("*");
-    json!({"PostToolUse":post,"Stop":hook("stop")})
+    let post_event = if format == "codex" {
+        post[0]["matcher"] = json!("*");
+        "PostToolUse"
+    } else {
+        "PostToolBatch"
+    };
+    json!({"PreToolUse":pre,post_event:post,"Stop":hook("stop")})
 }
 
-/// [`hooks`] as a TOML inline table, for `{hooks_toml}` (Codex
+/// The Codex [`hooks`] as a TOML inline table, for `{hooks_toml}` (Codex
 /// `-c hooks=...`).
 pub fn hooks_toml(axe: &str) -> String {
-    toml::Value::try_from(hooks(axe))
+    toml::Value::try_from(hooks(axe, "codex"))
         .expect("hooks are TOML")
         .to_string()
 }
+
+/// The hook event `axe bot inbox --take --hook` answers: the input's
+/// `hook_event_name` when it is one of ours, else what the `format`'s
+/// settings ([`hooks`]) install for `hook`.
+pub fn hook_event(hook: &str, format: &str, input_event: Option<&str>) -> &'static str {
+    const EVENTS: [&str; 4] = ["PreToolUse", "PostToolUse", "PostToolBatch", "Stop"];
+    if let Some(e) = input_event.and_then(|e| EVENTS.iter().find(|k| **k == e)) {
+        return e;
+    }
+    match (hook, format) {
+        ("pre-tool", _) => "PreToolUse",
+        ("post-tool", "codex") => "PostToolUse",
+        ("post-tool", _) => "PostToolBatch",
+        _ => "Stop",
+    }
+}
+
+/// The start of a `pre-tool` denial reason: the model must not take it for
+/// a tool failure and retry blindly.
+pub const DENY_PREFIX: &str = "axe bot: this tool call was not run: owner message, not an error.";
 
 /// `s` as a TOML string, for `{system_prompt_toml}`.
 pub fn toml_string(s: &str) -> String {
     toml::Value::String(s.to_string()).to_string()
 }
 
-/// Hook stdout for `axe bot inbox --take --hook`, or `None` for no output.
-pub fn hook_output(hook: &str, inbox: &Inbox) -> Option<String> {
+/// Hook stdout for `axe bot inbox --take --hook`, or `None` for no output;
+/// `event` is the hook event it answers ([`hook_event`]).
+pub fn hook_output(hook: &str, event: &str, inbox: &Inbox) -> Option<String> {
     let mut text = String::new();
-    if !inbox.wakes.is_empty() {
+    if hook == "pre-tool" {
+        if inbox.wakes.is_empty() && !inbox.batch_denied {
+            return None;
+        }
+        text.push_str(DENY_PREFIX);
+        if inbox.wakes.is_empty() {
+            text.push_str(
+                " It arrived with this batch of tool calls and is in the reason of another \
+                 denied call; read it, then decide whether to call this tool again.",
+            );
+        } else {
+            text.push_str(
+                " The owner wrote during this run; it may amend or cancel what you are doing. \
+                 Read it, then decide whether to call this tool again:",
+            );
+        }
+    } else if !inbox.wakes.is_empty() {
         let any_message = inbox.wakes.iter().any(|w| w.message.is_some());
         text.push_str(if any_message {
             "axe bot: new owner message during this run — it may amend or cancel what you are doing; re-check before continuing:"
         } else {
             "axe bot: new wake during this run; handle it before you exit:"
         });
-        for w in &inbox.wakes {
-            text.push_str(&format!("\n- {}", wake_line(w)));
-        }
+    }
+    for w in &inbox.wakes {
+        text.push_str(&format!("\n- {}", wake_line(w)));
+    }
+    if !inbox.wakes.is_empty() {
         text.push_str(&open_cards_text(&inbox.open_cards));
     }
     let cap = |mut t: String| {
@@ -2562,6 +2737,11 @@ pub fn hook_output(hook: &str, inbox: &Inbox) -> Option<String> {
         t
     };
     match hook {
+        "pre-tool" => Some(
+            json!({"hookSpecificOutput":{"hookEventName":event,"permissionDecision":"deny",
+                "permissionDecisionReason":cap(text)}})
+            .to_string(),
+        ),
         "post-tool" => {
             if let Some(n) = &inbox.nudge {
                 if !text.is_empty() {
@@ -2570,7 +2750,7 @@ pub fn hook_output(hook: &str, inbox: &Inbox) -> Option<String> {
                 text.push_str(n);
             }
             (!text.is_empty()).then(|| {
-                json!({"hookSpecificOutput":{"hookEventName":"PostToolUse","additionalContext":cap(text)}})
+                json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":cap(text)}})
                     .to_string()
             })
         }
