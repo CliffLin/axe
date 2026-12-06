@@ -123,3 +123,36 @@ fn fixture_logs_match_their_golden_output() {
         want.as_object().unwrap().len()
     );
 }
+
+/// The CLI's own error line for a failed run, whatever its cause: what the
+/// owner reads when a bot pauses on the same error (`bot::finish`).
+#[test]
+fn error_lines_are_the_clis_own_first_line() {
+    let line =
+        |format: LogFormat, f: &str| axe::failure::error_line(format, &Path::new(FIXTURES).join(f));
+    assert_eq!(
+        line(
+            LogFormat::Antigravity,
+            "antigravity/antigravity-bad-model.jsonl"
+        )
+        .as_deref(),
+        Some(
+            "invalid model selection (--model \"no-such-model\" --effort \"\"): model \
+             no-such-model is not recognized as a known model or custom model in settings"
+        )
+    );
+    assert_eq!(
+        line(LogFormat::Antigravity, "antigravity/antigravity-run.jsonl"),
+        None
+    );
+    assert_eq!(
+        line(LogFormat::Codex, "failures/codex-task-error.jsonl").as_deref(),
+        Some(
+            "Codex ran out of room in the model's context window. Start a new thread or \
+             clear earlier history before retrying."
+        )
+    );
+    assert!(line(LogFormat::Claude, "failures/claude-task-error.jsonl")
+        .is_some_and(|l| l.starts_with("No conversation found with session")));
+    assert_eq!(line(LogFormat::Claude, "claude-stream.jsonl"), None);
+}

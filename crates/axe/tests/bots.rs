@@ -27,6 +27,9 @@ case "$BOTTEST_MODE" in
   api)
     echo '{"type":"result","is_error":true,"terminal_reason":"api_error","api_error_status":529,"result":"API Error: 529 overloaded"}'
     exit 1 ;;
+  bad-model)
+    printf '%s\n' '{"type":"result","is_error":true,"result":"There is an issue with the selected model (neon).\nRun --model to pick a different model."}'
+    exit 1 ;;
   wait) hold hold ;;
   hooks)
     hold hold
@@ -824,6 +827,76 @@ fn failures_undeliver_then_start_fresh_then_pause() {
     assert_eq!(rig.runs().len(), 3, "paused bots do not run");
     rig.srv.ok(&["bot", "resume", "b"]);
     assert_eq!(rig.bot()["failures"], 0);
+}
+
+/// Runs that fail with the same CLI error pause the bot with that error in
+/// plain words for its owner, with no CLI hints; other failures keep the
+/// generic alert (`failures_undeliver_then_start_fresh_then_pause`).
+#[test]
+fn the_same_cli_error_three_times_tells_the_owner_what_failed() {
+    let rig = Rig::new(1);
+    rig.create(json!({}));
+    let _d = rig.dispatcher(false, "bad-model");
+    wait_for("paused", 30, || rig.bot()["state"] == "paused");
+    let runs = rig.runs();
+    assert_eq!(runs.len(), 3);
+    let attention: String = rig
+        .db()
+        .query_row(
+            "SELECT body FROM bot_events WHERE kind='attention'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        attention,
+        "paused after 3 runs in a row failed the same way. There \
+         is an issue with the selected model (neon). It runs again once resumed."
+    );
+    assert!(!attention.contains("axe "), "{attention}");
+}
+
+/// The plain pause names the error only when every failed run had it.
+#[test]
+fn the_pause_names_an_error_only_when_every_failed_run_had_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = db::open(&dir.path().join("t.db")).unwrap();
+    let agy = "Antigravity error: invalid model selection (--model \"neon\" --effort \"medium\"): \
+               --effort is not supported for model \"neon\"";
+    let mut attention = |name: &str, notes: [Option<&str>; 3]| -> String {
+        bot::create(&mut conn, &Actor::new("human"), &new_bot(name), T0).unwrap();
+        for (i, note) in notes.into_iter().enumerate() {
+            let now = T0 + 10 * i as i64;
+            let c = claim(&mut conn, name, now).expect("failed wakes return");
+            bot::finish(&conn, c.run, Some(1), "exit", None, note, now + 1).unwrap();
+        }
+        conn.query_row(
+            "SELECT e.body FROM bot_events e JOIN bots b ON b.id=e.bot_id
+             WHERE b.name=?1 AND e.kind='attention'",
+            [name],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(
+        attention("same", [Some(agy); 3]),
+        format!(
+            "paused after 3 runs in a row failed the same way. {agy}. It runs again once resumed."
+        )
+    );
+    for (name, notes) in [
+        (
+            "mixed",
+            [Some(agy), Some("Antigravity error: other"), Some(agy)],
+        ),
+        ("unknown", [Some(agy), None, Some(agy)]),
+    ] {
+        let text = attention(name, notes);
+        assert!(
+            text.starts_with("paused after 3 consecutive failed runs"),
+            "{text}"
+        );
+    }
 }
 
 /// A bot whose runtime does not exist yet (a fresh install before its first

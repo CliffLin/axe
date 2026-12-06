@@ -5,6 +5,7 @@
 //! nothing here names them.
 pub mod activity;
 pub mod admission;
+pub mod antigravity;
 pub mod ask;
 pub mod blob;
 pub mod blob_refs;

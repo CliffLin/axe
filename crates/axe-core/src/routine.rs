@@ -167,7 +167,7 @@ impl Template {
             db::names("skill", s)?;
         }
         if let Some(u) = &self.uses {
-            crate::rule::parse_uses(u).context("use")?;
+            crate::rule::checked_uses(u).context("use")?;
         }
         self.next(now)
     }

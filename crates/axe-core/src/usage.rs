@@ -351,15 +351,8 @@ pub const ANTIGRAVITY_DEFAULT_MODEL: &str = "gemini-4-neon";
 /// A label (`Gemini 4 Neon (High)`, https://antigravity.google/docs/models)
 /// becomes its slug first.
 pub fn antigravity_model(slug: &str) -> String {
-    let mut id = String::new();
-    for c in slug.trim().chars() {
-        match c.is_ascii_alphanumeric() || c == '.' {
-            true => id.push(c.to_ascii_lowercase()),
-            false if !id.is_empty() && !id.ends_with('-') => id.push('-'),
-            false => {}
-        }
-    }
-    let id = id.trim_end_matches('-');
+    let id = crate::antigravity::slugify(slug);
+    let id = id.as_str();
     let id = ["-low", "-medium", "-high", "-xhigh", "-max"]
         .iter()
         .find_map(|e| id.strip_suffix(e))

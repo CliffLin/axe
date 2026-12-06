@@ -369,6 +369,56 @@ pub fn antigravity(path: &Path) -> Option<Failure> {
     })
 }
 
+/// The first line of the error a failed run's CLI reported, whatever its
+/// cause (the owner's words for why a run failed): the error of an
+/// Antigravity `result` with status `ERROR`, the text of a Claude Code
+/// `result` with `is_error`, the message of Codex's last `turn.failed` or
+/// `error` event. `None` for other formats or when the log names none.
+pub fn error_line(format: crate::log_format::LogFormat, path: &Path) -> Option<String> {
+    use crate::log_format::LogFormat;
+    let needles: &[&str] = match format {
+        LogFormat::Antigravity => &["\"event\":\"result\""],
+        LogFormat::Claude => &["\"type\":\"result\""],
+        LogFormat::Codex => &["\"type\":\"turn.", "\"type\":\"error\""],
+        LogFormat::OpenCode | LogFormat::Pi => return None,
+    };
+    // The latest event that ends a run (or, for Codex, a turn) sets it:
+    // its error, or none when it succeeded.
+    let mut error: Option<String> = None;
+    let text = |v: &Value| v.as_str().map(String::from);
+    scan(
+        path,
+        needles,
+        |_| false,
+        |_, v| {
+            let Some(v) = v else { return };
+            match (format, v["type"].as_str()) {
+                (LogFormat::Antigravity, _) if v["event"] == "result" => {
+                    let r = &v["result"];
+                    error = (r["status"] == "ERROR")
+                        .then(|| text(&r["error"]))
+                        .flatten();
+                }
+                (LogFormat::Claude, Some("result")) => {
+                    error = (v["is_error"] == true)
+                        .then(|| text(&v["result"]).or(text(&v["errors"][0])))
+                        .flatten();
+                }
+                (LogFormat::Codex, Some("turn.started" | "turn.completed")) => error = None,
+                (LogFormat::Codex, Some("turn.failed")) => error = text(&v["error"]["message"]),
+                (LogFormat::Codex, Some("error")) => error = text(&v["message"]),
+                _ => {}
+            }
+        },
+    )?;
+    let line = error?
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())?
+        .to_string();
+    Some(line.chars().take(MAX_MESSAGE).collect())
+}
+
 /// Codex reports failures as text only; the phrases are its `CodexErr`
 /// messages (openai/codex `codex-rs/protocol/src/error.rs`).
 fn codex_message(message: &str) -> Option<Failure> {

@@ -164,6 +164,20 @@ pub(crate) fn check_param(kind: &str, v: &str) -> Result<()> {
 }
 
 impl Use {
+    /// This entry as it is saved: an Antigravity model as the slug `agy`
+    /// takes ([`crate::antigravity::normalize`]), then [`Use::validate`].
+    /// Errors when the harness's CLI would reject the selection.
+    pub fn checked(&self) -> Result<Use> {
+        let mut u = self.clone();
+        if u.harness == "antigravity" {
+            (u.model, u.effort) =
+                crate::antigravity::normalize(u.model.as_deref(), u.effort.as_deref())
+                    .with_context(|| format!("use {self}"))?;
+        }
+        u.validate()?;
+        Ok(u)
+    }
+
     pub fn validate(&self) -> Result<()> {
         if !crate::harness::known(&self.harness) {
             bail!(
@@ -279,11 +293,16 @@ impl FromStr for Use {
         let mut parts = s.splitn(3, ':');
         let harness = parts.next().unwrap_or_default().to_string();
         let part = |p: Option<&str>| p.filter(|p| !p.is_empty()).map(String::from);
-        let u = Use {
+        let mut u = Use {
             harness,
             model: part(parts.next()),
             effort: part(parts.next()),
         };
+        // Best effort here, as stored lists are read back through this too;
+        // writes go through [`Use::checked`], which rejects.
+        if let Ok(checked) = u.checked() {
+            u = checked;
+        }
         u.validate().with_context(|| format!("use {s:?}"))?;
         Ok(u)
     }
@@ -317,6 +336,11 @@ pub fn parse_uses<S: AsRef<str>>(entries: &[S]) -> Result<Vec<Use>> {
     entries.iter().map(|e| e.as_ref().parse()).collect()
 }
 
+/// [`parse_uses`] for a list about to be saved: each entry [`Use::checked`].
+pub fn checked_uses<S: AsRef<str>>(entries: &[S]) -> Result<Vec<Use>> {
+    parse_uses(entries)?.iter().map(Use::checked).collect()
+}
+
 /// A rule as written: what it matches, its `use` list and its priority.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -331,14 +355,19 @@ pub struct NewRule {
 
 impl NewRule {
     pub fn validate(&self) -> Result<()> {
+        self.checked().map(drop)
+    }
+
+    /// The rule as it is saved: its entries [`Use::checked`].
+    pub fn checked(&self) -> Result<NewRule> {
         self.matcher.validate()?;
         if self.uses.is_empty() {
             bail!("a rule needs at least one use entry");
         }
-        for u in &self.uses {
-            u.validate()?;
-        }
-        Ok(())
+        Ok(NewRule {
+            uses: self.uses.iter().map(Use::checked).collect::<Result<_>>()?,
+            ..self.clone()
+        })
     }
 }
 
@@ -440,7 +469,7 @@ pub(crate) fn audit(
 }
 
 fn insert(conn: &Connection, actor: &Actor, r: &NewRule, kind: &str) -> Result<i64> {
-    r.validate()?;
+    let r = &r.checked()?;
     conn.execute(
         "INSERT INTO rules(matcher,uses,priority,created_at) VALUES (?1,?2,?3,?4)",
         params![
@@ -672,6 +701,57 @@ mod tests {
         assert_eq!(pick(&task(&["other"], Some("prod-bug"))), Some(5));
         assert_eq!(pick(&task(&["other"], None)), Some(1));
         assert_eq!(select(&[], &task(&[], None)), None);
+    }
+
+    /// An Antigravity entry is saved as the slug `agy` takes, or refused
+    /// (`crate::antigravity`); a stored list reads back either way.
+    #[test]
+    fn antigravity_models_are_saved_as_slugs_or_refused() {
+        let u: Use = "antigravity:neon:medium".parse().unwrap();
+        assert_eq!(u.to_string(), "antigravity:gemini-4-neon-medium:medium");
+        assert_eq!(
+            u.args(),
+            ["--model", "gemini-4-neon-medium", "--effort", "medium"]
+        );
+        assert_eq!(
+            "antigravity:Gemini 4 Neon (Medium)"
+                .parse::<Use>()
+                .unwrap()
+                .to_string(),
+            "antigravity:gemini-4-neon-medium"
+        );
+        let bad = Use {
+            harness: "antigravity".into(),
+            model: Some("gemini-4-carbon".into()),
+            effort: Some("xhigh".into()),
+        };
+        let e = format!("{:#}", bad.checked().unwrap_err());
+        assert!(e.contains("gemini-4-carbon has no effort xhigh"), "{e}");
+        // Read back as stored (best effort), refused when saved.
+        assert_eq!(
+            "antigravity:gemini-4-carbon:xhigh".parse::<Use>().unwrap(),
+            bad
+        );
+        assert!(checked_uses(&["antigravity:gemini-4-carbon:xhigh"]).is_err());
+        let rule = NewRule {
+            matcher: Match::default(),
+            uses: vec![Use {
+                model: Some("neon".into()),
+                effort: Some("medium".into()),
+                ..bad.clone()
+            }],
+            priority: 0,
+        };
+        assert_eq!(
+            rule.checked().unwrap().uses[0].model.as_deref(),
+            Some("gemini-4-neon-medium")
+        );
+        assert!(NewRule {
+            uses: vec![bad],
+            ..rule
+        }
+        .validate()
+        .is_err());
     }
 
     #[test]
