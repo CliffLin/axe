@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { cx } from "./cx";
 import styles from "./select.module.css";
 export type Option = { value: string; label: string };
@@ -10,6 +10,9 @@ export const choices = (values: string[]) =>
 // move; Home/End; Enter/Space commit; Escape/Tab close; typing jumps by prefix.
 // Focus stays on the trigger (aria-activedescendant). `data-value` exposes the
 // committed value for tests and styling.
+// Opening never moves the page (owner #7885): the menu opens toward the side
+// that fits inside its clipping panes (`placeMenu`), and the active option
+// scrolls the menu only, never a pane.
 export function Select({
   label,
   ariaLabel,
@@ -27,6 +30,7 @@ export function Select({
 }) {
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const prefix = useRef("");
@@ -43,11 +47,19 @@ export function Select({
     document.addEventListener("pointerdown", dismiss);
     return () => document.removeEventListener("pointerdown", dismiss);
   }, [open]);
+  useLayoutEffect(() => {
+    if (open && root.current && menu.current)
+      placeMenu(root.current, menu.current);
+  }, [open]);
   useEffect(() => {
-    if (open)
-      document
-        .getElementById(`${id}-${active}`)
-        ?.scrollIntoView({ block: "nearest" });
+    const option = open && document.getElementById(`${id}-${active}`);
+    const list = menu.current;
+    if (!option || !list) return;
+    const top = option.offsetTop;
+    const bottom = top + option.offsetHeight;
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (bottom > list.scrollTop + list.clientHeight)
+      list.scrollTop = bottom - list.clientHeight;
   }, [active, open, id]);
   const reveal = (at = current) => {
     setActive(Math.min(options.length - 1, Math.max(0, at)));
@@ -129,6 +141,7 @@ export function Select({
       </button>
       {open && (
         <div
+          ref={menu}
           id={`${id}-list`}
           role="listbox"
           className={styles.menu}
@@ -158,4 +171,49 @@ export function Select({
       )}
     </div>
   );
+}
+
+// The area the menu can show in without widening a scroll container: the
+// viewport cut by every ancestor that clips or scrolls.
+function clipBox(el: HTMLElement) {
+  let box = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+  for (let p = el.parentElement; p; p = p.parentElement) {
+    const style = getComputedStyle(p);
+    if (style.overflowX === "visible" && style.overflowY === "visible")
+      continue;
+    const r = p.getBoundingClientRect();
+    box = {
+      left: Math.max(box.left, r.left + p.clientLeft),
+      top: Math.max(box.top, r.top + p.clientTop),
+      right: Math.min(box.right, r.left + p.clientLeft + p.clientWidth),
+      bottom: Math.min(box.bottom, r.top + p.clientTop + p.clientHeight),
+    };
+  }
+  return box;
+}
+// Opens the menu toward the side with room: below and start-aligned by
+// default, end-aligned when that overflows less on the right, above when
+// there is more room there, and no taller than that room. An overflowing menu would grow its pane's
+// scroll area, so the pane would scroll or gain a scrollbar and shift.
+function placeMenu(field: HTMLElement, menu: HTMLElement) {
+  const box = clipBox(field);
+  const trigger = (field.querySelector('[role="combobox"]') ?? field)
+    .getBoundingClientRect();
+  const f = field.getBoundingClientRect();
+  // Offsets, not rects: the open animation transforms the menu.
+  const gap = menu.offsetTop - field.offsetHeight;
+  const m = { width: menu.offsetWidth, height: menu.offsetHeight };
+  const overRight = trigger.left + m.width - box.right;
+  const overLeft = box.left - (trigger.right - m.width);
+  if (overRight > 0 && overLeft < overRight) menu.dataset.align = "end";
+  const below = box.bottom - trigger.bottom - gap;
+  const above = trigger.top - box.top - gap;
+  const up = m.height > below && above > below;
+  if (up) {
+    menu.style.top = "auto";
+    menu.style.bottom = `${f.bottom - trigger.top + gap}px`;
+  }
+  // Neither side fits: the menu scrolls within the larger one.
+  const room = Math.max(up ? above : below, trigger.height * 3);
+  if (m.height > room) menu.style.maxHeight = `${room}px`;
 }
