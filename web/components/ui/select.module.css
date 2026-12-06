@@ -96,6 +96,12 @@
   animation: menu-in var(--transition-disclosure) both;
 }
 
+/* Set by placeMenu (select.tsx) when start alignment would overflow. */
+.menu[data-align="end"] {
+  right: 0;
+  left: auto;
+}
+
 @keyframes menu-in {
   from {
     opacity: 0;
