@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { choose, mockDesk } from "./fixtures";
+import { opensInPlace } from "./select-layout";
 
 const row = (key: string, cost: number, runs = 2, unknown_runs = 0) => ({
   key,
@@ -369,4 +370,14 @@ test.describe("in the viewer's time zone", () => {
     await expect(cost).not.toContainText("10-30");
     await expect(page.getByText("per local run-end day").first()).toBeVisible();
   });
+});
+
+// The stack-by select sits at the right edge of the chart header; its menu
+// opened past the pane and scrolled it sideways (owner #7885).
+test("cost selects open without moving the page", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 837 });
+  await mockCost(page);
+  await page.goto("/cost?server=http://axe.test");
+  await expect(page.getByLabel("Stack cost chart by")).toBeVisible();
+  await opensInPlace(page);
 });
