@@ -2064,9 +2064,9 @@ impl Who {
     }
 }
 
-/// A body's `use` entries, parsed as `--use` takes them.
+/// A body's `use` entries, parsed as `--use` takes them and checked to save.
 fn uses_of(entries: Option<&[String]>) -> Result<Option<Vec<crate::rule::Use>>> {
-    entries.map(crate::rule::parse_uses).transpose()
+    entries.map(crate::rule::checked_uses).transpose()
 }
 
 #[derive(Deserialize)]

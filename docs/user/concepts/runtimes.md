@@ -217,7 +217,14 @@ and its inbox hooks (owner messages mid-run, see [bots](../primitives/bot.md))
 are workspace hooks, `.agents/hooks.json` in the bot's run folder
 (`Harness::hook_plugin`).
 A rule's model goes in as `--model` (`antigravity:gemini-4-neon-high`, the
-names `agy models` lists) and its effort as `--effort`. Usage is each
+names `agy models` lists) and its effort as `--effort`. axe saves a model
+(a rule, or a task, routine, wake or schedule `use`) only as one the pinned
+`agy` takes: a short name or a label becomes its slug
+(`antigravity:neon:medium` and `antigravity:Gemini 4 Neon (Medium)` are
+saved as `gemini-4-neon-medium`), and an unknown or ambiguous model
+(`flash`), an effort the model does not have (`gemini-3.1-pro` has only
+`low` and `high`) or a slug whose effort differs from the entry's is
+refused with the reason (`antigravity::normalize`). Usage is each
 `agent_response` step's tokens (the `result` total runs across resumes),
 recorded under the Gemini API model the slug runs, `google/<model>` without
 the effort suffix (`gemini-4-neon-high` is `google/gemini-4-neon`;

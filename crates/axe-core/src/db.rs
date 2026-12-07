@@ -815,9 +815,10 @@ fn link_goal(tx: &Transaction, actor: &Actor, id: i64, goal: &str) -> Result<boo
 /// it). The latest event wins, as for workload and goal. Returns whether it
 /// changed.
 fn set_uses(tx: &Transaction, actor: &Actor, id: i64, uses: &[crate::rule::Use]) -> Result<bool> {
-    for u in uses {
-        u.validate()?;
-    }
+    let uses = &uses
+        .iter()
+        .map(crate::rule::Use::checked)
+        .collect::<Result<Vec<_>>>()?;
     let from = current_uses(tx, id)?.map(|u| crate::rule::join_uses(&u));
     let to = (!uses.is_empty()).then(|| crate::rule::join_uses(uses));
     if from == to {

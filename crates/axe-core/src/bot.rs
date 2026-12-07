@@ -1326,7 +1326,7 @@ pub(crate) fn uses_json(uses: Option<&[String]>) -> Result<Option<String>> {
     match uses {
         None | Some([]) => Ok(None),
         Some(u) => {
-            let parsed = crate::rule::parse_uses(u)?;
+            let parsed = crate::rule::checked_uses(u)?;
             let canon: Vec<String> = parsed.iter().map(ToString::to_string).collect();
             Ok(Some(serde_json::to_string(&canon)?))
         }
@@ -2117,22 +2117,58 @@ pub fn finish(
     event(conn, bot, &system_actor(), "run_end", &body.to_string())?;
     if !ok && !interrupted && !outage && failures >= FAILURES_PAUSE {
         conn.execute("UPDATE bots SET state='paused' WHERE id=?1", [bot])?;
-        event(
-            conn,
-            bot,
-            &system_actor(),
-            "attention",
-            &format!(
+        // The same CLI error every time (a model the harness rejects): say
+        // it to the owner in plain words, without CLI hints.
+        let text = match same_error(conn, bot, failures)? {
+            Some(error) => format!(
+                "paused after {failures} runs in a row failed the same way. {}. \
+                 It runs again once resumed.",
+                error.trim_end_matches('.')
+            ),
+            None => format!(
                 "paused after {failures} consecutive failed runs (latest run {run}: {reason}); \
                  inspect `axe bot log`, then `axe bot resume`"
             ),
-        )?;
+        };
+        event(conn, bot, &system_actor(), "attention", &text)?;
     }
     conn.execute(
         "UPDATE bots SET updated_at=?1 WHERE id=?2",
         params![ts(now), bot],
     )?;
     Ok(body)
+}
+
+/// The note of bot `bot`'s latest `failures` failed runs when all of them
+/// exited with the same one (the CLI's error line, `axe-node` `finish_bot`).
+/// Runs that do not count as failures ([`finish`]) are skipped.
+fn same_error(conn: &Connection, bot: i64, failures: i64) -> Result<Option<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT body FROM bot_events WHERE bot_id=?1 AND kind='run_end' ORDER BY id DESC LIMIT 64",
+    )?;
+    let bodies = stmt.query_map([bot], |r| r.get::<_, String>(0))?;
+    let mut notes = Vec::new();
+    for body in bodies {
+        let v: Value = serde_json::from_str(&body?).unwrap_or(Value::Null);
+        let reason = v["reason"].as_str().unwrap_or("");
+        if matches!(
+            reason,
+            "stop" | "pause" | "dispatcher_stopped" | "api_error"
+        ) {
+            continue;
+        }
+        if reason != "exit" || v["exit_code"] == 0 {
+            return Ok(None);
+        }
+        notes.push(v["note"].as_str().map(str::to_owned));
+        if notes.len() as i64 == failures {
+            break;
+        }
+    }
+    let first = notes.first().cloned().flatten();
+    Ok(first.filter(|f| {
+        notes.len() as i64 == failures && notes.iter().all(|n| n.as_deref() == Some(f.as_str()))
+    }))
 }
 
 /// Consecutive latest ended runs of `bot` that a model-API outage ended.

@@ -826,6 +826,16 @@ impl Dispatcher {
         );
         let (reason, note) = match &outage {
             Some(f) => ("api_error", Some(format!("model API error {}", f.note()))),
+            // A failed exit: the CLI's own error line, which the owner sees if
+            // it repeats until the bot pauses (`bot::finish`).
+            None if reason == "exit" && code != Some(0) && note.is_none() => {
+                let line = crate::failure::error_line(log, &run.log_path);
+                let note = match crate::harness::get(&run.harness) {
+                    Some(h) => line.map(|l| format!("{} error: {l}", h.display)),
+                    None => line,
+                };
+                (reason, note)
+            }
             None => (reason, note),
         };
         self.store.request::<serde_json::Value>(
