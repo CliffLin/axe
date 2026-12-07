@@ -1355,7 +1355,7 @@ fn series_buckets(since: i64, until: i64, step_days: i64, tz: Tz) -> Vec<SeriesB
 
 /// `t` moved by `days` calendar days at the same local clock time in `tz`.
 /// A clock time a daylight-saving change skips keeps `t`'s offset.
-fn add_local_days(t: i64, days: i64, tz: Tz) -> i64 {
+pub fn add_local_days(t: i64, days: i64, tz: Tz) -> i64 {
     let Some(at) = chrono::DateTime::from_timestamp(t, 0).map(|d| d.with_timezone(&tz)) else {
         return t + days * 86_400;
     };

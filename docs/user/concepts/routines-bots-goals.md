@@ -137,8 +137,21 @@ not in the count, and periods with unknown runs are shaded. The series buckets
 of `GET /api/stats/cost` carry the figures as `per_run` and `per_task`
 (`usage::cost_stats`).
 
-Every dashboard chart with a time axis (Cost, Stats, a bot's Stats tab, Node)
-labels and buckets time in the viewer's browser time zone: a day runs from
+The Attention view (`/attention`, sibling of Cost) shows how much of the
+owner's attention axe took across the whole install, never per task. One unit
+is one thing the owner did: a Telegram message, photo or file, voice note,
+button press or reaction sent to any bot (from `[telegram] owner_user_id`;
+edits are not counted again), or an approval a person gave outside Telegram
+(a bot's approval on the owner's message is that message). It plots them per
+day (per week past 31 days) by bot and by kind, next to the asks bots raised
+(escalations and cards, `ask.rs`) split by the owner's rating into needed,
+avoidable (`could_decide`, `should_not_exist`) and unrated, a by-bot table
+and each active goal's weekly attention budget. Nothing new is stored: it
+reads the message log, the asks and the task events
+(`attention::stats`, `GET /api/stats/attention?since&until&step_days&tz&bot`).
+
+Every dashboard chart with a time axis (Cost, Attention, Stats, a bot's Stats
+tab, Node) labels and buckets time in the viewer's browser time zone: a day runs from
 local midnight to local midnight, and custom From/To dates are local dates.
 `GET /api/stats/cost` takes `tz=<IANA zone>` (for example `tz=Asia/Taipei`)
 for that: its `step_days` series and its `day` and `week` breakdowns then
