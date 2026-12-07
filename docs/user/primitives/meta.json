@@ -8,6 +8,7 @@
     "goal",
     "bot",
     "service",
+    "tunnel",
     "store"
   ]
 }

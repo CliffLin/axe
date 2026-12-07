@@ -35,6 +35,7 @@ use crate::subscription;
 use crate::telegram;
 #[cfg(feature = "telegram")]
 use crate::telegram::Gateway;
+use crate::tunnel;
 use crate::url::pct_decode;
 use crate::version::version;
 
@@ -128,6 +129,11 @@ struct State {
     forms: form::Forms,
     /// Open web login codes (`login.rs`).
     logins: crate::login::Codes,
+    /// Tunnels are on: `[server] domain` is set and `[tunnels] enabled` is
+    /// not `false` (`Config::tunnels_enabled`).
+    tunnels_on: bool,
+    /// Open tunnel hand-off codes, each bound to its tunnel id.
+    tunnel_codes: crate::login::Codes,
 }
 
 impl State {
@@ -520,7 +526,14 @@ pub fn run(opts: Options, cfg: Config, stop: Arc<AtomicBool>) -> Result<()> {
         docs,
         forms: form::Forms::open(forms_path, remote::epoch()),
         logins: crate::login::Codes::default(),
+        tunnels_on: cfg.tunnels_enabled(),
+        tunnel_codes: crate::login::Codes::default(),
     });
+    if cfg.tunnels.enabled == Some(true) && !state.tunnels_on {
+        eprintln!(
+            "axe server: [tunnels] enabled = true needs [server] domain (a wildcard host); tunnels are off"
+        );
+    }
     {
         let st = Arc::clone(&state);
         std::thread::spawn(move || form_loop(&st));
@@ -672,6 +685,7 @@ fn reason(status: u16) -> &'static str {
         413 => "Payload Too Large",
         416 => "Range Not Satisfiable",
         431 => "Request Header Fields Too Large",
+        501 => "Not Implemented",
         503 => "Service Unavailable",
         _ => "Internal Server Error",
     }
@@ -1159,13 +1173,19 @@ fn handle(st: &State, stream: TcpStream) -> Result<()> {
         Some(h) => match h.classify(host) {
             HostKind::Portal => false,
             HostKind::Blob => true,
-            HostKind::Unknown
+            // A tunnel host is a site of its own: the hand-off and, from
+            // Milestone 3, the tunnelled app. Tunnels off: an unknown host.
+            HostKind::Tunnel(id) if st.tunnels_on => {
+                let observe = |status| st.metrics.observe(&req.method, "/tunnel", status, start);
+                return tunnel_site(st, h, &mut w, &req, &id, &observe);
+            }
+            HostKind::Tunnel(_) | HostKind::Unknown
                 if matches!(req.method.as_str(), "GET" | "HEAD")
                     && matches!(req.path.as_slice(), [p] if p == "healthz" || p == "metrics") =>
             {
                 false
             }
-            HostKind::Unknown => {
+            HostKind::Tunnel(_) | HostKind::Unknown => {
                 observe(404);
                 return Ok(write_response(&mut w, &error(404, "unknown host"), None)?);
             }
@@ -1284,6 +1304,33 @@ fn handle(st: &State, stream: TcpStream) -> Result<()> {
         let (status, page, extra) = login_route(st, &req);
         observe(status);
         return Ok(write_page(&mut w, status, &page, &extra)?);
+    }
+    if req.path == ["tunnel", "auth"] {
+        let (status, extra) = tunnel_auth_route(st, &req);
+        observe(status);
+        let body = if status >= 400 {
+            error(
+                status,
+                match status {
+                    404 if !st.tunnels_on => TUNNELS_OFF,
+                    404 => "unknown tunnel: it is closed, expired or was never added",
+                    _ => "use GET",
+                },
+            )
+            .body
+        } else {
+            Vec::new()
+        };
+        write_head(
+            &mut w,
+            status,
+            "application/json",
+            Some(body.len()),
+            None,
+            &extra,
+        )?;
+        w.write_all(&body)?;
+        return Ok(w.flush()?);
     }
     if req.path == ["doc"] && matches!(req.method.as_str(), "GET" | "HEAD") {
         // The old doc link, `/doc?path=P&...`, is `/d/P?...` forever.
@@ -2442,6 +2489,9 @@ fn route(st: &State, req: &Request) -> Result<Response> {
     if let Some(r) = service_route(st, req, &path)? {
         return Ok(r);
     }
+    if let Some(r) = tunnel_route(st, req, &path)? {
+        return Ok(r);
+    }
     if matches!(path.get(1), Some(&("bots" | "bot-runs" | "bot-wakes"))) && path[0] == "api" {
         if let Some(r) = bot_route(st, req, &path)? {
             return Ok(r);
@@ -3446,6 +3496,276 @@ fn relay(st: &State, owner: Option<String>, query: serde_json::Value) -> serde_j
     }
     rx.recv_timeout(Duration::from_secs(5))
         .unwrap_or_else(|_| json!({"unavailable":"Node unavailable","retryable":true}))
+}
+
+/// Why every tunnel route answers 404 on this server.
+const TUNNELS_OFF: &str = "tunnels are not enabled on this server: they need [server] domain \
+     (a wildcard host for t-<id> sites) and [tunnels] enabled not set to false";
+
+/// A hand-off code's life: the portal's 302 to the tunnel host follows at once.
+const TUNNEL_CODE_TTL: i64 = 60;
+
+/// A tunnel with its URL, as the API returns it.
+#[derive(serde::Serialize)]
+struct TunnelView {
+    #[serde(flatten)]
+    tunnel: tunnel::Tunnel,
+    url: String,
+}
+
+fn tunnel_view(h: &Hosts, t: tunnel::Tunnel) -> TunnelView {
+    TunnelView {
+        url: format!("{}/", h.tunnel_url(&t.id)),
+        tunnel: t,
+    }
+}
+
+/// Tunnels (`tunnel.rs`): `axe tunnel` verbs. With tunnels off every route
+/// is a 404 that says so. `None`: not a tunnel route.
+fn tunnel_route(st: &State, req: &Request, path: &[&str]) -> Result<Option<Response>> {
+    #[derive(Deserialize)]
+    struct Add {
+        #[serde(flatten)]
+        tunnel: tunnel::NewTunnel,
+        #[serde(flatten)]
+        who: Who,
+    }
+    #[derive(Deserialize)]
+    struct Extend {
+        ttl_seconds: i64,
+        #[serde(flatten)]
+        who: Who,
+    }
+    if path.first() != Some(&"api") || path.get(1) != Some(&"tunnels") {
+        return Ok(None);
+    }
+    let Some(h) = st.hosts.as_ref().filter(|_| st.tunnels_on) else {
+        return Err(HttpError(404, TUNNELS_OFF.into()).into());
+    };
+    let now = remote::epoch();
+    tunnel::expire_due(&mut st.conn(), now)?;
+    let r = match (req.method.as_str(), path) {
+        ("GET", ["api", "tunnels"]) => {
+            let all = tunnel::list(&st.conn(), req.flag("all"))?;
+            let views: Vec<_> = all.into_iter().map(|t| tunnel_view(h, t)).collect();
+            ok(200, &views)
+        }
+        ("POST", ["api", "tunnels"]) => {
+            let b: Add = req.json()?;
+            // The node that binds the target: the one connected now.
+            let node = st
+                .relay
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(|(id, _, _)| id.clone());
+            let t = tunnel::add(
+                &mut st.conn(),
+                &b.who.actor(),
+                &b.tunnel,
+                node.as_deref(),
+                i64::try_from(st.cfg.tunnels.default_ttl_seconds).unwrap_or(i64::MAX),
+                now,
+            )?;
+            ok(201, &tunnel_view(h, t))
+        }
+        ("GET", ["api", "tunnels", id]) => {
+            let t = tunnel::get(&st.conn(), id)?;
+            let events = tunnel::events(&st.conn(), id)?;
+            let mut v = serde_json::to_value(tunnel_view(h, t))?;
+            v["events"] = serde_json::to_value(events)?;
+            ok(200, &v)
+        }
+        ("POST", ["api", "tunnels", id, "extend"]) => {
+            let b: Extend = req.json()?;
+            let t = tunnel::extend(&mut st.conn(), &b.who.actor(), id, b.ttl_seconds, now)?;
+            ok(200, &tunnel_view(h, t))
+        }
+        ("DELETE", ["api", "tunnels", id]) => {
+            let b: Who = req.json()?;
+            let t = tunnel::close(&mut st.conn(), &b.actor(), id, now)?;
+            ok(200, &tunnel_view(h, t))
+        }
+        _ => return Ok(None),
+    };
+    r.map(Some)
+}
+
+/// The tunnel auth cookie's name and attributes: `__Host-` and `Secure`
+/// over https, so no sibling host can plant one.
+fn tunnel_cookie_name(h: &Hosts) -> (&'static str, &'static str) {
+    if h.https() {
+        ("__Host-axe_tunnel", "; Secure")
+    } else {
+        ("axe_tunnel", "")
+    }
+}
+
+/// A browser opening a page (a top-level navigation), not a script's fetch,
+/// XHR or WebSocket: `Sec-Fetch-Mode: navigate`, else (older browsers) a
+/// GET or HEAD that accepts HTML.
+fn navigation(req: &Request) -> bool {
+    if !matches!(req.method.as_str(), "GET" | "HEAD") || req.headers.contains_key("upgrade") {
+        return false;
+    }
+    match req.headers.get("sec-fetch-mode") {
+        Some(mode) => mode == "navigate",
+        None => {
+            !req.headers.contains_key("x-requested-with")
+                && req
+                    .headers
+                    .get("accept")
+                    .is_some_and(|a| a.contains("text/html"))
+        }
+    }
+}
+
+/// `t-<id>{sep}D`: an open tunnel's own site. Without a valid tunnel
+/// cookie a navigation goes to the portal's hand-off (`/tunnel/auth`) and
+/// anything else gets 401; the reserved `/__axe_tunnel_auth` redeems the
+/// portal's one-time code for the cookie. With the cookie, the app (501
+/// until the transport lands). It never reads or sets the portal's cookie.
+fn tunnel_site(
+    st: &State,
+    h: &Hosts,
+    w: &mut TcpStream,
+    req: &Request,
+    id: &str,
+    observe: &dyn Fn(u16),
+) -> Result<()> {
+    let now = remote::epoch();
+    let Some(t) = tunnel::open(&st.conn(), id, now)? else {
+        observe(404);
+        return Ok(write_response(
+            w,
+            &error(
+                404,
+                "unknown tunnel: it is closed, expired or was never added",
+            ),
+            None,
+        )?);
+    };
+    let (name, secure) = tunnel_cookie_name(h);
+    if req.path == ["__axe_tunnel_auth"] {
+        if req.method != "GET" {
+            observe(405);
+            return Ok(write_response(w, &error(405, "use GET"), None)?);
+        }
+        let next = crate::login::next_or_root(req.query("next")).to_string();
+        let redeemed = req
+            .query("code")
+            .is_some_and(|code| st.tunnel_codes.redeem_for(id, code, now));
+        if !redeemed {
+            observe(401);
+            return Ok(write_response(
+                w,
+                &error(
+                    401,
+                    "this tunnel sign-in link was already used or has expired: open the tunnel again",
+                ),
+                None,
+            )?);
+        }
+        let exp = tunnel::epoch_of(&t.expires_at)?;
+        let cookie = format!(
+            "{name}={}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax{secure}",
+            st.blobs.tunnel_value(id, exp),
+            exp - now
+        );
+        observe(303);
+        write_head(
+            w,
+            303,
+            "text/plain",
+            Some(0),
+            None,
+            &format!("Set-Cookie: {cookie}\r\nLocation: {next}\r\n"),
+        )?;
+        return Ok(w.flush()?);
+    }
+    let signed_in = req.headers.get("cookie").is_some_and(|cookies| {
+        cookies
+            .split(';')
+            .filter_map(|c| c.trim().split_once('='))
+            .filter(|(k, _)| *k == name)
+            .any(|(_, v)| st.blobs.verify_tunnel(id, v, now))
+    });
+    if signed_in {
+        observe(501);
+        return Ok(write_response(
+            w,
+            &error(501, "tunnel transport is not implemented yet"),
+            None,
+        )?);
+    }
+    if navigation(req) {
+        let next = crate::login::next_or_root(Some(&req.target));
+        let to = format!(
+            "{}/tunnel/auth?tunnel={id}&next={}",
+            h.portal_url(),
+            channel::pct_encode(next)
+        );
+        observe(302);
+        write_head(
+            w,
+            302,
+            "text/plain",
+            Some(0),
+            None,
+            &format!("Location: {to}\r\n"),
+        )?;
+        return Ok(w.flush()?);
+    }
+    observe(401);
+    Ok(write_response(
+        w,
+        &error(
+            401,
+            "tunnel sign-in needed: open the tunnel's address in a browser",
+        ),
+        None,
+    )?)
+}
+
+/// `GET /tunnel/auth?tunnel=<id>&next=<path>` on the portal: the owner's
+/// hand-off to a tunnel host. Signed in (the read session or the token), it
+/// mints a one-time code bound to the tunnel and sends the browser to the
+/// tunnel's `/__axe_tunnel_auth`; signed out, through `/login` and back.
+/// Returns the status and extra header lines; 404 with tunnels off.
+fn tunnel_auth_route(st: &State, req: &Request) -> (u16, String) {
+    let Some(h) = st.hosts.as_ref().filter(|_| st.tunnels_on) else {
+        return (404, String::new());
+    };
+    if req.method != "GET" {
+        return (405, String::new());
+    }
+    let now = remote::epoch();
+    let id = req.query("tunnel").unwrap_or("");
+    let open = tunnel::open(&st.conn(), id, now).ok().flatten();
+    if open.is_none() {
+        return (404, String::new());
+    }
+    let next = crate::login::next_or_root(req.query("next"));
+    if !authorized(st, req) && session(st, req).is_none() {
+        let back = format!(
+            "/tunnel/auth?tunnel={id}&next={}",
+            channel::pct_encode(next)
+        );
+        return (
+            302,
+            format!("Location: /login?next={}\r\n", channel::pct_encode(&back)),
+        );
+    }
+    let code = st.tunnel_codes.mint_for(id, TUNNEL_CODE_TTL, now);
+    (
+        302,
+        format!(
+            "Location: {}/__axe_tunnel_auth?code={}&next={}\r\n",
+            h.tunnel_url(id),
+            channel::pct_encode(&code),
+            channel::pct_encode(next)
+        ),
+    )
 }
 
 /// Most log lines `GET .../services/<name>/logs` returns.
@@ -4571,6 +4891,13 @@ fn housekeeping_loop(st: &State) {
                 _ => {}
             }
             last_idle = Some(Instant::now());
+        }
+        if st.tunnels_on {
+            match tunnel::expire_due(&mut st.conn(), remote::epoch()) {
+                Ok(n) if n > 0 => st.notifier.bump(),
+                Err(e) => eprintln!("tunnel expiry: {e:#}"),
+                _ => {}
+            }
         }
         if last_metrics.elapsed() >= Duration::from_secs(15) {
             if let Err(e) = st.metrics.refresh(&st.conn()) {

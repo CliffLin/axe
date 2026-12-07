@@ -806,7 +806,7 @@ fn server_domain_routes_by_host() {
         // Unknown hosts: 404, even with the token, and no portal or link.
         for host in [
             "nope.axe.lan",
-            "t-x.axe.lan",
+            "t-a-b.axe.lan",
             "10.0.0.7:8790",
             "axe-blob.lan",
         ] {

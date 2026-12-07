@@ -12,7 +12,7 @@ pub const STATES: [&str; 5] = ["pending", "in_progress", "blocked", "escalated",
 pub const ESCALATION_CLASSES: [&str; 4] = ["decision", "capability", "coordination", "runtime"];
 pub const WORKLOADS: [&str; 4] = ["prod-bug", "infra", "feature", "ops"];
 
-const SCHEMA_VERSION: i64 = 27;
+const SCHEMA_VERSION: i64 = 28;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS dispatcher (
@@ -208,7 +208,7 @@ pub fn default_path() -> Result<PathBuf> {
         .context("cannot determine home directory")
 }
 
-/// Opens the database: creates a fresh v27 schema, or migrates v8-v26 to v27. Older
+/// Opens the database: creates a fresh v28 schema, or migrates v8-v27 to v28. Older
 /// schemas are refused; migrate them to v8 with an earlier axe release first.
 /// v12, v13 and v15 only add bot tables (`bot::SCHEMA`), v14 only adds usage
 /// tables (`usage::SCHEMA`), v16 only adds goal tables and a nullable column
@@ -222,8 +222,9 @@ pub fn default_path() -> Result<PathBuf> {
 /// (`node_metrics::SCHEMA`), v25 only adds `bots.backup`
 /// ([`migrate_bot_backup`]) and v26 only adds the board tables and a view per
 /// old inbox chat (`board::migrate`) and v27 only adds `bot_schedules.uses`
-/// and `bot_wakes.uses` ([`migrate_uses`]), so a database lowered to
-/// `user_version` 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12 or 11
+/// and `bot_wakes.uses` ([`migrate_uses`]) and v28 only adds the tunnel
+/// tables (`tunnel::SCHEMA`), so a database lowered to
+/// `user_version` 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12 or 11
 /// still opens with that binary and upgrades again in place.
 pub fn open(path: &Path) -> Result<Connection> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -263,11 +264,12 @@ pub fn open(path: &Path) -> Result<Connection> {
         tx.execute_batch(crate::node_metrics::SCHEMA)?;
         crate::board::migrate(&tx)?;
         migrate_uses(&tx)?;
+        tx.execute_batch(crate::tunnel::SCHEMA)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         return Ok(conn);
     }
-    if (11..=26).contains(&version) {
+    if (11..=27).contains(&version) {
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(crate::rule::SCHEMA)?;
         tx.execute_batch(crate::bot::SCHEMA)?;
@@ -283,6 +285,7 @@ pub fn open(path: &Path) -> Result<Connection> {
         tx.execute_batch(crate::node_metrics::SCHEMA)?;
         crate::board::migrate(&tx)?;
         migrate_uses(&tx)?;
+        tx.execute_batch(crate::tunnel::SCHEMA)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         return Ok(conn);
@@ -313,6 +316,7 @@ pub fn open(path: &Path) -> Result<Connection> {
         tx.execute_batch(crate::node_metrics::SCHEMA)?;
         crate::board::migrate(&tx)?;
         migrate_uses(&tx)?;
+        tx.execute_batch(crate::tunnel::SCHEMA)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         return Ok(conn);
@@ -346,6 +350,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     tx.execute_batch(crate::node_metrics::SCHEMA)?;
     crate::board::migrate(&tx)?;
     migrate_uses(&tx)?;
+    tx.execute_batch(crate::tunnel::SCHEMA)?;
     let violations: i64 =
         tx.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
             r.get(0)
@@ -1366,6 +1371,14 @@ pub fn apply_changes(
             tx.execute("UPDATE tasks SET claimed_by = NULL WHERE id = ?1", [id])?;
         }
         write_event(tx, actor, id, "state", Some(&task.state), Some(s), None)?;
+        if s == "done" {
+            crate::tunnel::close_owned(
+                tx,
+                actor,
+                &format!("task:{id}"),
+                &format!("task {id} done"),
+            )?;
+        }
         if task.state == "done" {
             // Reopening a prerequisite never cancels or reopens dependents: pending
             // ones simply stop being eligible. Flag the rest so it is not silent.

@@ -18,8 +18,10 @@ pub const MAX_TTL: i64 = 60 * 60;
 /// Most codes open at once; minting more drops the oldest.
 const MAX_OPEN: usize = 64;
 
+/// Open codes by digest: each one's expiry and what it is bound to (`""`
+/// for a sign-in code, a tunnel id for a tunnel hand-off code).
 #[derive(Default)]
-pub struct Codes(Mutex<HashMap<[u8; 32], i64>>);
+pub struct Codes(Mutex<HashMap<[u8; 32], (i64, String)>>);
 
 fn digest(code: &str) -> [u8; 32] {
     Sha256::digest(code.as_bytes()).into()
@@ -28,24 +30,39 @@ fn digest(code: &str) -> [u8; 32] {
 impl Codes {
     /// A new code valid for `ttl` seconds from `now`.
     pub fn mint(&self, ttl: i64, now: i64) -> String {
-        let mut raw = [0u8; 32];
-        rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut raw);
-        let code = B64.encode(raw);
-        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        m.retain(|_, exp| *exp > now);
-        while m.len() >= MAX_OPEN {
-            let oldest = *m.iter().min_by_key(|(_, exp)| **exp).expect("not empty").0;
-            m.remove(&oldest);
-        }
-        m.insert(digest(&code), now + ttl);
-        code
+        self.mint_for("", ttl, now)
     }
 
     /// Takes `code` if it is open at `now`; a code works once.
     pub fn redeem(&self, code: &str, now: i64) -> bool {
+        self.redeem_for("", code, now)
+    }
+
+    /// A new code bound to `bound`, valid for `ttl` seconds from `now`.
+    pub fn mint_for(&self, bound: &str, ttl: i64, now: i64) -> String {
+        let mut raw = [0u8; 32];
+        rand_core::RngCore::fill_bytes(&mut rand_core::OsRng, &mut raw);
+        let code = B64.encode(raw);
         let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        m.retain(|_, exp| *exp > now);
-        m.remove(&digest(code)).is_some()
+        m.retain(|_, (exp, _)| *exp > now);
+        while m.len() >= MAX_OPEN {
+            let oldest = *m
+                .iter()
+                .min_by_key(|(_, (exp, _))| *exp)
+                .expect("not empty")
+                .0;
+            m.remove(&oldest);
+        }
+        m.insert(digest(&code), (now + ttl, bound.to_string()));
+        code
+    }
+
+    /// Takes `code` if it is open at `now` and bound to `bound`; a code is
+    /// used up by its first redeem, even one for something else.
+    pub fn redeem_for(&self, bound: &str, code: &str, now: i64) -> bool {
+        let mut m = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        m.retain(|_, (exp, _)| *exp > now);
+        m.remove(&digest(code)).is_some_and(|(_, b)| b == bound)
     }
 }
 
@@ -129,6 +146,21 @@ mod tests {
             c.mint(600, 2001);
         }
         assert!(!c.redeem(&first, 2002), "the oldest goes past the cap");
+    }
+
+    #[test]
+    fn a_bound_code_works_once_for_what_it_is_bound_to() {
+        let c = Codes::default();
+        let a = c.mint_for("abc123", 60, 1000);
+        assert!(!c.redeem(&a, 1001), "not a sign-in code");
+        let a = c.mint_for("abc123", 60, 1000);
+        assert!(!c.redeem_for("other", &a, 1001), "another tunnel");
+        assert!(!c.redeem_for("abc123", &a, 1001), "used up by the miss");
+        let b = c.mint_for("abc123", 60, 1000);
+        assert!(c.redeem_for("abc123", &b, 1059));
+        assert!(!c.redeem_for("abc123", &b, 1059), "used");
+        let s = c.mint(60, 1000);
+        assert!(!c.redeem_for("abc123", &s, 1001), "a sign-in code");
     }
 
     #[test]

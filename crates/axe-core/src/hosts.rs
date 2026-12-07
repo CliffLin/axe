@@ -1,19 +1,24 @@
 //! The server's host model (`[server] domain`, `host_sep`, `scheme`): the
-//! portal answers on the domain `D`, signed blob links on `b{sep}D`, and
-//! any other `Host` is unknown. `host_sep` `"."` gives `b.axe.example`;
+//! portal answers on the domain `D`, signed blob links on `b{sep}D`,
+//! tunnels on `t-<id>{sep}D` (`tunnel.rs`), and any other `Host` is
+//! unknown. `host_sep` `"."` gives `b.axe.example`;
 //! `"-"` gives `b-<name>.example.com`, one label under the parent, so one
 //! wildcard certificate covers every host.
 
 use anyhow::{bail, Result};
 
 /// What a request's `Host` header names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostKind {
     /// The domain itself, or a loopback address (the node or CLI on the
     /// same machine or pod).
     Portal,
     /// `b{sep}D`: signed blob links only.
     Blob,
+    /// `t-<id>{sep}D`: the tunnel `id` (`[a-z0-9]`, no `-`, so
+    /// `t-<id>-<uid>` splits one way). The server answers it only when
+    /// tunnels are enabled.
+    Tunnel(String),
     /// Anything else, including no `Host`.
     Unknown,
 }
@@ -93,6 +98,16 @@ impl Hosts {
         format!("{}://{}", self.scheme(), self.blob_host())
     }
 
+    /// A tunnel's host, `t-<id>{sep}D`.
+    pub fn tunnel_host(&self, id: &str) -> String {
+        format!("t-{id}{}{}", self.sep, self.domain)
+    }
+
+    /// A tunnel's base URL, `{scheme}://t-<id>{sep}D`.
+    pub fn tunnel_url(&self, id: &str) -> String {
+        format!("{}://{}", self.scheme(), self.tunnel_host(id))
+    }
+
     /// Classifies a request's `Host` header (any case, any port).
     pub fn classify(&self, host: Option<&str>) -> HostKind {
         let Some(name) = host.map(host_name) else {
@@ -102,6 +117,13 @@ impl Hosts {
             HostKind::Portal
         } else if name == self.blob_host() {
             HostKind::Blob
+        } else if let Some(id) = name
+            .strip_suffix(self.domain.as_str())
+            .and_then(|n| n.strip_suffix(self.sep))
+            .and_then(|n| n.strip_prefix("t-"))
+            .filter(|id| crate::tunnel::valid_id(id))
+        {
+            HostKind::Tunnel(id.to_string())
         } else {
             HostKind::Unknown
         }
@@ -134,6 +156,7 @@ mod tests {
         let h = Hosts::new("axe.hlab", None, None).unwrap();
         assert_eq!(h.portal_url(), "http://axe.hlab");
         assert_eq!(h.blob_url(), "http://b.axe.hlab");
+        assert_eq!(h.tunnel_url("k3x9q2"), "http://t-k3x9q2.axe.hlab");
         for (host, kind) in [
             ("axe.hlab", HostKind::Portal),
             ("AXE.hlab:80", HostKind::Portal),
@@ -141,7 +164,14 @@ mod tests {
             ("b.axe.hlab", HostKind::Blob),
             ("B.Axe.Hlab:80", HostKind::Blob),
             ("nope.axe.hlab", HostKind::Unknown),
-            ("t-x.axe.hlab", HostKind::Unknown),
+            ("t-k3x9q2.axe.hlab", HostKind::Tunnel("k3x9q2".into())),
+            ("T-K3X9Q2.axe.hlab:80", HostKind::Tunnel("k3x9q2".into())),
+            ("t-.axe.hlab", HostKind::Unknown),
+            ("t-a-b.axe.hlab", HostKind::Unknown),
+            ("t-a_b.axe.hlab", HostKind::Unknown),
+            ("t-ab.c.axe.hlab", HostKind::Unknown),
+            ("t-ab-axe.hlab", HostKind::Unknown),
+            ("t-ab.xaxe.hlab", HostKind::Unknown),
             ("b-axe.hlab", HostKind::Unknown),
             ("xaxe.hlab", HostKind::Unknown),
             ("10.42.0.7:8790", HostKind::Unknown),
@@ -161,6 +191,7 @@ mod tests {
         assert!(h.https());
         assert_eq!(h.portal_url(), "https://u1.axe.example");
         assert_eq!(h.blob_url(), "https://b-u1.axe.example");
+        assert_eq!(h.tunnel_url("k3x9q2"), "https://t-k3x9q2-u1.axe.example");
         for (host, kind) in [
             ("u1.axe.example", HostKind::Portal),
             ("u1.axe.example:443", HostKind::Portal),
@@ -168,7 +199,15 @@ mod tests {
             ("b.u1.axe.example", HostKind::Unknown),
             ("u2.axe.example", HostKind::Unknown),
             ("b-u2.axe.example", HostKind::Unknown),
-            ("t-x-u1.axe.example", HostKind::Unknown),
+            ("t-x-u1.axe.example", HostKind::Tunnel("x".into())),
+            (
+                "t-k3x9q2-u1.axe.example:443",
+                HostKind::Tunnel("k3x9q2".into()),
+            ),
+            ("t-k3x9q2.u1.axe.example", HostKind::Unknown),
+            ("t-k3x9q2-u2.axe.example", HostKind::Unknown),
+            ("t-a-b-u1.axe.example", HostKind::Unknown),
+            ("t--u1.axe.example", HostKind::Unknown),
             ("127.0.0.1", HostKind::Portal),
         ] {
             assert_eq!(h.classify(Some(host)), kind, "{host}");
