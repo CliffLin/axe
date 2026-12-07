@@ -5,9 +5,9 @@
 //! sockets. The server parses and rewrites HTTP; the node only moves bytes.
 //!
 //! The policy is the node's alone: loopback, plus its own `[tunnels] allow`
-//! (never set by a bot or the server). A name is resolved once, the
-//! resolved address is checked and dialled (no second lookup for DNS
-//! rebinding to answer differently), and the server's own port is never a
+//! (never set by a bot or the server). A name is resolved once, and only
+//! the resolved addresses the policy allows are dialled (no second lookup
+//! for DNS rebinding to answer differently), and the server's own port is never a
 //! target. The node itself listens on no port.
 use std::io::{BufReader, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
@@ -65,21 +65,41 @@ impl Policy {
     }
 
     /// Checks `target` (`http://<host>:<port>`), resolving its host once
-    /// with `resolve`, and returns the one address to dial.
+    /// with `resolve`, and returns the addresses to dial, in the resolver's
+    /// order: each one it resolved to that the policy allows (`localhost`
+    /// may be `::1` and `127.0.0.1`). Refused when none is allowed, with
+    /// the first address's reason.
     pub fn check(
         &self,
         target: &str,
         resolve: &dyn Fn(&str, u16) -> std::io::Result<Vec<SocketAddr>>,
-    ) -> Result<SocketAddr, Denied> {
+    ) -> Result<Vec<SocketAddr>, Denied> {
         let (host, port) =
             split_url(target).ok_or_else(|| Denied(format!("bad tunnel target {target:?}")))?;
         let name = unbracket(&host).to_ascii_lowercase();
-        let addr = resolve(&name, port)
-            .map_err(|e| Denied(format!("cannot resolve {name}: {e}")))?
-            .into_iter()
-            .next()
-            .ok_or_else(|| Denied(format!("{name} resolves to no address")))?;
-        let ip = canonical(addr.ip());
+        let addrs =
+            resolve(&name, port).map_err(|e| Denied(format!("cannot resolve {name}: {e}")))?;
+        let mut allowed = Vec::new();
+        let mut first_denied = None;
+        for addr in addrs {
+            match self.check_addr(&name, canonical(addr.ip()), port) {
+                Ok(a) if !allowed.contains(&a) => allowed.push(a),
+                Ok(_) => {}
+                Err(d) => {
+                    first_denied.get_or_insert(d);
+                }
+            }
+        }
+        if allowed.is_empty() {
+            return Err(
+                first_denied.unwrap_or_else(|| Denied(format!("{name} resolves to no address")))
+            );
+        }
+        Ok(allowed)
+    }
+
+    /// One resolved address of target `name`.
+    fn check_addr(&self, name: &str, ip: IpAddr, port: u16) -> Result<SocketAddr, Denied> {
         let local = ip.is_loopback() || ip.is_unspecified();
         if self.deny_ports.contains(&port) && (local || self.server_ips.contains(&ip)) {
             return Err(Denied(format!(
@@ -89,7 +109,7 @@ impl Policy {
         if ip.is_unspecified() {
             return Err(Denied(format!("{name} resolves to {ip}: not a target")));
         }
-        if !ip.is_loopback() && !self.allow.iter().any(|a| a.matches(&name, ip, port)) {
+        if !ip.is_loopback() && !self.allow.iter().any(|a| a.matches(name, ip, port)) {
             return Err(Denied(format!(
                 "{name}:{port} ({ip}) is not loopback and not in this node's [tunnels] allow"
             )));
@@ -163,9 +183,17 @@ fn serve(policy: &Policy, server: &Server, stream: &str, target: &str) -> anyhow
     let dialled = policy
         .check(target, &resolve)
         .map_err(|d| (true, d.0))
-        .and_then(|addr| {
-            TcpStream::connect_timeout(&addr, DIAL_TIMEOUT)
-                .map_err(|e| (false, format!("cannot connect to {target}: {e}")))
+        .and_then(|addrs| {
+            // The checked addresses only, in order; never a new lookup.
+            let mut last = None;
+            for addr in &addrs {
+                match TcpStream::connect_timeout(addr, DIAL_TIMEOUT) {
+                    Ok(s) => return Ok(s),
+                    Err(e) => last = Some(e),
+                }
+            }
+            let e = last.map(|e| e.to_string()).unwrap_or_default();
+            Err((false, format!("cannot connect to {target}: {e}")))
         });
     let up = match dialled {
         Ok(up) => up,
@@ -279,7 +307,7 @@ mod tests {
     fn loopback_is_allowed_and_other_hosts_need_the_allowlist() {
         let p = Policy::new(&[], "http://127.0.0.1:8790");
         let ok = p.check("http://127.0.0.1:5173", &fixed(vec!["127.0.0.1"]));
-        assert_eq!(ok, Ok("127.0.0.1:5173".parse().unwrap()));
+        assert_eq!(ok, Ok(vec!["127.0.0.1:5173".parse().unwrap()]));
         assert!(p.check("http://[::1]:5173", &fixed(vec!["::1"])).is_ok());
         assert!(p
             .check("http://localhost:5173", &fixed(vec!["127.0.0.1"]))
@@ -357,7 +385,7 @@ mod tests {
         };
         let addr = p.check("http://rebind.example:3000", &rebinding).unwrap();
         assert_eq!(calls.get(), 1);
-        assert_eq!(addr, "127.0.0.1:3000".parse().unwrap());
+        assert_eq!(addr, vec!["127.0.0.1:3000".parse().unwrap()]);
         // The other way round: the first answer decides, and it is refused.
         let calls = Cell::new(0);
         let rebinding = |_: &str, port: u16| {
@@ -377,7 +405,21 @@ mod tests {
         let addr = p
             .check("http://app.lan:80", &fixed(vec!["::ffff:10.1.2.3"]))
             .unwrap();
-        assert_eq!(addr, "10.1.2.3:80".parse().unwrap());
+        assert_eq!(addr, vec!["10.1.2.3:80".parse().unwrap()]);
+        // A name resolving to several addresses: the allowed ones, in the
+        // resolver's order (both loopbacks for `localhost`), never the rest.
+        let p = Policy::new(&[], "http://127.0.0.1:8790");
+        let addrs = p
+            .check(
+                "http://localhost:3000",
+                &fixed(vec!["::1", "169.254.169.254", "127.0.0.1"]),
+            )
+            .unwrap();
+        let want: Vec<SocketAddr> = vec![
+            "[::1]:3000".parse().unwrap(),
+            "127.0.0.1:3000".parse().unwrap(),
+        ];
+        assert_eq!(addrs, want);
     }
 
     #[test]

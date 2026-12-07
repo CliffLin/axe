@@ -93,7 +93,7 @@ The node decides, from its own config file: loopback (`127.0.0.1`, `::1`)
 always, and anything else only if `[tunnels] allow` in the node's config
 lists it, for example `allow = ["devbox.lan:3000", "10.0.0.0/24"]`. Neither a
 bot nor the server can change that list. The target's name is looked up once
-and the node connects to the address it checked, so a name cannot point
+and the node connects only to the addresses it checked, so a name cannot point
 somewhere else between the check and the connection. The server's own port
 is never a target. A refused target answers `403` with the reason; one that
 is not listening answers `502`.

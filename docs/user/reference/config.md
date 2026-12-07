@@ -59,7 +59,7 @@ is closed (separate from the API's 30 s socket timeout); `max_body_bytes`
 it). `allow` is the node's own (its config file, never the server's or a
 bot's): targets besides loopback its tunnels may reach, each `<host>`,
 `<ip>` or `<ip>/<prefix>` with an optional `:<port>` (`[<v6>]:<port>`). A
-target's name is resolved once and that address is checked and dialled;
+target's name is resolved once and only the addresses checked are dialled;
 the server's port is never a target.
 
 ```toml
