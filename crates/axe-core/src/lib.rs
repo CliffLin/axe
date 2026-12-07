@@ -33,6 +33,7 @@ pub mod node_metrics;
 pub mod owner_views;
 pub mod project;
 pub mod provider;
+pub mod proxy;
 pub mod remote;
 pub mod repo;
 pub mod retention;

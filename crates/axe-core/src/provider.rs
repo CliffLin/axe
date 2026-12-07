@@ -431,7 +431,7 @@ impl Call {
 
     #[allow(clippy::result_large_err)]
     fn get(&self, key: &str, timeout: Duration) -> Result<ureq::Response, ureq::Error> {
-        let agent = ureq::AgentBuilder::new()
+        let agent = crate::proxy::agent_builder(&self.url)
             .timeout(timeout)
             .redirects(0)
             .build();
@@ -510,7 +510,7 @@ pub fn model_price(
     if let Some(b) = base {
         url = on_base(b, &url);
     }
-    let agent = ureq::AgentBuilder::new()
+    let agent = crate::proxy::agent_builder(&url)
         .timeout(MODEL_PRICE_TIMEOUT)
         .redirects(0)
         .build();
