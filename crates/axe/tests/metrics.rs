@@ -28,12 +28,12 @@ fn aggregate_snapshot_is_read_only_bounded_and_survives_reset() {
     let unlisted = Metrics::default();
     unlisted.refresh(&conn).unwrap();
     assert!(unlisted
-        .render(0)
+        .render(0, 0)
         .contains("axe_active_runs{project=\"other\"} 1\n"));
-    assert!(!unlisted.render(0).contains("orchid"));
+    assert!(!unlisted.render(0, 0).contains("orchid"));
     let m = Metrics::new(&["orchid".into()]);
     m.refresh(&conn).unwrap();
-    let body = m.render(0);
+    let body = m.render(0, 0);
     assert!(body.contains("axe_tasks{project=\"all\",state=\"pending\"} 1\n"));
     assert!(body.contains("axe_tasks{project=\"other\",state=\"done\"} 1\n"));
     assert!(body.contains("axe_active_runs{project=\"orchid\"} 1\n"));
@@ -54,14 +54,14 @@ fn aggregate_snapshot_is_read_only_bounded_and_survives_reset() {
     assert_eq!(changes, conn.total_changes());
     // Rendering is cache-only, even if the underlying connection is unavailable.
     drop(conn);
-    assert_eq!(body, m.render(0));
+    assert_eq!(body, m.render(0, 0));
     let fresh = Metrics::new(&["orchid".into()]);
     let conn = db::open(&dir.path().join("fixture.db")).unwrap();
     fresh.refresh(&conn).unwrap();
     assert!(fresh
-        .render(0)
+        .render(0, 0)
         .contains("axe_completed_runs{project=\"all\"} 1\n"));
-    assert!(!fresh.render(0).contains("axe_http_requests_total{"));
+    assert!(!fresh.render(0, 0).contains("axe_http_requests_total{"));
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn arbitrary_methods_and_paths_cannot_expand_labels() {
             Instant::now(),
         );
     }
-    let body = m.render(0);
+    let body = m.render(0, 0);
     assert!(body.contains(
         "axe_http_requests_total{method=\"OTHER\",route=\"unknown\",status=\"404\"} 1000\n"
     ));

@@ -18,5 +18,6 @@ pub mod node_link;
 pub mod run_log;
 pub mod run_workspace;
 pub mod task_inbox;
+pub mod tunnel;
 pub mod workspace;
 pub mod worktree;

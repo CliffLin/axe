@@ -223,6 +223,17 @@ impl Store {
         let token = self.client.token()?;
         let control = self.client.clone();
         let node_jobs = Arc::clone(&self.runtime_jobs);
+        // Tunnels: the node's own target policy, and how it dials back.
+        let tunnel_policy = Arc::new(crate::tunnel::Policy::new(&cfg.tunnels.allow, &base));
+        let tunnel_server = crate::tunnel::Server {
+            base: base.clone(),
+            token: token.clone(),
+            idle: Duration::from_secs(
+                cfg.tunnels
+                    .websocket_idle_seconds
+                    .max(cfg.tunnels.http_idle_seconds),
+            ),
+        };
         // Sealed forms: the node key is made on first start.
         let desk = {
             let id = self.journal.lock().unwrap().id.clone();
@@ -405,6 +416,8 @@ impl Store {
                                     json!({"unavailable":"Log not registered on this node"})
                                 }
                             }
+                        } else if q["kind"] == "tunnel_open" {
+                            crate::tunnel::open(&tunnel_policy, &tunnel_server, &q)
                         } else if q["kind"] == "service_log" {
                             let lines = q["lines"].as_u64().unwrap_or(100).clamp(1, 2000) as usize;
                             match crate::dispatch::services::tail(

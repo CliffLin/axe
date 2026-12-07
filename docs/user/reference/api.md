@@ -22,4 +22,8 @@ file. Expose it only on a trusted network: reads include full agent logs. Bodies
 The route table is `route`, `service_route`, `tunnel_route`, `bot_route`, `goal_route`, `doc_route` and `blob_api` in
 `crates/axe-server/src/server.rs`; node operations are in `remote.rs`. Response
 shapes are the serialized Rust types, exported to `web/lib/api.ts`. There is
-no version prefix.
+no version prefix. A tunnel's host (`t-<id>{host_sep}D`) is `tunnel_site`
+and `tunnel_forward`, and the node dials back for each tunnelled connection
+at `GET /api/dispatcher/tunnel/<stream>` with its token (`tunnel_reverse`);
+`GET /api/tunnels/<id>` adds `requests`, the tunnel's latest access log lines
+(`?limit=`, 20 by default).

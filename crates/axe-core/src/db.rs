@@ -12,7 +12,7 @@ pub const STATES: [&str; 5] = ["pending", "in_progress", "blocked", "escalated",
 pub const ESCALATION_CLASSES: [&str; 4] = ["decision", "capability", "coordination", "runtime"];
 pub const WORKLOADS: [&str; 4] = ["prod-bug", "infra", "feature", "ops"];
 
-const SCHEMA_VERSION: i64 = 28;
+const SCHEMA_VERSION: i64 = 29;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS dispatcher (
@@ -223,8 +223,9 @@ pub fn default_path() -> Result<PathBuf> {
 /// ([`migrate_bot_backup`]) and v26 only adds the board tables and a view per
 /// old inbox chat (`board::migrate`) and v27 only adds `bot_schedules.uses`
 /// and `bot_wakes.uses` ([`migrate_uses`]) and v28 only adds the tunnel
-/// tables (`tunnel::SCHEMA`), so a database lowered to
-/// `user_version` 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12 or 11
+/// tables (`tunnel::SCHEMA`) and v29 only adds the tunnel access log and
+/// byte meter (`tunnel::migrate`), so a database lowered to
+/// `user_version` 28, 27, 26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15, 14, 13, 12 or 11
 /// still opens with that binary and upgrades again in place.
 pub fn open(path: &Path) -> Result<Connection> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -265,11 +266,12 @@ pub fn open(path: &Path) -> Result<Connection> {
         crate::board::migrate(&tx)?;
         migrate_uses(&tx)?;
         tx.execute_batch(crate::tunnel::SCHEMA)?;
+        crate::tunnel::migrate(&tx)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         return Ok(conn);
     }
-    if (11..=27).contains(&version) {
+    if (11..=28).contains(&version) {
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(crate::rule::SCHEMA)?;
         tx.execute_batch(crate::bot::SCHEMA)?;
@@ -286,6 +288,7 @@ pub fn open(path: &Path) -> Result<Connection> {
         crate::board::migrate(&tx)?;
         migrate_uses(&tx)?;
         tx.execute_batch(crate::tunnel::SCHEMA)?;
+        crate::tunnel::migrate(&tx)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         return Ok(conn);
@@ -317,6 +320,7 @@ pub fn open(path: &Path) -> Result<Connection> {
         crate::board::migrate(&tx)?;
         migrate_uses(&tx)?;
         tx.execute_batch(crate::tunnel::SCHEMA)?;
+        crate::tunnel::migrate(&tx)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         return Ok(conn);
@@ -351,6 +355,7 @@ pub fn open(path: &Path) -> Result<Connection> {
     crate::board::migrate(&tx)?;
     migrate_uses(&tx)?;
     tx.execute_batch(crate::tunnel::SCHEMA)?;
+    crate::tunnel::migrate(&tx)?;
     let violations: i64 =
         tx.query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
             r.get(0)

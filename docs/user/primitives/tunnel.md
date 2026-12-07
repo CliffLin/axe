@@ -8,10 +8,8 @@ preview) its own address, `t-<id>.<domain>`, that only you open: the browser
 signs in through the portal first. It belongs to a task or a bot, closes
 when its task is done, and expires after 24 hours unless extended.
 
-Status: the tunnel records, the `axe tunnel` verbs, the host routing and the
-browser sign-in are in. Carrying traffic to the app is the next milestone:
-until then a signed-in browser gets `501 Not Implemented` from the tunnel's
-host.
+Pages, form posts, downloads and uploads of any size, server-sent events and
+WebSockets (a Vite dev server's hot reload, for one) all pass through.
 
 ## When to use it
 
@@ -38,22 +36,76 @@ digits (never a `-`).
 |---|---|
 | `axe tunnel add PORT` | Open a tunnel to `127.0.0.1:PORT` on the node and print its address (`HOST:PORT` for another host; `--name`, `--ttl 8h`, `--task N`) |
 | `axe tunnel list` | Open tunnels (`--all` adds closed and expired ones) |
-| `axe tunnel show ID` | One tunnel: owner, target, expiry and its events (add, extend, close, expire, with who did it) |
+| `axe tunnel show ID` | One tunnel: owner, target, expiry, its events (add, extend, close, expire, with who did it), bytes in and out, and its recent requests |
 | `axe tunnel extend ID --ttl 3d` | Keep it open for that long from now |
 | `axe tunnel rm ID` | Close it now |
 
 The owner is `--task N` or `$AXE_TASK`, else the bot `$AXE_BOT`, so an
 agent's tunnel belongs to the task or bot it runs for. A task's tunnels close
 when the task is done. A new tunnel lives `[tunnels] default_ttl_seconds`
-(24 hours); `--ttl` sets another life, with no ceiling.
+(24 hours); `--ttl` sets another life, with no ceiling. One owner keeps at
+most 5 tunnels open, the server 50 (`[tunnels] max_per_owner`, `max_open`).
+
+The app sees the request with `Host` set to its own address (`127.0.0.1:5173`,
+which dev servers accept); `--host-header preserve` passes the tunnel's host
+instead.
 
 ## Example
 
 ```sh
 axe tunnel add 5173 --name vite --ttl 8h
+axe tunnel add 3000 --host-header preserve
 axe tunnel list
+axe tunnel show k3x9q2m7ab
 axe tunnel rm k3x9q2m7ab
 ```
+
+## How traffic gets there
+
+The node dials out, so it needs no open port. For each request the server
+asks the node, over its control connection, to open a stream; the node
+checks the target, connects to it, connects back to the server and joins the
+two. The server reads and rewrites each request and response head and
+streams the bodies through without holding them:
+
+- **To the app:** `Host` as above; axe's own cookies (`axe*`) and an
+  `Authorization: Bearer` with the server's token are removed;
+  `X-Forwarded-For`, `X-Forwarded-Proto`, `X-Forwarded-Host` and `Forwarded`
+  say where the browser came from (the address an ingress in front of the
+  server reports, when the server sits behind one).
+- **To the browser:** `Set-Cookie` loses any `Domain` (cookies stay on the
+  tunnel's host) and any cookie named `axe*`; `Service-Worker-Allowed` is
+  dropped; `X-Content-Type-Options: nosniff` is added.
+- **One request per connection:** every response ends with `Connection:
+  close`, so a browser opens a new connection for the next request. A
+  `101 Switching Protocols` (a WebSocket) instead joins the two sides byte for
+  byte until either closes.
+
+Request bodies over 64 MiB get `413`, a tunnel takes 16 requests at once and
+all tunnels 64 (more get `503`), and a request that moves no byte for 60
+seconds, or a WebSocket for 10 minutes, is closed; see `[tunnels]` in the
+[configuration](../reference/config.md). The node needs an `http://` server
+address (`$AXE_SERVER`) for tunnels in this version.
+
+## What a tunnel may reach
+
+The node decides, from its own config file: loopback (`127.0.0.1`, `::1`)
+always, and anything else only if `[tunnels] allow` in the node's config
+lists it, for example `allow = ["devbox.lan:3000", "10.0.0.0/24"]`. Neither a
+bot nor the server can change that list. The target's name is looked up once
+and the node connects to the address it checked, so a name cannot point
+somewhere else between the check and the connection. The server's own port
+is never a target. A refused target answers `403` with the reason; one that
+is not listening answers `502`.
+
+## Access log
+
+Each request, or each WebSocket for its whole life, leaves one line: time,
+method, path (never the query string), status, bytes in and out, duration,
+who (`owner`: the portal sign-in) and the browser's address. `axe tunnel show`
+prints the latest 20 and the tunnel's total bytes; `--json` has them all as
+fields. `/metrics` counts tunnel requests under the route `/tunnel`, with
+`axe_tunnel_connections` (in flight) and `axe_tunnel_bytes_total`.
 
 ## Signing in
 
