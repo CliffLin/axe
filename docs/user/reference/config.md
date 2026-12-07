@@ -49,11 +49,31 @@ domain = "axe.example"
 unless `enabled = false`, and without it they are always off (a
 Telegram-only install exposes no wildcard host). `default_ttl_seconds`
 (86400) is a new tunnel's life when `axe tunnel add` names no `--ttl`.
+The server's limits: `max_per_owner` (5) and `max_open` (50) open tunnels per
+owner (a bot or a task) and in all; `max_connections_per_tunnel` (16) and
+`max_connections` (64) requests or WebSockets in flight per tunnel and in
+all (more get `503`); `http_idle_seconds` (60) and `websocket_idle_seconds`
+(600), how long a tunnelled request or WebSocket may move no byte before it
+is closed (separate from the API's 30 s socket timeout); `max_body_bytes`
+(64 MiB), the largest request body a tunnel streams to its app (`413` past
+it). `allow` is the node's own (its config file, never the server's or a
+bot's): targets besides loopback its tunnels may reach, each `<host>`,
+`<ip>` or `<ip>/<prefix>` with an optional `:<port>` (`[<v6>]:<port>`). A
+target's name is resolved once and only the addresses checked are dialled;
+the server's port is never a target.
 
 ```toml
 [tunnels]
 # enabled = false
 default_ttl_seconds = 86400
+max_per_owner = 5
+max_open = 50
+max_connections_per_tunnel = 16
+max_connections = 64
+http_idle_seconds = 60
+websocket_idle_seconds = 600
+max_body_bytes = 67108864
+# node: allow = ["devbox.lan:3000", "10.0.0.0/24"]
 ```
 
 Each harness row (`crates/axe-core/src/harness.rs`) owns its launch and

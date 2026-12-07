@@ -52,6 +52,7 @@ pub mod task_policy;
 pub mod trace;
 pub mod transcribe;
 pub mod tunnel;
+pub mod tunnel_wire;
 pub mod url;
 pub mod usage;
 pub mod version;

@@ -443,12 +443,13 @@ fn owner_hand_off_on_both_host_layouts() {
         assert_eq!(status, 401);
         assert!(!h.contains_key("set-cookie"));
 
-        // 5. With the cookie: the app (501 until the transport lands), on
-        // this tunnel only; the portal cookie opens nothing here.
+        // 5. With the cookie: the app, on this tunnel only (502 here: no
+        // node is connected to reach it; `tunnel_transport.rs` has one);
+        // the portal cookie opens nothing here.
         let tunnel_cookie = set.split(';').next().unwrap().to_string();
         let with =
             |host: &str, c: &str| get(&srv, host, "/app", &format!("{NAVIGATE}Cookie: {c}\r\n")).0;
-        assert_eq!(with(&host, &tunnel_cookie), 501);
+        assert_eq!(with(&host, &tunnel_cookie), 502);
         assert_eq!(
             get(
                 &srv,
@@ -457,7 +458,7 @@ fn owner_hand_off_on_both_host_layouts() {
                 &format!("Accept: */*\r\nCookie: {tunnel_cookie}\r\n")
             )
             .0,
-            501
+            502
         );
         assert_eq!(with(&other_host, &tunnel_cookie), 302);
         assert_eq!(with(&host, &cookie), 302);

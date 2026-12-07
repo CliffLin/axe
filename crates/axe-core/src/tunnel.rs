@@ -34,6 +34,33 @@ CREATE TABLE IF NOT EXISTS tunnel_events (
 );
 CREATE INDEX IF NOT EXISTS tunnel_events_by_tunnel ON tunnel_events(tunnel_id, id);";
 
+/// v29: the access log (one row per tunnelled request or WebSocket) and
+/// each tunnel's byte meter. Additive, as [`SCHEMA`].
+pub fn migrate(tx: &Transaction) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS tunnel_requests (
+ id INTEGER PRIMARY KEY, tunnel_id TEXT NOT NULL REFERENCES tunnels(id),
+ at TEXT NOT NULL, method TEXT NOT NULL, path TEXT NOT NULL, status INTEGER NOT NULL,
+ bytes_in INTEGER NOT NULL, bytes_out INTEGER NOT NULL, duration_ms INTEGER NOT NULL,
+ who TEXT NOT NULL, client_ip TEXT NOT NULL, websocket INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS tunnel_requests_by_tunnel ON tunnel_requests(tunnel_id, id);",
+    )?;
+    for col in ["bytes_in", "bytes_out"] {
+        let has: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('tunnels') WHERE name=?1)",
+            [col],
+            |r| r.get(0),
+        )?;
+        if !has {
+            tx.execute_batch(&format!(
+                "ALTER TABLE tunnels ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0"
+            ))?;
+        }
+    }
+    Ok(())
+}
+
 /// Characters of a tunnel id: lowercase letters and digits, never `-`, so
 /// a cloud host `t-<id>-<uid>` splits at its first and last `-`.
 const ID_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
@@ -103,6 +130,12 @@ pub struct Tunnel {
     pub closed_at: Option<String>,
     /// `open`, `closed` or `expired`.
     pub state: String,
+    /// Bytes from browsers to the app, over the tunnel's life.
+    #[serde(default)]
+    pub bytes_in: i64,
+    /// Bytes from the app to browsers, over the tunnel's life.
+    #[serde(default)]
+    pub bytes_out: i64,
 }
 
 impl Tunnel {
@@ -119,6 +152,8 @@ impl Tunnel {
             created_at: r.get("created_at")?,
             closed_at: r.get("closed_at")?,
             state: r.get("state")?,
+            bytes_in: r.get("bytes_in")?,
+            bytes_out: r.get("bytes_out")?,
         })
     }
 
@@ -222,14 +257,33 @@ fn get_in(conn: &Connection, id: &str) -> Result<Option<Tunnel>> {
         .optional()?)
 }
 
+/// How many tunnels may be open at once (`[tunnels] max_per_owner`,
+/// `max_open`).
+#[derive(Debug, Clone, Copy)]
+pub struct Caps {
+    pub per_owner: u32,
+    pub open: u32,
+}
+
+impl Default for Caps {
+    fn default() -> Self {
+        let t = crate::config::Tunnels::default();
+        Caps {
+            per_owner: t.max_per_owner,
+            open: t.max_open,
+        }
+    }
+}
+
 /// Adds an open tunnel bound to `node`, expiring `ttl_seconds` (else
-/// `default_ttl`) from `now`.
+/// `default_ttl`) from `now`, within `caps`.
 pub fn add(
     conn: &mut Connection,
     actor: &Actor,
     t: &NewTunnel,
     node: Option<&str>,
     default_ttl: i64,
+    caps: Caps,
     now: i64,
 ) -> Result<Tunnel> {
     let target = parse_target(&t.target)?;
@@ -249,6 +303,23 @@ pub fn add(
     }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     check_owner(&tx, &t.owner)?;
+    expire_in(&tx, now)?;
+    let (mine, all): (u32, u32) = tx.query_row(
+        "SELECT COUNT(*) FILTER (WHERE owner=?1), COUNT(*) FROM tunnels WHERE state='open'",
+        [&t.owner],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if mine >= caps.per_owner {
+        bail!(
+            "{} has {mine} open tunnels, the most one owner may have ([tunnels] max_per_owner): close one with `axe tunnel rm`",
+            t.owner
+        );
+    }
+    if all >= caps.open {
+        bail!(
+            "this server has {all} open tunnels, its most ([tunnels] max_open): close one with `axe tunnel rm`"
+        );
+    }
     let expires = at(now.saturating_add(ttl));
     let id = loop {
         let id = new_id();
@@ -429,6 +500,202 @@ pub fn expire_due(conn: &mut Connection, now: i64) -> Result<usize> {
     Ok(n)
 }
 
+/// One access log line: a tunnelled request, or a WebSocket for its whole
+/// life. The path has no query.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    pub at: String,
+    pub method: String,
+    pub path: String,
+    pub status: u16,
+    pub bytes_in: i64,
+    pub bytes_out: i64,
+    pub duration_ms: i64,
+    /// How the browser got in: `owner` (the portal hand-off).
+    pub who: String,
+    pub client_ip: String,
+    pub websocket: bool,
+}
+
+/// Access log rows kept per tunnel; older ones are dropped as new ones come.
+pub const REQUESTS_KEPT: i64 = 1000;
+
+/// Records one access log line for tunnel `id` and adds its bytes to the
+/// tunnel's meter.
+pub fn log_request(conn: &mut Connection, id: &str, r: &Request) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute(
+        "INSERT INTO tunnel_requests (tunnel_id, at, method, path, status, bytes_in, bytes_out,
+         duration_ms, who, client_ip, websocket) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+        params![
+            id,
+            r.at,
+            r.method,
+            r.path,
+            r.status,
+            r.bytes_in,
+            r.bytes_out,
+            r.duration_ms,
+            r.who,
+            r.client_ip,
+            r.websocket
+        ],
+    )?;
+    tx.execute(
+        "UPDATE tunnels SET bytes_in=bytes_in+?1, bytes_out=bytes_out+?2 WHERE id=?3",
+        params![r.bytes_in, r.bytes_out, id],
+    )?;
+    tx.execute(
+        "DELETE FROM tunnel_requests WHERE tunnel_id=?1 AND id <= (SELECT id FROM tunnel_requests
+         WHERE tunnel_id=?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)",
+        params![id, REQUESTS_KEPT],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// The latest `limit` access log lines of tunnel `id`, oldest first.
+pub fn requests(conn: &Connection, id: &str, limit: i64) -> Result<Vec<Request>> {
+    let mut stmt = conn.prepare(
+        "SELECT * FROM (SELECT id, at, method, path, status, bytes_in, bytes_out, duration_ms,
+         who, client_ip, websocket FROM tunnel_requests WHERE tunnel_id=?1 ORDER BY id DESC
+         LIMIT ?2) ORDER BY id",
+    )?;
+    let rows = stmt.query_map(params![id, limit], |r| {
+        Ok(Request {
+            at: r.get(1)?,
+            method: r.get(2)?,
+            path: r.get(3)?,
+            status: r.get(4)?,
+            bytes_in: r.get(5)?,
+            bytes_out: r.get(6)?,
+            duration_ms: r.get(7)?,
+            who: r.get(8)?,
+            client_ip: r.get(9)?,
+            websocket: r.get(10)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// What a `[tunnels] allow` entry names: a host name, or an address range.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AllowHost {
+    /// A host name, lowercased: matches a target written with that name.
+    Name(String),
+    /// An address and prefix length: matches the target's resolved address.
+    Net(std::net::IpAddr, u8),
+}
+
+/// One `[tunnels] allow` entry of a node: `<host>`, `<ip>` or
+/// `<ip>/<prefix>`, with an optional `:<port>` (`[<v6>]:<port>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllowEntry {
+    pub host: AllowHost,
+    /// `None`: any port.
+    pub port: Option<u16>,
+}
+
+fn parse_net(s: &str) -> Option<AllowHost> {
+    use std::net::IpAddr;
+    let (ip, len) = match s.split_once('/') {
+        Some((ip, len)) => (ip, Some(len)),
+        None => (s, None),
+    };
+    let ip: IpAddr = ip.parse().ok()?;
+    let max = if ip.is_ipv4() { 32 } else { 128 };
+    let len = match len {
+        Some(l) if !l.is_empty() && l.bytes().all(|b| b.is_ascii_digit()) => {
+            l.parse::<u8>().ok().filter(|l| *l <= max)?
+        }
+        Some(_) => return None,
+        None => max,
+    };
+    Some(AllowHost::Net(canonical(ip), len))
+}
+
+/// An IPv4-mapped IPv6 address as the IPv4 address it is.
+pub fn canonical(ip: std::net::IpAddr) -> std::net::IpAddr {
+    match ip {
+        std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, std::net::IpAddr::V4),
+        v4 => v4,
+    }
+}
+
+fn parse_name(s: &str) -> Option<AllowHost> {
+    (!s.is_empty()
+        && s.len() <= 253
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')))
+    .then(|| AllowHost::Name(s.to_ascii_lowercase()))
+}
+
+impl AllowEntry {
+    pub fn parse(s: &str) -> Result<AllowEntry> {
+        let s = s.trim();
+        let port = |p: &str| -> Result<u16> {
+            p.parse::<u16>()
+                .ok()
+                .filter(|p| *p > 0)
+                .with_context(|| format!("bad port {p:?}"))
+        };
+        let bad =
+            || anyhow::anyhow!("want <host>, <ip> or <ip>/<prefix>, with an optional :<port>");
+        if let Some(rest) = s.strip_prefix('[') {
+            let (inner, after) = rest.split_once(']').ok_or_else(bad)?;
+            let host = parse_net(inner).ok_or_else(bad)?;
+            let port = match after {
+                "" => None,
+                p => Some(port(p.strip_prefix(':').ok_or_else(bad)?)?),
+            };
+            return Ok(AllowEntry { host, port });
+        }
+        if let Some(host) = parse_net(s) {
+            return Ok(AllowEntry { host, port: None });
+        }
+        if let Some((h, p)) = s.rsplit_once(':') {
+            let host = parse_net(h).or_else(|| parse_name(h)).ok_or_else(bad)?;
+            if matches!(&host, AllowHost::Net(ip, _) if ip.is_ipv6()) {
+                return Err(bad());
+            }
+            return Ok(AllowEntry {
+                host,
+                port: Some(port(p)?),
+            });
+        }
+        Ok(AllowEntry {
+            host: parse_name(s).ok_or_else(bad)?,
+            port: None,
+        })
+    }
+
+    /// Whether a target written as `name` (lowercased, no brackets) that
+    /// resolved to `ip`, on `port`, is allowed by this entry.
+    pub fn matches(&self, name: &str, ip: std::net::IpAddr, port: u16) -> bool {
+        if self.port.is_some_and(|p| p != port) {
+            return false;
+        }
+        match &self.host {
+            AllowHost::Name(n) => n.eq_ignore_ascii_case(name),
+            AllowHost::Net(net, len) => in_net(canonical(ip), *net, *len),
+        }
+    }
+}
+
+fn in_net(ip: std::net::IpAddr, net: std::net::IpAddr, len: u8) -> bool {
+    use std::net::IpAddr;
+    let (a, b, bits) = match (ip, net) {
+        (IpAddr::V4(a), IpAddr::V4(b)) => (u128::from(u32::from(a)), u128::from(u32::from(b)), 32),
+        (IpAddr::V6(a), IpAddr::V6(b)) => (u128::from(a), u128::from(b), 128),
+        _ => return false,
+    };
+    if len == 0 {
+        return true;
+    }
+    let shift = bits - u32::from(len);
+    (a >> shift) == (b >> shift)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -505,7 +772,16 @@ mod tests {
             owner: format!("task:{n}"),
             ..Default::default()
         };
-        let t = add(&mut c, &actor, &new, Some("node-1"), DEFAULT_TTL, 1_000).unwrap();
+        let t = add(
+            &mut c,
+            &actor,
+            &new,
+            Some("node-1"),
+            DEFAULT_TTL,
+            Caps::default(),
+            1_000,
+        )
+        .unwrap();
         assert_eq!(t.state, "open");
         assert_eq!(t.target, "http://127.0.0.1:5173");
         assert_eq!(t.host_header, "target");
@@ -542,7 +818,7 @@ mod tests {
             ]
         );
 
-        let t2 = add(&mut c, &actor, &new, None, 60, 10_000).unwrap();
+        let t2 = add(&mut c, &actor, &new, None, 60, Caps::default(), 10_000).unwrap();
         let closed = close(&mut c, &Actor::new("owner"), &t2.id, 10_001).unwrap();
         assert_eq!(closed.state, "closed");
         assert!(closed.closed_at.is_some());
@@ -562,7 +838,10 @@ mod tests {
         };
         for bad in ["", "me", "bot:nope", "task:x", "task:999"] {
             new.owner = bad.into();
-            assert!(add(&mut c, &a, &new, None, 60, 0).is_err(), "{bad}");
+            assert!(
+                add(&mut c, &a, &new, None, 60, Caps::default(), 0).is_err(),
+                "{bad}"
+            );
         }
         let n = task(&mut c);
         db::set_task(
@@ -576,7 +855,7 @@ mod tests {
         )
         .unwrap();
         new.owner = format!("task:{n}");
-        let e = add(&mut c, &a, &new, None, 60, 0).unwrap_err();
+        let e = add(&mut c, &a, &new, None, 60, Caps::default(), 0).unwrap_err();
         assert!(e.to_string().contains("done"), "{e}");
     }
 
@@ -592,7 +871,16 @@ mod tests {
                 owner,
                 ..Default::default()
             };
-            add(c, &a, &new, None, DEFAULT_TTL, crate::remote::epoch()).unwrap()
+            add(
+                c,
+                &a,
+                &new,
+                None,
+                DEFAULT_TTL,
+                Caps::default(),
+                crate::remote::epoch(),
+            )
+            .unwrap()
         };
         let mine = mk(&mut c, format!("task:{n}"));
         let theirs = mk(&mut c, format!("task:{other}"));
@@ -616,5 +904,117 @@ mod tests {
         );
         assert_eq!(last.body.as_deref(), Some(&*format!("task {n} done")));
         assert_eq!(get(&c, &theirs.id).unwrap().state, "open");
+    }
+
+    #[test]
+    fn owners_and_the_server_have_a_cap_on_open_tunnels() {
+        let (_d, mut c) = conn();
+        let a = Actor::new("test");
+        let n = task(&mut c);
+        let other = task(&mut c);
+        let caps = Caps {
+            per_owner: 2,
+            open: 3,
+        };
+        let mk = |c: &mut Connection, owner: &str, now: i64| {
+            let new = NewTunnel {
+                target: "3000".into(),
+                owner: owner.into(),
+                ..Default::default()
+            };
+            add(c, &a, &new, None, 100, caps, now)
+        };
+        let mine = format!("task:{n}");
+        let theirs = format!("task:{other}");
+        let first = mk(&mut c, &mine, 1_000).unwrap();
+        mk(&mut c, &mine, 1_000).unwrap();
+        let e = mk(&mut c, &mine, 1_000).unwrap_err().to_string();
+        assert!(e.contains("max_per_owner"), "{e}");
+        mk(&mut c, &theirs, 1_000).unwrap();
+        let e = mk(&mut c, &theirs, 1_000).unwrap_err().to_string();
+        assert!(e.contains("max_open"), "{e}");
+        // Closing one frees its place; expired ones count for nothing.
+        close(&mut c, &a, &first.id, 1_001).unwrap();
+        mk(&mut c, &theirs, 1_001).unwrap();
+        mk(&mut c, &mine, 2_000).unwrap();
+    }
+
+    #[test]
+    fn access_lines_meter_bytes_and_keep_the_latest() {
+        let (_d, mut c) = conn();
+        let a = Actor::new("test");
+        let n = task(&mut c);
+        let new = NewTunnel {
+            target: "3000".into(),
+            owner: format!("task:{n}"),
+            ..Default::default()
+        };
+        let t = add(&mut c, &a, &new, None, 100, Caps::default(), 1_000).unwrap();
+        let line = |i: i64| Request {
+            at: at(1_000 + i),
+            method: "GET".into(),
+            path: format!("/p{i}"),
+            status: 200,
+            bytes_in: 10,
+            bytes_out: 100,
+            duration_ms: 5,
+            who: "owner".into(),
+            client_ip: "192.168.0.9".into(),
+            websocket: false,
+        };
+        for i in 0..REQUESTS_KEPT + 5 {
+            log_request(&mut c, &t.id, &line(i)).unwrap();
+        }
+        let t = get(&c, &t.id).unwrap();
+        assert_eq!((t.bytes_in, t.bytes_out), (10 * 1005, 100 * 1005));
+        let kept: i64 = c
+            .query_row("SELECT COUNT(*) FROM tunnel_requests", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, REQUESTS_KEPT);
+        let last = requests(&c, &t.id, 2).unwrap();
+        assert_eq!(last.len(), 2);
+        assert_eq!(last[1], line(REQUESTS_KEPT + 4));
+        assert_eq!(last[0].path, format!("/p{}", REQUESTS_KEPT + 3));
+    }
+
+    #[test]
+    fn allow_entries() {
+        use std::net::IpAddr;
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        for (entry, name, addr, port, want) in [
+            ("devbox.lan", "devbox.lan", "10.0.0.2", 3000, true),
+            ("DevBox.lan:3000", "devbox.lan", "10.0.0.2", 3000, true),
+            ("devbox.lan:3000", "devbox.lan", "10.0.0.2", 3001, false),
+            ("devbox.lan", "other.lan", "10.0.0.2", 3000, false),
+            ("10.0.0.2", "10.0.0.2", "10.0.0.2", 1, true),
+            ("10.0.0.0/8:80", "x", "10.9.9.9", 80, true),
+            ("10.0.0.0/8:80", "x", "11.0.0.1", 80, false),
+            ("10.0.0.0/8", "x", "::ffff:10.1.1.1", 80, true),
+            ("fd00::/8", "x", "fd12::1", 80, true),
+            ("[fd00::1]:8080", "x", "fd00::1", 8080, true),
+            ("[fd00::/16]", "x", "fd00:1::1", 1, true),
+            ("0.0.0.0/0", "x", "8.8.8.8", 1, true),
+        ] {
+            let e = AllowEntry::parse(entry).unwrap();
+            assert_eq!(
+                e.matches(name, ip(addr), port),
+                want,
+                "{entry} {name} {addr}:{port}"
+            );
+        }
+        for bad in [
+            "",
+            "a b",
+            "10.0.0.0/33",
+            "10.0.0.0/",
+            "host:0",
+            "host:x",
+            "fd00::1:99999",
+            "[fd00::1",
+            "[fd00::1]x",
+            "http://x",
+        ] {
+            assert!(AllowEntry::parse(bad).is_err(), "{bad}");
+        }
     }
 }

@@ -209,8 +209,9 @@ pub struct Config {
     pub tunnels: Tunnels,
 }
 
-/// `[tunnels]`: whether the server offers tunnels (`t-<id>{host_sep}D`) and
-/// how long one lives by default.
+/// `[tunnels]`: whether the server offers tunnels (`t-<id>{host_sep}D`),
+/// how long one lives by default and the server's limits; `allow` is the
+/// node's own: the non-loopback targets its tunnels may reach.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Tunnels {
@@ -221,6 +222,28 @@ pub struct Tunnels {
     pub enabled: Option<bool>,
     /// A new tunnel's life when `axe tunnel add` names no `--ttl`.
     pub default_ttl_seconds: u64,
+    /// Open tunnels one owner (a bot or a task) may have at once.
+    pub max_per_owner: u32,
+    /// Open tunnels on the server at once.
+    pub max_open: u32,
+    /// Connections in flight through one tunnel at once.
+    pub max_connections_per_tunnel: u32,
+    /// Connections in flight through all tunnels at once.
+    pub max_connections: u32,
+    /// A tunnelled HTTP request or response that moves no byte this long
+    /// is closed.
+    pub http_idle_seconds: u64,
+    /// A tunnelled WebSocket that moves no byte either way this long is
+    /// closed.
+    pub websocket_idle_seconds: u64,
+    /// The largest request body a tunnel forwards (streamed, never held).
+    pub max_body_bytes: u64,
+    /// Node only: targets besides loopback the node's tunnels may reach,
+    /// each `<host>`, `<ip>` or `<ip>/<prefix>`, with an optional `:<port>`
+    /// (`[v6]:<port>` for an IPv6 address). Set by whoever runs the node;
+    /// no bot or server can change it (`axe-node` `tunnel.rs`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub allow: Vec<String>,
 }
 
 impl Default for Tunnels {
@@ -228,7 +251,44 @@ impl Default for Tunnels {
         Tunnels {
             enabled: None,
             default_ttl_seconds: crate::tunnel::DEFAULT_TTL as u64,
+            max_per_owner: 5,
+            max_open: 50,
+            max_connections_per_tunnel: 16,
+            max_connections: 64,
+            http_idle_seconds: 60,
+            websocket_idle_seconds: 600,
+            max_body_bytes: 64 * 1024 * 1024,
+            allow: Vec::new(),
         }
+    }
+}
+
+impl Tunnels {
+    fn validate(&self) -> Result<()> {
+        if !(1..=i64::MAX as u64).contains(&self.default_ttl_seconds) {
+            bail!("tunnels.default_ttl_seconds must be >= 1");
+        }
+        for (k, v) in [
+            ("max_per_owner", u64::from(self.max_per_owner)),
+            ("max_open", u64::from(self.max_open)),
+            (
+                "max_connections_per_tunnel",
+                u64::from(self.max_connections_per_tunnel),
+            ),
+            ("max_connections", u64::from(self.max_connections)),
+            ("http_idle_seconds", self.http_idle_seconds),
+            ("websocket_idle_seconds", self.websocket_idle_seconds),
+            ("max_body_bytes", self.max_body_bytes),
+        ] {
+            if v == 0 {
+                bail!("tunnels.{k} must be >= 1");
+            }
+        }
+        for a in &self.allow {
+            crate::tunnel::AllowEntry::parse(a)
+                .with_context(|| format!("tunnels.allow entry {a:?}"))?;
+        }
+        Ok(())
     }
 }
 
@@ -1428,9 +1488,7 @@ impl Config {
             bail!("poll_seconds must be >= 1");
         }
         self.services.validate()?;
-        if !(1..=i64::MAX as u64).contains(&self.tunnels.default_ttl_seconds) {
-            bail!("tunnels.default_ttl_seconds must be >= 1");
-        }
+        self.tunnels.validate()?;
         self.node_metrics.validate()?;
         if let Some(s3) = &self.blobs.s3 {
             s3.validate()?;

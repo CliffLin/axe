@@ -2309,6 +2309,10 @@ enum TunnelCmd {
         /// the bot $AXE_BOT]
         #[arg(long, env = "AXE_TASK")]
         task: Option<i64>,
+        /// The Host header the app sees: `target` (its own host:port, what
+        /// dev servers expect) or `preserve` (the tunnel's host)
+        #[arg(long, value_parser = ["target", "preserve"])]
+        host_header: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -2319,7 +2323,8 @@ enum TunnelCmd {
         #[arg(long)]
         json: bool,
     },
-    /// One tunnel: state, target, expiry and its events
+    /// One tunnel: state, target, expiry, its events, bytes and recent
+    /// requests (the access log)
     Show {
         id: String,
         #[arg(long)]
@@ -2355,6 +2360,26 @@ fn format_tunnel(t: &Value) -> String {
     )
 }
 
+/// One access log line: `at  method path  status  in/out bytes  ms  who
+/// client`, with `ws` for a WebSocket.
+fn format_tunnel_request(r: &Value) -> String {
+    let s = |k: &str| r[k].as_str().unwrap_or("-").to_string();
+    let n = |k: &str| r[k].as_i64().unwrap_or(0);
+    format!(
+        "{}\t{} {}\t{}{}\t{}B in {}B out\t{}ms\t{}\t{}",
+        s("at"),
+        s("method"),
+        s("path"),
+        n("status"),
+        if r["websocket"] == true { " ws" } else { "" },
+        n("bytes_in"),
+        n("bytes_out"),
+        n("duration_ms"),
+        s("who"),
+        s("client_ip")
+    )
+}
+
 fn run_tunnel(c: &Client, command: TunnelCmd) -> Result<()> {
     let path = |id: &str| -> Result<String> {
         if !crate::tunnel::valid_id(id) {
@@ -2368,6 +2393,7 @@ fn run_tunnel(c: &Client, command: TunnelCmd) -> Result<()> {
             name,
             ttl,
             task,
+            host_header,
             json,
         } => {
             let bot = std::env::var("AXE_BOT").ok().filter(|b| !b.is_empty());
@@ -2383,7 +2409,7 @@ fn run_tunnel(c: &Client, command: TunnelCmd) -> Result<()> {
                 name,
                 owner,
                 ttl_seconds: ttl,
-                host_header: None,
+                host_header,
             };
             let t: Value = c.send("POST", "/api/tunnels", serde_json::to_value(new)?)?;
             if json {
@@ -2439,6 +2465,18 @@ fn run_tunnel(c: &Client, command: TunnelCmd) -> Result<()> {
                     .map(|b| format!(" ({b})"))
                     .unwrap_or_default();
                 println!("{} {} {}{change}{body}", s("at"), s("actor"), s("kind"));
+            }
+            println!(
+                "bytes: {} in, {} out",
+                t["bytes_in"].as_i64().unwrap_or(0),
+                t["bytes_out"].as_i64().unwrap_or(0)
+            );
+            let requests = t["requests"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+            if !requests.is_empty() {
+                println!("recent requests:");
+            }
+            for r in requests {
+                println!("{}", format_tunnel_request(r));
             }
         }
         TunnelCmd::Extend { id, ttl } => {

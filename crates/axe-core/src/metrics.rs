@@ -26,7 +26,14 @@ pub struct Metrics {
     projects: Vec<String>,
     http: Mutex<BTreeMap<Key, Histogram>>,
     snapshot: Mutex<(String, f64)>,
+    /// Bytes through tunnels: browser to app, app to browser.
+    tunnel_in: std::sync::atomic::AtomicU64,
+    tunnel_out: std::sync::atomic::AtomicU64,
 }
+
+/// The route label of every request to a tunnel's host `t-<id>{sep}D`
+/// (never the tunnel id: labels stay bounded), as `/b` is a blob link's.
+pub const TUNNEL_ROUTE: &str = "/tunnel";
 
 pub fn route(path: &[String]) -> &'static str {
     let p: Vec<_> = path.iter().map(String::as_str).collect();
@@ -65,6 +72,7 @@ pub fn route(path: &[String]) -> &'static str {
         ["api", "runs", _, "meta"] => "/api/runs/:id/meta",
         ["api", "sessions", _] => "/api/sessions/:id",
         ["api", "dispatcher"] => "/api/dispatcher",
+        ["api", "dispatcher", "tunnel", _] => "/api/dispatcher/tunnel",
         ["api", "dispatcher", "connect" | "recovery" | "log-catalog" | "admission" | "adopt-logs" | "reconcile"
         | "register" | "operation"] => "/api/dispatcher/action",
         ["api", "config"] => "/api/config",
@@ -237,7 +245,16 @@ impl Metrics {
         Ok(())
     }
 
-    pub fn render(&self, connections: usize) -> String {
+    /// Adds one tunnelled request's bytes.
+    pub fn tunnel_bytes(&self, bytes_in: u64, bytes_out: u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.tunnel_in.fetch_add(bytes_in, Relaxed);
+        self.tunnel_out.fetch_add(bytes_out, Relaxed);
+    }
+
+    /// The scrape: the last snapshot, open `connections`, tunnelled
+    /// connections in flight and the HTTP histograms.
+    pub fn render(&self, connections: usize, tunnel_connections: usize) -> String {
         let (mut out, timestamp) = self
             .snapshot
             .lock()
@@ -257,6 +274,23 @@ impl Metrics {
             "Accepted open connections including streams and this scrape.",
         );
         writeln!(out, "axe_connections {connections}").unwrap();
+        header(
+            &mut out,
+            "tunnel_connections",
+            "gauge",
+            "Tunnelled connections in flight (requests and WebSockets).",
+        );
+        writeln!(out, "axe_tunnel_connections {tunnel_connections}").unwrap();
+        header(
+            &mut out,
+            "tunnel_bytes_total",
+            "counter",
+            "Bytes through tunnels: in is browser to app, out is app to browser.",
+        );
+        for (dir, n) in [("in", &self.tunnel_in), ("out", &self.tunnel_out)] {
+            let n = n.load(std::sync::atomic::Ordering::Relaxed);
+            writeln!(out, "axe_tunnel_bytes_total{{direction=\"{dir}\"}} {n}").unwrap();
+        }
         header(
             &mut out,
             "http_requests_total",
