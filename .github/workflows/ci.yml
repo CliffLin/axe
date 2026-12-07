@@ -47,8 +47,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+      # Node: the real Vite tunnel test below, and the release gate's
+      # dashboard build.
       - uses: actions/setup-node@v4
-        if: inputs.full
         with:
           node-version: '24'
           cache: npm
@@ -65,6 +66,13 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked
+      # Tunnels end to end with a real Vite dev server's hot reload
+      # (tests/tunnel_e2e.rs; ignored without AXE_E2E_VITE).
+      - name: Tunnel with a real Vite dev server
+        run: |
+          npm install --prefix "$RUNNER_TEMP/vite" --no-save --no-audit --no-fund vite@8.4.1
+          AXE_E2E_VITE="$RUNNER_TEMP/vite/node_modules/vite/bin/vite.js" \
+            cargo test --locked --test tunnel_e2e -- --ignored
       - name: Web API types are current
         run: cargo test --locked --features ts --test ts_bindings
       # install.sh (POSIX sh): shellcheck, then an install of the debug
