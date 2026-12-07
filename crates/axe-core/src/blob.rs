@@ -578,6 +578,9 @@ enum S3Auth {
 /// token with the time to fetch a new one.
 struct Bearer {
     url: String,
+    /// Its own agent: the token source (often the metadata server, listed
+    /// in `NO_PROXY`) may take a different proxy than the bucket.
+    agent: ureq::Agent,
     headers: Vec<(String, String)>,
     cached: Mutex<Option<(String, Instant)>>,
 }
@@ -588,14 +591,14 @@ const TOKEN_MARGIN_SECS: u64 = 60;
 impl Bearer {
     /// The cached token, or a new one when there is none or it is due. One
     /// fetch at a time: concurrent requests wait for it.
-    fn token(&self, agent: &ureq::Agent) -> Result<String> {
+    fn token(&self) -> Result<String> {
         let mut cached = self.cached.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((token, refresh_at)) = cached.as_ref() {
             if Instant::now() < *refresh_at {
                 return Ok(token.clone());
             }
         }
-        let mut req = agent.get(&self.url);
+        let mut req = self.agent.get(&self.url);
         for (k, v) in &self.headers {
             req = req.set(k, v);
         }
@@ -645,6 +648,13 @@ impl S3 {
             }
             Ok(s)
         };
+        let agent = |url: &str| {
+            crate::proxy::agent_builder(url)
+                .timeout_connect(Duration::from_secs(10))
+                .timeout_read(Duration::from_secs(120))
+                .timeout_write(Duration::from_secs(120))
+                .build()
+        };
         let endpoint = cfg.endpoint.trim_end_matches('/').to_string();
         let (scheme, host) = endpoint
             .split_once("://")
@@ -665,6 +675,7 @@ impl S3 {
         ) {
             (Some(url), _, _) => S3Auth::Bearer(Bearer {
                 url: url.clone(),
+                agent: agent(url),
                 headers: cfg
                     .bearer_token_headers
                     .iter()
@@ -680,6 +691,7 @@ impl S3 {
                 "blobs.s3: set access_key_id_file and secret_access_key_file, or bearer_token_url"
             ),
         };
+        let bucket_agent = agent(&endpoint);
         Ok(S3 {
             endpoint,
             host,
@@ -688,11 +700,7 @@ impl S3 {
             prefix: cfg.prefix.clone(),
             path_style: cfg.path_style,
             auth,
-            agent: ureq::AgentBuilder::new()
-                .timeout_connect(Duration::from_secs(10))
-                .timeout_read(Duration::from_secs(120))
-                .timeout_write(Duration::from_secs(120))
-                .build(),
+            agent: bucket_agent,
         })
     }
 
@@ -726,10 +734,10 @@ impl S3 {
         };
         let (access_key, secret_key) = match &self.auth {
             S3Auth::Bearer(b) => {
-                return Ok(self.agent.request(method, &url).set(
-                    "Authorization",
-                    &format!("Bearer {}", b.token(&self.agent)?),
-                ));
+                return Ok(self
+                    .agent
+                    .request(method, &url)
+                    .set("Authorization", &format!("Bearer {}", b.token()?)));
             }
             S3Auth::Keys {
                 access_key,

@@ -52,8 +52,9 @@ fn api_base() -> String {
         .to_string()
 }
 
-fn agent(timeout: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new()
+/// An agent for `url` (through the environment's proxy, if any).
+fn agent(url: &str, timeout: Duration) -> ureq::Agent {
+    axe_core::proxy::agent_builder(url)
         .timeout_connect(timeout)
         .timeout(timeout)
         .user_agent(&format!("axe/{VERSION}"))
@@ -66,7 +67,7 @@ pub fn fetch_release(tag: Option<&str>, timeout: Duration) -> Result<Release> {
         Some(t) => format!("{}/releases/tags/{t}", api_base()),
         None => format!("{}/releases/latest", api_base()),
     };
-    match agent(timeout)
+    match agent(&url, timeout)
         .get(&url)
         .set("Accept", "application/vnd.github+json")
         .call()
@@ -346,7 +347,7 @@ fn flag(opts: &Options) -> String {
 }
 
 fn download(url: &str) -> Result<Vec<u8>> {
-    let r = agent(Duration::from_secs(300))
+    let r = agent(url, Duration::from_secs(300))
         .get(url)
         .call()
         .with_context(|| format!("GET {url}"))?;

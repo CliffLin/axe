@@ -164,7 +164,7 @@ const VERSION_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Streams `url` into `to` over HTTPS ([`Get`]).
 pub fn http_get(url: &str, to: &Path, max: u64) -> Result<()> {
-    let resp = ureq::AgentBuilder::new()
+    let resp = crate::proxy::agent_builder(url)
         .timeout_connect(Duration::from_secs(30))
         .timeout_read(Duration::from_secs(60))
         .build()

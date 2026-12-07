@@ -353,6 +353,9 @@ impl Client {
     }
 }
 
+/// The axe server is local or reached directly: never through a proxy from
+/// the environment (`crate::proxy` is for outbound calls only; ureq reads
+/// proxy variables only when asked to).
 fn agent_builder() -> ureq::AgentBuilder {
     ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(5))

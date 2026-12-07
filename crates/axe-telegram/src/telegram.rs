@@ -696,7 +696,7 @@ pub struct Api {
 impl Api {
     pub fn new(base: &str, token: &str, poll_timeout: u64) -> Api {
         let agent = |secs| {
-            ureq::AgentBuilder::new()
+            axe_core::proxy::agent_builder(base)
                 .timeout_connect(Duration::from_secs(10))
                 .timeout(Duration::from_secs(secs))
                 .build()

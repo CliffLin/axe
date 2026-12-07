@@ -358,7 +358,7 @@ pub fn unpack(archive: &Path, pin: &Pin, dest: &Path) -> Result<()> {
 
 /// Streams `url` into `to`, failing unless its sha256 is `sha256`.
 pub fn download(url: &str, sha256: &str, to: &Path) -> Result<()> {
-    let resp = ureq::AgentBuilder::new()
+    let resp = crate::proxy::agent_builder(url)
         .timeout_connect(Duration::from_secs(30))
         .timeout_read(Duration::from_secs(60))
         .build()

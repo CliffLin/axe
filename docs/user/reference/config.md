@@ -65,6 +65,15 @@ runtimes.
 | Harness CLIs the node installs ([Runtimes](../concepts/runtimes.md), Installed) | `~/.local/state/axe/clis` | `cli_dir`; `$AXE_CLI_DIR` wins |
 | Speech engine and model (node) | `~/.cache/axe/stt`, fetched on first use | `[defaults] transcribe_voice = false` turns voice transcription off |
 
+Outbound HTTP (blob store, model providers, downloads, Telegram, `axe upgrade`)
+goes through a forward proxy when the environment sets one: `HTTPS_PROXY` for
+`https://` targets, `HTTP_PROXY` for `http://`, `ALL_PROXY` for either (upper
+or lower case). Hosts in `NO_PROXY` connect directly: a comma- or
+space-separated list of host names (`example.com` and `.example.com` also
+match subdomains), IP addresses and `*`, any port ignored. List a blob store's
+`bearer_token_url` host (such as `169.254.169.254`) there. Calls to the axe
+server itself never use a proxy. Unset, everything connects directly.
+
 The database uses WAL: back it up with `axe backup PATH`, a consistent
 snapshot from the running server, never by copying the file. Schema upgrades
 run on server start (`db.rs`); back up before upgrading.
