@@ -204,6 +204,32 @@ pub struct Config {
     /// (`dispatch/services.rs`).
     #[serde(default)]
     pub services: Services,
+    /// `[tunnels]`: the server's tunnels (`tunnel.rs`).
+    #[serde(default)]
+    pub tunnels: Tunnels,
+}
+
+/// `[tunnels]`: whether the server offers tunnels (`t-<id>{host_sep}D`) and
+/// how long one lives by default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Tunnels {
+    /// Unset: on when `[server] domain` is set. `false` turns tunnels off;
+    /// without `[server] domain` they are always off (a Telegram-only
+    /// install has no wildcard host to serve them on).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// A new tunnel's life when `axe tunnel add` names no `--ttl`.
+    pub default_ttl_seconds: u64,
+}
+
+impl Default for Tunnels {
+    fn default() -> Self {
+        Tunnels {
+            enabled: None,
+            default_ttl_seconds: crate::tunnel::DEFAULT_TTL as u64,
+        }
+    }
 }
 
 /// `[services]`: how `axe node` supervises the services bots declare
@@ -1181,6 +1207,14 @@ impl Default for ServerConfig {
     }
 }
 
+impl Config {
+    /// Whether the server offers tunnels: `[server] domain` is set and
+    /// `[tunnels] enabled` is not `false`.
+    pub fn tunnels_enabled(&self) -> bool {
+        self.server.domain.is_some() && self.tunnels.enabled != Some(false)
+    }
+}
+
 impl ServerConfig {
     /// The host model, when `domain` is set.
     pub fn hosts(&self) -> Result<Option<crate::hosts::Hosts>> {
@@ -1394,6 +1428,9 @@ impl Config {
             bail!("poll_seconds must be >= 1");
         }
         self.services.validate()?;
+        if !(1..=i64::MAX as u64).contains(&self.tunnels.default_ttl_seconds) {
+            bail!("tunnels.default_ttl_seconds must be >= 1");
+        }
         self.node_metrics.validate()?;
         if let Some(s3) = &self.blobs.s3 {
             s3.validate()?;

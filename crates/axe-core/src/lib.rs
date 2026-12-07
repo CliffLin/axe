@@ -51,6 +51,7 @@ pub mod subscription;
 pub mod task_policy;
 pub mod trace;
 pub mod transcribe;
+pub mod tunnel;
 pub mod url;
 pub mod usage;
 pub mod version;

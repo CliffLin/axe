@@ -99,6 +99,16 @@ enum Cmd {
         #[command(subcommand)]
         command: ServiceCmd,
     },
+    /// Tunnels: a local web app opened to you on its own host
+    ///
+    /// `axe tunnel add 5173` gives the app at 127.0.0.1:5173 on the node a
+    /// private address, t-<id>.<domain>, that only you open: the portal signs
+    /// the browser in. Only on a server with [server] domain and tunnels on.
+    /// $AXE_TASK (or --task), else $AXE_BOT, owns a new tunnel
+    Tunnel {
+        #[command(subcommand)]
+        command: TunnelCmd,
+    },
     /// Goals: durable outcomes (intent, budget, trajectory) bots share
     ///
     /// Bots propose; the owner activates and edits (non-human actors need --owner-ref)
@@ -2275,6 +2285,177 @@ fn run_service(c: &Client, command: ServiceCmd) -> Result<()> {
         ServiceCmd::Rm { name, bot } => {
             let s: Service = c.send("DELETE", &path(&bot, &name)?, json!({}))?;
             println!("service {}/{} removed", s.bot, s.name);
+        }
+    }
+    Ok(())
+}
+
+#[derive(Subcommand, Clone)]
+enum TunnelCmd {
+    /// Open a tunnel to a port on this node (or host:port) and print its
+    /// address. It closes after --ttl, on `axe tunnel rm`, or when its task
+    /// is done
+    Add {
+        /// <port> on 127.0.0.1, or <host>:<port>
+        target: String,
+        /// A label shown in lists
+        #[arg(long)]
+        name: Option<String>,
+        /// How long it stays open, e.g. 30m, 8h, 3d [default: the server's,
+        /// 24h]
+        #[arg(long, value_parser = parse_tunnel_ttl)]
+        ttl: Option<i64>,
+        /// The task that owns it (closes with it) [default: $AXE_TASK, else
+        /// the bot $AXE_BOT]
+        #[arg(long, env = "AXE_TASK")]
+        task: Option<i64>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Open tunnels (every one, closed and expired too, with --all)
+    List {
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// One tunnel: state, target, expiry and its events
+    Show {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Keep a tunnel open for --ttl from now
+    Extend {
+        id: String,
+        #[arg(long, value_parser = parse_tunnel_ttl)]
+        ttl: i64,
+    },
+    /// Close a tunnel now
+    Rm { id: String },
+}
+
+/// A tunnel's life (`90m`, `8h`, `3d`, as `bot::parse_duration`).
+fn parse_tunnel_ttl(s: &str) -> std::result::Result<i64, String> {
+    crate::bot::parse_duration(s).map_err(|e| format!("{e:#}"))
+}
+
+/// `id  state  owner  target  expires  name  url`, tab-separated.
+fn format_tunnel(t: &Value) -> String {
+    let s = |k: &str| t[k].as_str().unwrap_or("-").to_string();
+    format!(
+        "{}\t{}\t{}\t{}\texpires {}\t{}\t{}",
+        s("id"),
+        s("state"),
+        s("owner"),
+        s("target"),
+        s("expires_at"),
+        s("name"),
+        s("url")
+    )
+}
+
+fn run_tunnel(c: &Client, command: TunnelCmd) -> Result<()> {
+    let path = |id: &str| -> Result<String> {
+        if !crate::tunnel::valid_id(id) {
+            anyhow::bail!("invalid tunnel id {id:?}: lowercase letters and digits");
+        }
+        Ok(format!("/api/tunnels/{id}"))
+    };
+    match command {
+        TunnelCmd::Add {
+            target,
+            name,
+            ttl,
+            task,
+            json,
+        } => {
+            let bot = std::env::var("AXE_BOT").ok().filter(|b| !b.is_empty());
+            let owner = match (task, bot) {
+                (Some(n), _) => format!("task:{n}"),
+                (None, Some(b)) => format!("bot:{b}"),
+                (None, None) => anyhow::bail!(
+                    "a tunnel needs an owner: run it from a task ($AXE_TASK) or a bot ($AXE_BOT), or pass --task N"
+                ),
+            };
+            let new = crate::tunnel::NewTunnel {
+                target,
+                name,
+                owner,
+                ttl_seconds: ttl,
+                host_header: None,
+            };
+            let t: Value = c.send("POST", "/api/tunnels", serde_json::to_value(new)?)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&t)?);
+            } else {
+                println!("{}", t["url"].as_str().unwrap_or_default());
+            }
+        }
+        TunnelCmd::List { all, json } => {
+            let all = if all { "1" } else { "" };
+            let list: Vec<Value> = c.get("/api/tunnels", &[("all", all)])?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&list)?);
+            } else if list.is_empty() {
+                println!("no open tunnels: open one with `axe tunnel add <port>`");
+            } else {
+                for t in &list {
+                    println!("{}", format_tunnel(t));
+                }
+            }
+        }
+        TunnelCmd::Show { id, json } => {
+            let t: Value = c.get(&path(&id)?, &[])?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&t)?);
+                return Ok(());
+            }
+            for k in [
+                "id",
+                "url",
+                "state",
+                "name",
+                "owner",
+                "node",
+                "target",
+                "host_header",
+                "expires_at",
+                "created_by",
+                "created_at",
+                "closed_at",
+            ] {
+                println!("{k}: {}", t[k].as_str().unwrap_or("-"));
+            }
+            for e in t["events"].as_array().into_iter().flatten() {
+                let s = |k: &str| e[k].as_str().unwrap_or("");
+                let change = match (e["from_value"].as_str(), e["to_value"].as_str()) {
+                    (Some(f), Some(t)) => format!(" {f} -> {t}"),
+                    (None, Some(t)) => format!(" {t}"),
+                    _ => String::new(),
+                };
+                let body = e["body"]
+                    .as_str()
+                    .map(|b| format!(" ({b})"))
+                    .unwrap_or_default();
+                println!("{} {} {}{change}{body}", s("at"), s("actor"), s("kind"));
+            }
+        }
+        TunnelCmd::Extend { id, ttl } => {
+            let t: Value = c.send(
+                "POST",
+                &format!("{}/extend", path(&id)?),
+                json!({"ttl_seconds": ttl}),
+            )?;
+            println!("{}", format_tunnel(&t));
+        }
+        TunnelCmd::Rm { id } => {
+            let t: Value = c.send("DELETE", &path(&id)?, json!({}))?;
+            println!(
+                "tunnel {} {}",
+                t["id"].as_str().unwrap_or(&id),
+                t["state"].as_str().unwrap_or("")
+            );
         }
     }
     Ok(())
@@ -5028,7 +5209,7 @@ const HELP_SECTIONS: &[(&str, &[&str])] = &[
     (
         "Primitives",
         &[
-            "task", "bot", "service", "goal", "routine", "rule", "ask", "form",
+            "task", "bot", "service", "tunnel", "goal", "routine", "rule", "ask", "form",
         ],
     ),
     ("Store", &["blob", "doc", "context", "workspace", "repo"]),
@@ -5348,6 +5529,7 @@ fn run_cmd(cli: &Cli) -> Result<()> {
         } => repo_sync(name, dir.clone())?,
         Cmd::Repo { command } => run_repo(&client(), command.clone())?,
         Cmd::Service { command } => run_service(&client(), command.clone())?,
+        Cmd::Tunnel { command } => run_tunnel(&client(), command.clone())?,
         Cmd::Form { command } => run_form(&client(), command.clone())?,
         Cmd::Web { command } => run_web(&client(), command.clone())?,
         Cmd::Routine { command } => {

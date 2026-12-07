@@ -286,6 +286,38 @@ impl Store {
     }
 }
 
+impl Store {
+    /// A tunnel auth cookie value (`<exp>.<sig>`) for tunnel `id`, valid
+    /// until `exp`: signed with the link key under its own tag, so it is
+    /// never a read session and opens no other tunnel.
+    pub fn tunnel_value(&self, id: &str, exp: i64) -> String {
+        let sig = hex(&hmac_sha256(&self.key, tunnel_message(id, exp).as_bytes()));
+        format!("{exp}.{sig}")
+    }
+
+    /// Whether `value` is a valid, unexpired tunnel auth value for `id` at `now`.
+    pub fn verify_tunnel(&self, id: &str, value: &str, now: i64) -> bool {
+        let Some((exp, sig)) = value.split_once('.') else {
+            return false;
+        };
+        let Ok(exp) = exp.parse::<i64>() else {
+            return false;
+        };
+        let want = hex(&hmac_sha256(&self.key, tunnel_message(id, exp).as_bytes()));
+        want.len() == sig.len()
+            && want
+                .bytes()
+                .zip(sig.bytes())
+                .fold(0u8, |acc, (a, b)| acc | (a ^ b))
+                == 0
+            && now < exp
+    }
+}
+
+fn tunnel_message(id: &str, exp: i64) -> String {
+    format!("axe-tunnel-auth-v1\n{id}\n{exp}")
+}
+
 fn session_message(exp: i64) -> String {
     format!("axe-read-session-v1\n{exp}")
 }
@@ -1170,6 +1202,21 @@ mod tests {
         let link = store.link_path(&sha256_hex(b"x"), None, 1000);
         let sig = link.rsplit_once("sig=").unwrap().1;
         assert_eq!(store.verify_session(&format!("1000.{sig}"), 999), None);
+    }
+
+    #[test]
+    fn tunnel_values_open_one_tunnel_until_expiry() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&Blobs::default(), &dir.path().join("axe.db")).unwrap();
+        let v = store.tunnel_value("abc123", 1000);
+        assert!(store.verify_tunnel("abc123", &v, 999));
+        assert!(!store.verify_tunnel("abc123", &v, 1000), "expired");
+        assert!(!store.verify_tunnel("abc124", &v, 999), "another tunnel");
+        assert!(!store.verify_tunnel("abc123", &v.replace("1000.", "2000."), 999));
+        assert!(!store.verify_tunnel("abc123", "1000", 999));
+        // A read session is not a tunnel value, and the other way round.
+        assert!(!store.verify_tunnel("abc123", &store.session_value(1000), 999));
+        assert_eq!(store.verify_session(&v, 999), None);
     }
 
     #[test]

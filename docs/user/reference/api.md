@@ -19,7 +19,7 @@ clears it. Signing in on a page's login screen returns to that page. The server 
 file. Expose it only on a trusted network: reads include full agent logs. Bodies are JSON, errors are
 `{"error": "..."}`, and `X-Axe-Request-Id` makes a write retry-safe.
 
-The route table is `route`, `service_route`, `bot_route`, `goal_route`, `doc_route` and `blob_api` in
+The route table is `route`, `service_route`, `tunnel_route`, `bot_route`, `goal_route`, `doc_route` and `blob_api` in
 `crates/axe-server/src/server.rs`; node operations are in `remote.rs`. Response
 shapes are the serialized Rust types, exported to `web/lib/api.ts`. There is
 no version prefix.

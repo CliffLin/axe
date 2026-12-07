@@ -5,7 +5,7 @@ description: "One TOML file read at startup by the server and the node."
 
 One TOML file, `$AXE_CONFIG` (default `~/.config/axe/config.toml`; built-in
 defaults when missing), read once at startup by both `axe server` and
-`axe node`. The server uses `[server]`, `[telegram]`, `[metrics]`,
+`axe node`. The server uses `[server]`, `[tunnels]`, `[telegram]`, `[metrics]`,
 `[blobs]`, `[docs]` and the agent names; every local command reads `[cli]`;
 the node uses the rest, so keep agent
 names aligned when they run on different machines. Unknown keys fail validation. Retired
@@ -42,6 +42,18 @@ are read as written.
 domain = "axe.example"
 # host_sep = "-"
 # scheme = "https"
+```
+
+`[tunnels]` (server): [tunnels](../primitives/tunnel.md) live on
+`t-<id>{host_sep}D`, so they need `[server] domain`; with it they are on
+unless `enabled = false`, and without it they are always off (a
+Telegram-only install exposes no wildcard host). `default_ttl_seconds`
+(86400) is a new tunnel's life when `axe tunnel add` names no `--ttl`.
+
+```toml
+[tunnels]
+# enabled = false
+default_ttl_seconds = 86400
 ```
 
 Each harness row (`crates/axe-core/src/harness.rs`) owns its launch and
