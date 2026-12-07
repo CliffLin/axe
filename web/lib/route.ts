@@ -12,7 +12,7 @@ import { costFilters } from "./cost";
 // view's own and the `shared` ones, so another view's state or an unknown
 // parameter is dropped (`routeUrl`), and switching views starts the target
 // view clean (`navigate`).
-export const views = ["tasks", "routines", "services", "bots", "goals", "store", "stats", "cost", "node"];
+export const views = ["tasks", "routines", "services", "bots", "goals", "store", "stats", "cost", "attention", "node"];
 // The parameter a view's path segment names: its list item, or a task.
 export const pathParams: Record<string, string> = {
   tasks: "task",
@@ -39,6 +39,7 @@ export const viewParams: Record<string, string[]> = {
   store: [...stacked, "kind", "q", "blob", "doc"],
   stats: [...stacked, "cluster", "clabel", "project", "type", "days", "start", "end"],
   cost: [...scroll, "days", "start", "end", "breakdown", ...costFilters.map((f) => f.param)],
+  attention: [...scroll, "days", "start", "end", "abot"],
   node: [...scroll, "range"],
 };
 type Loc = { pathname: string; search: string };

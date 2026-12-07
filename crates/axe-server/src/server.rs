@@ -2668,6 +2668,46 @@ fn route(st: &State, req: &Request) -> Result<Response> {
                 &crate::usage::cost_stats(&st.conn(), since, until, step_days, &query)?,
             )
         }
+        ("GET", ["api", "stats", "attention"]) => {
+            let now = crate::routine::now();
+            let bound = |name, default: &str| {
+                let s = req.query(name).unwrap_or(default);
+                crate::flow::parse_bound(s, now).map_err(|e| HttpError(400, format!("{e:#}")))
+            };
+            let (since, until) = (bound("since", "30d")?, bound("until", "0s")?);
+            if since >= until {
+                return Err(HttpError(400, "since must be before until".into()).into());
+            }
+            let step_days = match req.query("step_days") {
+                None => None,
+                Some(s) => Some(
+                    s.parse::<i64>()
+                        .ok()
+                        .filter(|d| {
+                            *d > 0
+                                && (until - since) / (d * 86_400) < crate::usage::MAX_SERIES_BUCKETS
+                        })
+                        .ok_or_else(|| HttpError(400, format!("invalid step_days: {s}")))?,
+                ),
+            };
+            let tz = match req.query("tz") {
+                None => None,
+                Some(s) => Some(
+                    s.parse::<chrono_tz::Tz>()
+                        .map_err(|_| HttpError(400, format!("invalid tz: {s}")))?,
+                ),
+            };
+            let query = crate::attention::Query {
+                since,
+                until,
+                step_days,
+                tz,
+                owner: st.cfg.telegram.as_ref().map(|t| t.owner_user_id),
+                bot: req.query("bot").filter(|b| !b.is_empty()),
+                now,
+            };
+            ok(200, &crate::attention::stats(&st.conn(), &query)?)
+        }
         ("GET", ["api", "usage", "catalog"]) => ok(200, &crate::usage::catalog(&st.conn())?),
         ("POST", ["api", "usage", "ingest"]) => {
             #[derive(serde::Deserialize)]

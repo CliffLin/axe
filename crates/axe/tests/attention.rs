@@ -1,0 +1,244 @@
+//! Owner attention (`attention.rs`, the portal's Attention view): each kind
+//! of owner interaction, asks by rating, the time range and buckets, the bot
+//! filter, goal attention budgets and `GET /api/stats/attention`.
+mod common;
+
+use axe::ask;
+use axe::attention::{self, Query};
+use axe::bot::{self, ts, NewBot, NewMessage};
+use axe::db::{self, Actor, Changes, NewTask};
+use axe::goal::{self, NewGoal};
+use rusqlite::Connection;
+use serde_json::json;
+
+const DAY: i64 = 86_400;
+const OWNER: i64 = 7;
+const NOTE: &str = "blocked: x\nresolver: owner: approve the deploy\nresume: y";
+
+fn human() -> Actor {
+    Actor::new("human")
+}
+
+fn now() -> i64 {
+    axe::remote::epoch()
+}
+
+fn setup() -> (tempfile::TempDir, Connection) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = db::open(&dir.path().join("t.db")).unwrap();
+    for name in ["a", "b"] {
+        let b = NewBot {
+            name: name.into(),
+            project: "p".into(),
+            agent: Some("fake".into()),
+            identity: String::new(),
+            conduct: String::new(),
+            notes: String::new(),
+            heartbeat: None,
+            nudge_after: None,
+        };
+        bot::create(&mut c, &human(), &b, now()).unwrap();
+    }
+    (dir, c)
+}
+
+/// An inbound message of `kind` to bot `name` from user `from` at `at`.
+fn inbound(c: &mut Connection, name: &str, mid: i64, kind: &str, from: i64, at: i64) {
+    let m = NewMessage {
+        direction: "in".into(),
+        chat_id: 1,
+        message_id: mid,
+        from_id: Some(from),
+        kind: kind.into(),
+        text: "x".into(),
+        attachments: json!([]),
+        flags: json!({}),
+        ..Default::default()
+    };
+    bot::record_message(c, &Actor::new("owner"), name, &m, at).unwrap();
+}
+
+/// An escalated task owned by `owner`.
+fn escalated(c: &mut Connection, owner: Option<&str>) -> i64 {
+    let t = NewTask {
+        agent: None,
+        project: "p",
+        title: "t",
+        detail: "",
+        state: "pending",
+    };
+    let id = db::add_task(c, &human(), &t).unwrap();
+    let ch = Changes {
+        owner: owner.map(Into::into),
+        ..Default::default()
+    };
+    if owner.is_some() {
+        db::set_task(c, &human(), id, &ch).unwrap();
+    }
+    let ch = Changes {
+        state: Some("escalated".into()),
+        note: Some(NOTE.into()),
+        ..Default::default()
+    };
+    db::set_task(c, &Actor::new("agent"), id, &ch).unwrap();
+    id
+}
+
+fn query(since: i64, until: i64) -> Query<'static> {
+    Query {
+        since,
+        until,
+        step_days: Some(1),
+        tz: None,
+        owner: Some(OWNER),
+        bot: None,
+        now: now(),
+    }
+}
+
+fn kind(t: &attention::Tally, k: &str) -> u64 {
+    t.kinds.get(k).copied().unwrap_or(0)
+}
+
+fn rating(t: &attention::Tally, r: &str) -> u64 {
+    t.ratings.get(r).copied().unwrap_or(0)
+}
+
+#[test]
+fn counts_each_owner_interaction_kind_and_asks_by_rating() {
+    let (_d, mut c) = setup();
+    let t = now();
+    // Bot a: one of each message kind, two days and one day ago.
+    inbound(&mut c, "a", 1, "text", OWNER, t - 2 * DAY);
+    inbound(&mut c, "a", 2, "photo", OWNER, t - 2 * DAY + 60);
+    inbound(&mut c, "a", 3, "voice", OWNER, t - 2 * DAY + 120);
+    inbound(&mut c, "a", 4, "button", OWNER, t - DAY);
+    inbound(&mut c, "a", 5, "reaction", OWNER, t - DAY);
+    // Not counted: an edit of a sent message, and someone else's message.
+    inbound(&mut c, "a", 6, "edit", OWNER, t - DAY);
+    inbound(&mut c, "a", 7, "text", 99, t - DAY);
+    // Outside the window.
+    inbound(&mut c, "b", 8, "text", OWNER, t - 10 * DAY);
+
+    // Asks: bot a's escalation, approved by a person (one approval) and
+    // rated needed; bot b's, approved by bot b on the owner's message (no
+    // approval counted) and rated could_decide; one with no bot, unrated.
+    let ta = escalated(&mut c, Some("bot:a"));
+    db::approve(&mut c, &human(), ta, "abc", "main", None).unwrap();
+    let tb = escalated(&mut c, Some("bot:b"));
+    db::approve(&mut c, &Actor::new("bot:b"), tb, "abc", "main", None).unwrap();
+    escalated(&mut c, None);
+    ask::rate(&mut c, &Actor::new("owner"), &format!("t{ta}.1"), "needed").unwrap();
+    ask::rate(
+        &mut c,
+        &Actor::new("owner"),
+        &format!("t{tb}.1"),
+        "could_decide",
+    )
+    .unwrap();
+
+    let s = attention::stats(&c, &query(t - 3 * DAY, t + 3600)).unwrap();
+    assert_eq!(s.total.interactions, 6, "{s:#?}");
+    assert_eq!(kind(&s.total, "message"), 2);
+    assert_eq!(kind(&s.total, "voice"), 1);
+    assert_eq!(kind(&s.total, "press"), 1);
+    assert_eq!(kind(&s.total, "reaction"), 1);
+    assert_eq!(kind(&s.total, "approval"), 1);
+    assert_eq!(s.total.asks, 3);
+    assert_eq!(rating(&s.total, "needed"), 1);
+    assert_eq!(rating(&s.total, "avoidable"), 1);
+    assert_eq!(rating(&s.total, "unrated"), 1);
+    assert_eq!(s.needed_share, Some(0.5));
+    assert_eq!(s.bots["a"].interactions, 6);
+    assert_eq!(s.bots["a"].asks, 1);
+    assert_eq!(s.bots["b"].interactions, 0);
+    assert_eq!(s.bots["b"].asks, 1);
+    assert_eq!(s.bots[attention::NO_BOT].asks, 1);
+    assert_eq!(s.bot_options, vec!["a", "b", attention::NO_BOT]);
+
+    // Day buckets from `since`: two days ago, yesterday, today (with the
+    // approval and the asks).
+    let b = &s.series.as_ref().unwrap().buckets;
+    assert_eq!(b.len(), 4);
+    assert_eq!(b[0].tally.interactions, 0);
+    assert_eq!(b[1].tally.interactions, 3);
+    assert_eq!(b[1].bots["a"], 3);
+    assert_eq!(
+        kind(&b[2].tally, "press") + kind(&b[2].tally, "reaction"),
+        2
+    );
+    assert_eq!(kind(&b[3].tally, "approval"), 1);
+    assert_eq!(b[3].tally.asks, 3);
+    let sum: u64 = b.iter().map(|b| b.tally.interactions).sum();
+    assert_eq!(sum, s.total.interactions);
+
+    // The window bounds every kind: since 36 h ago drops the three messages
+    // of two days ago; until 12 h ago drops the approval and the asks.
+    let s = attention::stats(&c, &query(t - 36 * 3600, t + 3600)).unwrap();
+    assert_eq!(s.total.interactions, 3);
+    let s = attention::stats(&c, &query(t - 3 * DAY, t - 12 * 3600)).unwrap();
+    assert_eq!(s.total.interactions, 5);
+    assert_eq!(kind(&s.total, "approval"), 0);
+    assert_eq!(s.total.asks, 0);
+    // A wider window takes the old message to bot b.
+    let s = attention::stats(&c, &query(t - 11 * DAY, t + 3600)).unwrap();
+    assert_eq!(s.bots["b"].interactions, 1);
+
+    // Without an owner id every inbound message counts.
+    let mut q = query(t - 3 * DAY, t + 3600);
+    q.owner = None;
+    assert_eq!(attention::stats(&c, &q).unwrap().total.interactions, 7);
+    // One bot: its interactions and asks only.
+    let mut q = query(t - 3 * DAY, t + 3600);
+    q.bot = Some("b");
+    let s = attention::stats(&c, &q).unwrap();
+    assert_eq!((s.total.interactions, s.total.asks), (0, 1));
+    // No step: no series.
+    let mut q = query(t - 3 * DAY, t + 3600);
+    q.step_days = None;
+    assert!(attention::stats(&c, &q).unwrap().series.is_none());
+    assert!(attention::stats(&c, &query(t, t)).is_err());
+}
+
+#[test]
+fn lists_active_goals_with_an_attention_budget() {
+    let (_d, mut c) = setup();
+    for (name, budget) in [("g", Some(3)), ("h", None)] {
+        let g = NewGoal {
+            name: name.into(),
+            project: "p".into(),
+            budget_attention_week: budget,
+            ..Default::default()
+        };
+        goal::propose(&mut c, &human(), &g, None, now()).unwrap();
+        goal::change(&mut c, &human(), name, "activate", "go", None).unwrap();
+    }
+    let t = now();
+    let s = attention::stats(&c, &query(t - DAY, t + 1)).unwrap();
+    assert_eq!(s.goals.len(), 1);
+    assert_eq!(
+        (s.goals[0].name.as_str(), s.goals[0].spent, s.goals[0].week),
+        ("g", 0, 3)
+    );
+}
+
+#[test]
+fn api_serves_the_aggregate_and_checks_its_parameters() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = common::Server::start(dir.path());
+    srv.ok(&["task", "add", "--project", "p", "--title", "t"]);
+    let v = srv.get(&format!(
+        "/api/stats/attention?since=7d&until={}&step_days=1&tz=Asia/Taipei",
+        ts(now() + 60)
+    ));
+    assert_eq!(v["total"]["interactions"], 0);
+    assert_eq!(v["series"]["step_days"], 1);
+    assert_eq!(v["series"]["buckets"].as_array().unwrap().len(), 8);
+    for bad in ["step_days=0", "tz=Nowhere", "since=1d&until=2d"] {
+        let r = srv.request(&format!("/api/stats/attention?{bad}")).call();
+        assert!(
+            matches!(r, Err(ureq::Error::Status(400, _))),
+            "{bad}: {r:?}"
+        );
+    }
+}
