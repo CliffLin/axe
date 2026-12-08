@@ -144,7 +144,8 @@ of `GET /api/stats/cost` carry the figures as `per_run` and `per_task`
 The Attention view (`/attention`, sibling of Cost) shows how much of the
 owner's attention axe took across the whole install, never per task. One unit
 is one thing the owner did: a Telegram message, photo or file, voice note,
-button press or reaction sent to any bot (from `[telegram] owner_user_id`;
+button press or reaction sent to any bot (from the paired Telegram owner,
+[Telegram](../guides/telegram.md);
 edits are not counted again), or an approval a person gave outside Telegram
 (a bot's approval on the owner's message is that message). It plots them per
 day (per week past 31 days) by bot and by kind, next to the asks bots raised

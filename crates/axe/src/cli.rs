@@ -156,6 +156,8 @@ enum Cmd {
         /// `[server] no_auth`); warns loudly on a non-loopback address
         #[arg(long)]
         no_auth: bool,
+        #[command(subcommand)]
+        command: Option<ServerCmd>,
     },
     /// Run the server and a node together: one command for one machine
     ///
@@ -2923,6 +2925,106 @@ enum BotCmd {
         #[command(subcommand)]
         command: TgCmd,
     },
+    /// Connect a bot to a chat channel and manage it (stored on the server,
+    /// no config edit or restart)
+    Channel {
+        #[command(subcommand)]
+        command: ChannelCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum ServerCmd {
+    /// Import the old `[telegram]` config section into the database as
+    /// Telegram channels (the server does this at startup, once per
+    /// `[[telegram.bot]]`); --dry-run only prints what it would import and
+    /// changes nothing. Uses $AXE_CONFIG and $AXE_DB
+    ImportChannels {
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ChannelCmd {
+    /// Telegram: connect a BotFather token, pair the owner, status, options
+    Telegram {
+        #[command(subcommand)]
+        command: TelegramChannelCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum TelegramChannelCmd {
+    /// Connect a BotFather token to a bot, then pair: open the printed link
+    /// and tap Start. The token is read from --token-file or stdin, never
+    /// from the command line
+    Connect {
+        bot: String,
+        /// File holding the token; `-` or omitted reads stdin
+        #[arg(long)]
+        token_file: Option<PathBuf>,
+        /// Skip pairing: the owner's numeric Telegram user id (scripted
+        /// installs); the owner's private chat is allowlisted
+        #[arg(long)]
+        owner: Option<i64>,
+        /// With --owner: allowlist these chats instead (repeat)
+        #[arg(long = "chat", requires = "owner", allow_negative_numbers = true)]
+        chats: Vec<i64>,
+        /// Make this the ops bot (sends runtime cards and alerts)
+        #[arg(long)]
+        ops: bool,
+        /// Portal links in Telegram (/web, view and task links)
+        #[arg(long, value_parser = PossibleValuesParser::new(["on", "off"]))]
+        web_links: Option<String>,
+        /// The thinking status line also shows the run's current activity
+        #[arg(long, value_parser = PossibleValuesParser::new(["on", "off"]))]
+        thinking_activity: Option<String>,
+        /// Delete a webhook set on the token and poll here instead
+        #[arg(long)]
+        take_over: bool,
+    },
+    /// A new owner pairing link (new phone, lost chat)
+    Pair { bot: String },
+    /// Each Telegram channel: state, handle, chats, ops, options, errors
+    Status {
+        /// One bot (default: all)
+        bot: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Change options, the ops bot, or enable/disable the channel
+    Set {
+        bot: String,
+        /// Make this the ops bot
+        #[arg(long)]
+        ops: bool,
+        #[arg(long, value_parser = PossibleValuesParser::new(["on", "off"]))]
+        web_links: Option<String>,
+        #[arg(long, value_parser = PossibleValuesParser::new(["on", "off"]))]
+        thinking_activity: Option<String>,
+        /// Stop the poller; the channel and its chats are kept
+        #[arg(long, conflicts_with = "enable")]
+        disable: bool,
+        /// Start it again (also retries a channel in error)
+        #[arg(long)]
+        enable: bool,
+    },
+    /// Replace the token (same Telegram bot unless --new-bot); read from
+    /// --token-file or stdin
+    Rotate {
+        bot: String,
+        #[arg(long)]
+        token_file: Option<PathBuf>,
+        /// The token is for a different Telegram bot: the owner pairs again
+        #[arg(long)]
+        new_bot: bool,
+        #[arg(long)]
+        take_over: bool,
+    },
+    /// Disconnect: stop the poller, delete the channel and its token; the
+    /// message history stays
+    Rm { bot: String },
 }
 
 #[derive(Subcommand)]
@@ -4266,6 +4368,214 @@ fn run_board(c: &Client, bot: &str, command: &BoardCmd) -> Result<()> {
     Ok(())
 }
 
+/// A BotFather token from `file` (`-` or none: stdin, not echoed on a
+/// terminal). Never from the command line.
+fn read_channel_token(file: Option<&std::path::Path>) -> Result<String> {
+    use std::io::{IsTerminal as _, Read as _};
+    let mut s = String::new();
+    match file.filter(|f| f.as_os_str() != "-") {
+        Some(f) => {
+            s = std::fs::read_to_string(f).with_context(|| format!("read {}", f.display()))?;
+        }
+        None if std::io::stdin().is_terminal() => {
+            eprint!("BotFather token (not shown): ");
+            let fd = libc::STDIN_FILENO;
+            // SAFETY: termios is plain data; fd 0 is a terminal (checked).
+            let mut old: libc::termios = unsafe { std::mem::zeroed() };
+            let saved = unsafe { libc::tcgetattr(fd, &mut old) } == 0;
+            if saved {
+                let mut quiet = old;
+                quiet.c_lflag &= !libc::ECHO;
+                unsafe { libc::tcsetattr(fd, libc::TCSANOW, &quiet) };
+            }
+            let r = std::io::stdin().read_line(&mut s);
+            if saved {
+                unsafe { libc::tcsetattr(fd, libc::TCSANOW, &old) };
+            }
+            eprintln!();
+            r.context("read the token")?;
+        }
+        None => {
+            std::io::stdin()
+                .read_to_string(&mut s)
+                .context("read the token from stdin")?;
+        }
+    }
+    let t = s.trim().to_string();
+    if t.is_empty() {
+        anyhow::bail!("no token: give --token-file FILE or pipe it on stdin");
+    }
+    Ok(t)
+}
+
+fn on_off(v: &Option<String>) -> Option<bool> {
+    v.as_deref().map(|v| v == "on")
+}
+
+fn print_pairing(v: &Value) {
+    if let Some(url) = v["pair_url"].as_str() {
+        println!("pair: open {url} on the phone with your Telegram account and tap Start");
+        println!(
+            "      (one use, expires {})",
+            v["expires_at"].as_str().unwrap_or("in 10 minutes")
+        );
+    }
+}
+
+fn channel_line(ch: &Value) -> String {
+    let mut out = format!(
+        "{}: telegram {} {}",
+        ch["bot"].as_str().unwrap_or("?"),
+        ch["username"]
+            .as_str()
+            .map_or("(no handle yet)".to_string(), |u| format!("@{u}")),
+        ch["state"].as_str().unwrap_or("?"),
+    );
+    if ch["state"] == "active" && ch["running"] == false {
+        out.push_str(" (not running)");
+    }
+    let chats: Vec<String> = ch["chats"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|c| c.to_string())
+        .collect();
+    out.push_str(&format!("; chats [{}]", chats.join(", ")));
+    if ch["ops"] == true {
+        out.push_str("; ops bot");
+    }
+    let o = &ch["options"];
+    out.push_str(&format!(
+        "; web_links {}; thinking_activity {}",
+        if o["web_links"] == true { "on" } else { "off" },
+        if o["thinking_activity"] == true {
+            "on"
+        } else {
+            "off"
+        },
+    ));
+    if let Some(e) = ch["last_error"].as_str() {
+        out.push_str(&format!("\n  error: {e}"));
+    }
+    out
+}
+
+fn run_telegram_channel(c: &Client, command: &TelegramChannelCmd) -> Result<()> {
+    let path = |bot: &str| format!("/api/bots/{bot}/channels/telegram");
+    match command {
+        TelegramChannelCmd::Connect {
+            bot,
+            token_file,
+            owner,
+            chats,
+            ops,
+            web_links,
+            thinking_activity,
+            take_over,
+        } => {
+            let token = read_channel_token(token_file.as_deref())?;
+            let mut body = json!({"token": token, "ops": ops, "take_over": take_over,
+                "options": {"web_links": on_off(web_links), "thinking_activity": on_off(thinking_activity)}});
+            if let Some(o) = owner {
+                body["owner_user_id"] = json!(o);
+                body["chats"] = json!(chats);
+            }
+            let v: Value = c.send("PUT", &path(bot), body)?;
+            println!("{}", channel_line(&v));
+            print_pairing(&v);
+        }
+        TelegramChannelCmd::Pair { bot } => {
+            let v: Value = c.send("POST", &format!("{}/pair", path(bot)), json!({}))?;
+            print_pairing(&v);
+        }
+        TelegramChannelCmd::Status { bot, json } => {
+            let v: Value = match bot {
+                Some(b) => c.get(&format!("/api/bots/{b}/channels"), &[])?,
+                None => c.get("/api/channels", &[])?,
+            };
+            let owners: Value = c.get("/api/owner/identities", &[])?;
+            if *json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &json!({"channels": v["channels"], "owner": owners["identities"]})
+                    )?
+                );
+                return Ok(());
+            }
+            let tg = owners["identities"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|i| i["kind"] == "telegram");
+            match tg {
+                Some(o) => println!(
+                    "owner: telegram user {}{}",
+                    o["external_user_id"].as_str().unwrap_or("?"),
+                    o["display"]
+                        .as_str()
+                        .map(|d| format!(" ({d})"))
+                        .unwrap_or_default()
+                ),
+                None => println!("owner: none yet (set by the first pairing)"),
+            }
+            let list = v["channels"].as_array().cloned().unwrap_or_default();
+            if list.is_empty() {
+                println!(
+                    "no telegram channels; connect one with `axe bot channel telegram connect BOT`"
+                );
+            }
+            for ch in list.iter().filter(|c| c["kind"] == "telegram") {
+                println!("{}", channel_line(ch));
+            }
+        }
+        TelegramChannelCmd::Set {
+            bot,
+            ops,
+            web_links,
+            thinking_activity,
+            disable,
+            enable,
+        } => {
+            let mut body = json!({});
+            if *ops {
+                body["ops"] = json!(true);
+            }
+            if web_links.is_some() || thinking_activity.is_some() {
+                body["options"] = json!({"web_links": on_off(web_links), "thinking_activity": on_off(thinking_activity)});
+            }
+            if *disable {
+                body["enabled"] = json!(false);
+            }
+            if *enable {
+                body["enabled"] = json!(true);
+            }
+            let v: Value = c.send("PATCH", &path(bot), body)?;
+            println!("{}", channel_line(&v));
+        }
+        TelegramChannelCmd::Rotate {
+            bot,
+            token_file,
+            new_bot,
+            take_over,
+        } => {
+            let token = read_channel_token(token_file.as_deref())?;
+            let v: Value = c.send(
+                "PATCH",
+                &path(bot),
+                json!({"token": token, "new_bot": new_bot, "take_over": take_over}),
+            )?;
+            println!("{}", channel_line(&v));
+            print_pairing(&v);
+        }
+        TelegramChannelCmd::Rm { bot } => {
+            let _: Value = c.send("DELETE", &path(bot), json!({}))?;
+            println!("{bot}: telegram channel removed (message history kept)");
+        }
+    }
+    Ok(())
+}
+
 fn run_tg(c: &Client, bot: &str, command: &TgCmd) -> Result<()> {
     use crate::channel::StoredMessage;
     let base = format!("/api/bots/{bot}/tg");
@@ -5191,6 +5501,9 @@ fn run_bot(c: &Client, command: &BotCmd) -> Result<()> {
                 .context("give --bot NAME or set $AXE_BOT")?;
             run_tg(c, bot, command)?;
         }
+        BotCmd::Channel {
+            command: ChannelCmd::Telegram { command },
+        } => run_telegram_channel(c, command)?,
         BotCmd::Rename {
             name,
             new_name,
@@ -5211,9 +5524,6 @@ fn run_bot(c: &Client, command: &BotCmd) -> Result<()> {
                 m["routines"],
                 r["docs"].as_array().map_or(0, Vec::len),
             );
-            if let Some(t) = r["telegram"].as_str().filter(|t| t != new_name) {
-                println!("telegram: [[telegram.bot]] {t} now talks for {new_name}; the config may name it {new_name} at the next restart");
-            }
             for w in r["warnings"].as_array().into_iter().flatten() {
                 eprintln!("warning: {}", w.as_str().unwrap_or_default());
             }
@@ -5831,7 +6141,48 @@ fn run_cmd(cli: &Cli) -> Result<()> {
             };
             println!("{}", serde_json::to_string_pretty(&value)?);
         }
-        Cmd::Server { listen, no_auth } => {
+        Cmd::Server {
+            command: Some(ServerCmd::ImportChannels { dry_run }),
+            ..
+        } => {
+            let config_path = config::default_path()?;
+            let cfg = Config::load(&config_path)?;
+            let Some(t) = &cfg.telegram else {
+                println!(
+                    "no [telegram] in {}; nothing to import",
+                    config_path.display()
+                );
+                return Ok(());
+            };
+            let db_path = db::default_path()?;
+            if *dry_run {
+                // Read only: no migration, no key file, no write.
+                let conn = rusqlite::Connection::open_with_flags(
+                    &db_path,
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .with_context(|| format!("open {} read-only", db_path.display()))?;
+                let plan = crate::channels::import_plan(&conn, t)?;
+                print!("{}", plan.render());
+                println!("dry run: nothing changed ({})", db_path.display());
+            } else {
+                let mut conn = db::open(&db_path)?;
+                let key = crate::channels::Key::load_or_create(&crate::channels::Key::path_for(
+                    &db_path,
+                ))?;
+                let plan = crate::channels::import(&mut conn, &key, t, &db::Actor::new("import"))?;
+                print!("{}", plan.render());
+                println!(
+                    "imported {} bot(s); a running server starts them at its next start",
+                    plan.importing().count()
+                );
+            }
+        }
+        Cmd::Server {
+            listen,
+            no_auth,
+            command: None,
+        } => {
             let config_path = config::default_path()?;
             let cfg = Config::load(&config_path)?;
             let stop = Arc::new(AtomicBool::new(false));

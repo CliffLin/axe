@@ -67,10 +67,9 @@ A rename is refused while the bot has a live run (its `AXE_BOT` would be
 stale): stop it or let the run end first. A name in use is refused, and so is
 a former name of another bot: an old name stays reserved and resolves to the
 renamed bot in two places only. `axe bot show OLD` fails with "renamed to
-NEW". The server config's names (`[[telegram.bot]] name`, `ops_bot`)
-still bind to the renamed bot, on the live gateway at once and
-after a restart, so a rename needs no config, Secret or schema change; the
-config may be updated to NEW at leisure. `[housekeeping.alert] bot` in the
+NEW". A Telegram channel belongs to the bot's row (`channels.bot_id`), so it
+follows the rename on the live gateway at once; a `[[telegram.bot]] name`
+not imported yet still binds through the old name (`bot::bound_name`). `[housekeeping.alert] bot` in the
 node config is not resolved and must be edited by hand.
 
 On the node host a bot's folders (run folder `bot-<home>`, its
@@ -253,7 +252,7 @@ commands. `/node` is the node's latest sample, the same for every bot
 (`owner_views::node`): only the machine (CPU, memory and disk as
 budget-style bars, runs by kind, one versions line; no quote block). Which bot runs and its services
 and schedules stay in that bot's `/status`, so the two never repeat.
-`/web` replies in the owner's private chat with a one-time web login link, only with `[telegram] web_login = true` (off by default, for Telegram-only installs; `Gateway::web_reply` in `telegram.rs`, the key in `config.rs`). The same key gates every other portal link Telegram shows (view links, board goal and task links, a form's task): `Gateway::new` drops the public URL when it is off.
+`/web` replies in the owner's private chat with a one-time web login link, only with the channel option `web_links` on (off by default, for Telegram-only installs; `Gateway::web_reply` in `telegram.rs`, the option in `channels.rs`). The same option gates every other portal link Telegram shows (view links, board goal and task links, a form's task): `Gateway::start_channel` drops the public URL when it is off.
 A status line next to `typing` is the only waking/working UX (task 2528,
 store doc `harvis/research/20261203-telegram-rich-entities.md`; always on
 since task 2587, owner msg #7108: the `thinking_status` flag and the 👀 ack
@@ -261,8 +260,8 @@ reaction are gone, the key still loads and is ignored, `Telegram::warnings`
 in `config.rs`). In a private chat it is one silent bot message (owner
 msgs #6913-#6931: one word, no phases; the word changes at random every
 8 s, Claude CLI style; `THINKING_WORDS`), sent when the run woken there
-starts (owner msg #8325) and edited in place. With `[telegram]
-thinking_activity` the live run's `current_activity` (the portal's line)
+starts (owner msg #8325) and edited in place. With the channel option
+`thinking_activity` the live run's `current_activity` (the portal's line)
 follows as a second `<i>ACTIVITY</i>` line, cut to 60 characters
 (`thinking_line`), and a braille spinner leads the word (`⠋ WORD`,
 `SPINNER`; owner msg #6961): one frame per second at most

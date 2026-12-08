@@ -123,7 +123,9 @@ axe task list --all   # the bot's task, done within a minute
 ```
 
 A task that names a repo needs it registered first (see Next). Telegram is
-the bot's usual interface: [Bot](../primitives/bot.md) and
+the bot's usual interface: connect it with a BotFather token and a one-tap
+pairing (`axe bot channel telegram connect ops`, [Telegram](../guides/telegram.md));
+see also [Bot](../primitives/bot.md) and
 [Runtimes from Telegram](../guides/runtimes-from-telegram.md).
 
 ## Next

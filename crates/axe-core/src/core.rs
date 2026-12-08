@@ -139,6 +139,63 @@ pub trait Axe: Send + Sync + 'static {
     fn message(&self, bot: &str, id: i64) -> Result<StoredMessage> {
         channel::get_message(&self.db(), bot, id)
     }
+    /// The instance owner's Telegram user id (`owner_identities`), if set.
+    fn telegram_owner(&self) -> Result<Option<i64>> {
+        crate::channels::telegram_owner(&self.db())
+    }
+    /// Whether channel `id` has an open pairing code.
+    fn channel_pairing_open(&self, id: i64) -> Result<bool> {
+        crate::channels::pairing_open(&self.db(), id, now())
+    }
+    /// Redeems a `/start <code>` that Telegram user `from` sent to channel
+    /// `id` in its private chat `chat` (`channels::pair`).
+    fn channel_pair(
+        &self,
+        id: i64,
+        code: &str,
+        from: i64,
+        display: Option<&str>,
+        chat: i64,
+    ) -> Result<crate::channels::Paired> {
+        let r = crate::channels::pair(&mut self.db(), id, code, from, display, chat, now())?;
+        self.changed();
+        Ok(r)
+    }
+    /// Channel `id`'s poller reports: its token works (`Ok` with the bot's
+    /// id and handle from `getMe`) or the channel fails (`Err`: state
+    /// `error` with that message, and an `error` event).
+    fn channel_report(
+        &self,
+        id: i64,
+        report: std::result::Result<(String, Option<String>), String>,
+    ) -> Result<()> {
+        {
+            let conn = self.db();
+            match &report {
+                Ok((external, username)) => {
+                    if let Some(other) =
+                        crate::channels::by_external(&conn, crate::channels::TELEGRAM, external)?
+                            .filter(|o| *o != id)
+                    {
+                        anyhow::bail!("Telegram bot {external} is bound to channel {other}");
+                    }
+                    crate::channels::mark_ok(&conn, id, external, username.as_deref())?;
+                }
+                Err(e) => {
+                    crate::channels::set_state(&conn, id, crate::channels::ERROR, Some(e))?;
+                    crate::channels::event(
+                        &conn,
+                        Some(id),
+                        "error",
+                        &Actor::new("telegram"),
+                        &serde_json::json!({ "error": e }),
+                    )?;
+                }
+            }
+        }
+        self.changed();
+        Ok(())
+    }
     /// The stored message for Telegram message `tg_msg` in `chat`, if any.
     fn message_at(&self, bot: &str, chat: i64, tg_msg: i64) -> Result<Option<StoredMessage>> {
         let conn = self.db();

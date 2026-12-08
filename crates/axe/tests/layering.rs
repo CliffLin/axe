@@ -224,6 +224,26 @@ const CLI_ALLOWLIST: &[(&str, &str, &str)] = &[
     ),
     ("run_cmd", "let cfg = Config::load(&cfg_path)?;", "config"),
     (
+        "run_cmd",
+        "let cfg = Config::load(&config_path)?;",
+        "server import-channels: runs on the server host",
+    ),
+    (
+        "run_cmd",
+        "let conn = rusqlite::Connection::open_with_flags(",
+        "server import-channels --dry-run: read-only, on the server host",
+    ),
+    (
+        "run_cmd",
+        "rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,",
+        "server import-channels --dry-run: read-only, on the server host",
+    ),
+    (
+        "run_cmd",
+        "let mut conn = db::open(&db_path)?;",
+        "server import-channels: the server's own import, on its host",
+    ),
+    (
         "run_mono",
         "let mut cfg = Config::load(&config_path)?;",
         "mono: server and node on this host",
@@ -401,7 +421,6 @@ const TWINS: &[(&str, &str)] = &[
 const CHANNEL_ONLY: &[&str] = &[
     // Messages and their flags.
     "bot_id",
-    "bound_name",
     "message",
     "message_at",
     "record_message",
@@ -419,6 +438,10 @@ const CHANNEL_ONLY: &[&str] = &[
     "bot_event",
     "attention_since",
     "bot_timezone",
+    // The channel's own state: owner pairing and its poller's health.
+    "channel_pair",
+    "channel_pairing_open",
+    "channel_report",
     // Cards and voice acks.
     "card_needs",
     "claim_close",
