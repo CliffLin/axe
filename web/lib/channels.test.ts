@@ -45,6 +45,8 @@ describe("channels", () => {
   it("counts down a pairing link", () => {
     const now = Date.parse("2026-12-08T10:00:00Z");
     expect(timeLeft("2026-12-08T10:10:00Z", now)).toBe("10 min");
+    expect(timeLeft("2026-12-08T10:10:00.400Z", now)).toBe("10 min");
+    expect(timeLeft("2026-12-08T10:01:10Z", now)).toBe("1 min");
     expect(timeLeft("2026-12-08T10:00:30Z", now)).toBe("under a minute");
     expect(timeLeft("2026-12-08T09:59:00Z", now)).toBe("expired");
     expect(timeLeft(undefined, now)).toBeNull();

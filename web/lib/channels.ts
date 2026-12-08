@@ -84,8 +84,8 @@ export function timeLeft(expiresAt: string | undefined, now: number): string | n
   const ms = Date.parse(expiresAt) - now;
   if (Number.isNaN(ms)) return null;
   if (ms <= 0) return "expired";
-  const min = Math.ceil(ms / 60000);
-  return min <= 1 ? "under a minute" : `${min} min`;
+  if (ms < 60000) return "under a minute";
+  return `${Math.round(ms / 60000)} min`;
 }
 
 /** A Telegram bot token's shape (`channels::check_token`): `123456789:AA…`. */

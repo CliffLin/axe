@@ -686,6 +686,10 @@ fn pairing_rejects_a_second_owner_expired_and_guessed_codes() {
     rig.stub
         .push(AUX, text_msg(21, OWNER, OWNER, &format!("/start {code}")));
     rig.wait_state("aux", "active");
+    // The reply follows the state change.
+    wait_for("connected reply", 10, || {
+        !rig.stub.sent(AUX, OWNER).is_empty()
+    });
     assert_eq!(rig.stub.sent(AUX, OWNER), vec!["Connected to axe bot aux."]);
 
     // The escape hatch cannot name another owner; resetting the owner can.

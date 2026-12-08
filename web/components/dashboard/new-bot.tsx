@@ -80,7 +80,7 @@ export function NewBot({
         {choices && !ready && (
           <Alert>
             {choices.length
-              ? "No runtime is logged in yet: the bot waits until one is."
+              ? "No runtime is ready yet: the bot waits until one is."
               : "No runtime yet: a bot needs one to run."}{" "}
             <Button variant="link" onClick={onOpenRuntimes}>
               Connect a runtime

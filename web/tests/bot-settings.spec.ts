@@ -296,7 +296,7 @@ test("new bot with no runtime ready links to Runtimes", async ({ page }) => {
   await page.goto("/bots?server=http://axe.test");
   await page.getByRole("region", { name: "Bots", exact: true }).getByRole("button", { name: "New bot" }).click();
   const dialog = page.getByRole("region", { name: "New bot" });
-  await expect(dialog.getByRole("alert")).toContainText("No runtime is logged in yet");
+  await expect(dialog.getByRole("alert")).toContainText("No runtime is ready yet");
   // A not-ready runtime can still be chosen; the bot waits for its login.
   await choose(dialog.getByLabel("Runtime"), "codex-1");
   await expect(dialog.getByLabel("Runtime")).toContainText("Codex 1 (not ready)");

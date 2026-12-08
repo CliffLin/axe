@@ -15,7 +15,7 @@ Sign in once per browser with `axe web login-link`.
 On **Bots**, press **New bot** (`components/dashboard/new-bot.tsx`): a
 name (lowercase letters, digits and `-`), a project and a runtime, and
 optionally an identity. The runtime list is the node's runtimes, the first
-logged-in one chosen; with none logged in, the dialog says so and links to
+ready one chosen; with none ready, the dialog says so and links to
 **Runtimes** ([Runtimes from the portal](runtimes-from-the-portal.md)). A bot
 on a runtime that is not logged in yet waits for it. The new bot wakes once
 and opens on its **Settings** tab.
