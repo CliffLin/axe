@@ -198,7 +198,19 @@ impl Key {
         }
         let mut k = [0u8; 32];
         random(&mut k);
-        crate::sealed::write_private_file(path, format!("{}\n", B64.encode(k)).as_bytes())?;
+        // Only the file is private: the state dir may belong to someone
+        // else (a volume root), so it is created when missing, never chmod'ed.
+        if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+            if !dir.exists() {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(dir)
+                    .with_context(|| format!("create {}", dir.display()))?;
+            }
+        }
+        crate::sealed::write_private(path, format!("{}\n", B64.encode(k)).as_bytes())?;
         Ok(Key(k))
     }
 
@@ -995,6 +1007,30 @@ mod tests {
         let other = Key::load_or_create(&path).unwrap();
         let e = other.open(7, &sealed).unwrap_err().to_string();
         assert!(e.contains("replace token"), "{e}");
+    }
+
+    #[test]
+    fn the_key_leaves_an_existing_state_dir_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("data");
+        std::fs::create_dir(&state).unwrap();
+        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o777)).unwrap();
+        Key::load_or_create(&state.join(KEY_FILE)).unwrap();
+        let mode = std::fs::metadata(&state).unwrap().permissions().mode() & 0o777;
+        assert_eq!(
+            mode, 0o777,
+            "a volume root's mode is not the key's business"
+        );
+        let key = std::fs::metadata(state.join(KEY_FILE))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(key, 0o600);
+        // A missing state dir is made, private.
+        let fresh = dir.path().join("new/state");
+        Key::load_or_create(&fresh.join(KEY_FILE)).unwrap();
+        assert!(fresh.join(KEY_FILE).exists());
     }
 
     #[test]
