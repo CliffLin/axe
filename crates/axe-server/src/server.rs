@@ -6299,6 +6299,14 @@ mod tests {
             ("POST", "/api/runtimes/claude-1/retry"),
             ("DELETE", "/api/runtimes/claude-1"),
             ("POST", "/api/forms/abc/submit"),
+            // Bots and their channels, the owner reset (task 2995).
+            ("POST", "/api/bots"),
+            ("PATCH", "/api/bots/cos"),
+            ("PUT", "/api/bots/cos/channels/telegram"),
+            ("PATCH", "/api/bots/cos/channels/telegram"),
+            ("POST", "/api/bots/cos/channels/telegram/pair"),
+            ("DELETE", "/api/bots/cos/channels/telegram"),
+            ("DELETE", "/api/owner/identities/telegram"),
         ] {
             assert!(portal_write(&req(m, p)), "{m} {p}");
         }
@@ -6310,8 +6318,16 @@ mod tests {
             ("DELETE", "/api/runtimes"),
             ("POST", "/api/forms"),
             ("POST", "/api/tasks"),
-            ("PATCH", "/api/bots/cos"),
             ("POST", "/api/dispatcher/runtime-alert"),
+            ("DELETE", "/api/bots/cos"),
+            ("POST", "/api/bots/cos/rename"),
+            ("POST", "/api/bots/cos/pause"),
+            ("POST", "/api/bots/cos/wakes"),
+            ("PUT", "/api/bots/cos/notes"),
+            ("POST", "/api/bots/cos/tg/send"),
+            ("POST", "/api/bots/cos/channels/telegram"),
+            ("GET", "/api/bots/cos/channels/telegram/events"),
+            ("POST", "/api/owner/identities/telegram"),
         ] {
             assert!(!portal_write(&req(m, p)), "{m} {p}");
         }
