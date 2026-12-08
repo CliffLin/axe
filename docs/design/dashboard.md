@@ -83,6 +83,11 @@ check, retry, remove; store doc
 the Bots view creates bots and a bot's Settings tab edits its basics and
 manages its Telegram channel, and Settings resets the owner (§3.4.1,
 §3.4.8, task 2995).
+Progressive setup (§3.6, task 2996) adds no wizard: a start panel by goal
+on the first visit (its dismissal is the one write), reopened from the nav,
+and prompts where something is missing (a pending task or a routine with
+no ready runtime, New bot's inline runtime step, a bot with no channel),
+all from `GET /api/setup`.
 The browser keeps no token: a read session may make only the control-plane
 owner writes on the server's allowlist, from the server's own pages
 (`portal_write` and `same_origin` in `crates/axe-server/src/server.rs`);

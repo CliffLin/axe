@@ -387,6 +387,17 @@ impl Rig {
     }
 }
 
+/// Step `id` of `GET /api/setup` (progressive setup, task 2996).
+fn setup_step(rig: &Rig, id: &str) -> Value {
+    rig.srv().get("/api/setup")["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["id"] == id)
+        .cloned()
+        .unwrap()
+}
+
 fn base_config(dir: &Path) -> String {
     format!(
         "workspace_root = \"{}\"\nlog_dir = \"{}\"\n",
@@ -444,6 +455,10 @@ fn connect_pair_disable_enable_rotate_delete_without_restart() {
     assert!(out.contains("pairing"), "{out}");
     let code = pair_code(&out, "cos_bot");
     let c = rig.wait_state("cos", "pairing");
+    // Progressive setup (task 2996): pairing is still to do.
+    let ch = setup_step(&rig, "channel");
+    assert_eq!(ch["state"], "todo", "{ch}");
+    assert!(ch["detail"].as_str().unwrap().contains("/start"), "{ch}");
     assert_eq!(c["username"], "cos_bot");
     assert_eq!(c["external_id"], "999");
     assert_eq!(c["owner_paired"], false);
@@ -846,6 +861,16 @@ fn lost_key_file_turns_channels_error_and_server_still_starts() {
         c["last_error"].as_str().unwrap().contains("replace token"),
         "{c}"
     );
+    // Progressive setup (task 2996): a channel in error needs attention.
+    let ch = setup_step(&rig, "channel");
+    assert_eq!(ch["state"], "attention", "{ch}");
+    assert!(
+        ch["detail"]
+            .as_str()
+            .unwrap()
+            .starts_with("cos (@cos_bot): "),
+        "{ch}"
+    );
     assert_eq!(c["running"], false);
     // The server serves; replacing the token recovers the channel.
     rig.ch_ok(&[
@@ -855,6 +880,7 @@ fn lost_key_file_turns_channels_error_and_server_still_starts() {
         rig.token_file(COS).to_str().unwrap(),
     ]);
     rig.wait_state("cos", "active");
+    assert_eq!(setup_step(&rig, "channel")["state"], "done");
     rig.stub
         .push(COS, text_msg(1, OWNER, OWNER, "after key loss"));
     wait_for("message", 10, || {

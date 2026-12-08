@@ -140,6 +140,9 @@ struct State {
     refs: crate::blob_refs::Cache,
     /// Sealed forms; open ones kept in `forms.json` next to the db (`form.rs`).
     forms: form::Forms,
+    /// What the owner dismissed of the progressive setup (`setup.json` next
+    /// to the db, `setup.rs`).
+    setup: crate::setup::Dismissals,
     /// Open web login codes (`login.rs`).
     logins: crate::login::Codes,
     /// Tunnels are on: `[server] domain` is set and `[tunnels] enabled` is
@@ -428,6 +431,42 @@ fn runtimes_view(st: &State) -> serde_json::Value {
     v
 }
 
+/// `GET /api/setup`: the progressive-setup checklist (`setup::readiness`)
+/// from the node's link and last report, the bots and their channels.
+fn setup_view(st: &State) -> Result<crate::setup::Setup> {
+    let admission = st.admission();
+    let report_age = admission["report_age_seconds"].as_u64();
+    let fresh = report_age.is_some_and(|a| a <= crate::admission::REPORT_STALE.as_secs());
+    let connected = st.relay.lock().unwrap_or_else(|e| e.into_inner()).is_some();
+    let (ever, bots, channels) = {
+        let conn = st.conn();
+        let ever = crate::remote::lease(&conn)?.is_some();
+        let bots = crate::bot::list(&conn)?;
+        let channels = crate::channels::list(&conn)?;
+        (ever, bots, channels)
+    };
+    // Online once it has reported (its runtimes come with the report); a
+    // node that connected and has not reported yet is still starting.
+    let inputs = crate::setup::Inputs {
+        node: crate::setup::NodeSeen {
+            online: fresh,
+            ever: ever || connected || report_age.is_some(),
+            report_age,
+            starting: connected && !fresh,
+        },
+        runtimes: crate::runtime::view(&admission)["runtimes"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default(),
+        bots: bots.into_iter().map(|b| b.name).collect(),
+        channels: channels
+            .into_iter()
+            .map(|c| (c.bot, c.state, c.username, c.last_error))
+            .collect(),
+    };
+    Ok(crate::setup::readiness(&inputs, st.setup.list()))
+}
+
 /// Adds `logins` to each runtime of a view: the methods
 /// `POST /api/runtimes/<name>/login` takes for it (`{method, label}`, the
 /// harness's table), none for a harness that logs in per provider.
@@ -574,6 +613,7 @@ pub fn run(opts: Options, cfg: Config, stop: Arc<AtomicBool>) -> Result<()> {
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join("forms.json");
+    let setup_path = crate::setup::Dismissals::path_for(&opts.db_path);
     let state = Arc::new(State {
         metrics: crate::metrics::Metrics::new(&cfg.metrics.projects),
         cfg: cfg.clone(),
@@ -602,6 +642,7 @@ pub fn run(opts: Options, cfg: Config, stop: Arc<AtomicBool>) -> Result<()> {
         docs,
         refs: crate::blob_refs::Cache::default(),
         forms: form::Forms::open(forms_path, remote::epoch()),
+        setup: crate::setup::Dismissals::open(setup_path),
         logins: crate::login::Codes::default(),
         tunnels_on: cfg.tunnels_enabled(),
         tunnel_codes: crate::login::Codes::default(),
@@ -909,9 +950,9 @@ fn store_read(req: &Request) -> bool {
 /// pin's buttons do; task 2044) and runtime management (add, install, log
 /// in, check, retry, remove, and the sealed reply to a login form; task
 /// 2993), bot creation and edits, each bot's channels (connect, change,
-/// re-pair, disconnect) and the owner identity reset (task 2995). Later
-/// control-plane routes (setup dismissals) join this list. Nothing else a
-/// session sends writes.
+/// re-pair, disconnect), the owner identity reset (task 2995) and the
+/// setup dismissals (the start panel, task 2996). Nothing else a session
+/// sends writes.
 fn portal_write(req: &Request) -> bool {
     let p: Vec<&str> = req.path.iter().map(String::as_str).collect();
     matches!(
@@ -930,6 +971,7 @@ fn portal_write(req: &Request) -> bool {
                 | ["api", "forms", _, "submit"]
                 | ["api", "bots"]
                 | ["api", "bots", _, "channels", _, "pair"]
+                | ["api", "setup", "dismissals"]
         ) | (
             "PATCH",
             ["api", "bots", _] | ["api", "bots", _, "channels", _]
@@ -939,6 +981,7 @@ fn portal_write(req: &Request) -> bool {
                 ["api", "runtimes", _]
                     | ["api", "bots", _, "channels", _]
                     | ["api", "owner", "identities", _]
+                    | ["api", "setup", "dismissals", _]
             )
     )
 }
@@ -3286,6 +3329,23 @@ fn route(st: &State, req: &Request) -> Result<Response> {
             .map_err(|e| HttpError(400, format!("{e:#}")))?,
         ),
         ("GET", ["api", "runtimes"]) => ok(200, &runtimes_view(st)),
+        ("GET", ["api", "setup"]) => ok(200, &setup_view(st)?),
+        ("POST", ["api", "setup", "dismissals"]) => {
+            let b: serde_json::Value = req.json()?;
+            let id = b["id"]
+                .as_str()
+                .ok_or_else(|| HttpError(400, "id is required".into()))?;
+            st.setup
+                .set(id, true)
+                .map_err(|e| HttpError(400, format!("{e:#}")))?;
+            ok(200, &setup_view(st)?)
+        }
+        ("DELETE", ["api", "setup", "dismissals", id]) => {
+            st.setup
+                .set(id, false)
+                .map_err(|e| HttpError(400, format!("{e:#}")))?;
+            ok(200, &setup_view(st)?)
+        }
         // What runs where (`routing::Routing`), the data of Telegram's
         // read-only Routing view.
         ("GET", ["api", "routing"]) => {
@@ -6307,6 +6367,9 @@ mod tests {
             ("POST", "/api/bots/cos/channels/telegram/pair"),
             ("DELETE", "/api/bots/cos/channels/telegram"),
             ("DELETE", "/api/owner/identities/telegram"),
+            // Setup dismissals (task 2996).
+            ("POST", "/api/setup/dismissals"),
+            ("DELETE", "/api/setup/dismissals/start_panel"),
         ] {
             assert!(portal_write(&req(m, p)), "{m} {p}");
         }
@@ -6328,6 +6391,8 @@ mod tests {
             ("POST", "/api/bots/cos/channels/telegram"),
             ("GET", "/api/bots/cos/channels/telegram/events"),
             ("POST", "/api/owner/identities/telegram"),
+            ("PUT", "/api/setup"),
+            ("DELETE", "/api/setup/dismissals"),
         ] {
             assert!(!portal_write(&req(m, p)), "{m} {p}");
         }

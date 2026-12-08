@@ -51,6 +51,8 @@ import {
 import { Node } from "../components/dashboard/node";
 import { Runtimes } from "../components/dashboard/runtimes";
 import { Settings } from "../components/dashboard/settings";
+import { SetupPrompt, StartPanel } from "../components/dashboard/start-panel";
+import { runtimeMissing, runtimeWaitAction, runtimeWaitText, startPanelDismissed, useSetup } from "../lib/setup";
 import { ServiceList, ServicePane, useServices } from "../components/dashboard/services";
 import { serviceStates } from "../lib/services";
 import { Cost } from "../components/dashboard/cost";
@@ -99,6 +101,8 @@ const host = (base: string) => {
 };
 const labels = ["Tasks", "Routines", "Services", "Bots", "Goals", "Store", "Stats", "Cost", "Attention", "Node", "Runtimes", "Settings"];
 // Views that never read the full task list.
+/** sessionStorage key: the start panel was closed in this tab. */
+const START_CLOSED = "axe.startPanel.closed";
 const tasklessViews = ["store", "cost", "attention", "node", "runtimes", "settings"];
 
 // The browser tab names the open item, else the current view, e.g.
@@ -453,6 +457,18 @@ export default function Dashboard() {
   const routines = useRoutines(base, view === "routines");
   const services = useServices(base, view === "services");
   const bots = useBots(base, view === "bots", revision);
+  // Progressive setup (task 2996): the start panel shows by itself until
+  // dismissed (`null`: follow that), and "Get started" opens it again.
+  const setup = useSetup(base, revision);
+  // Closed in this tab: it stays closed across reloads until dismissed.
+  const [startOpen, setStartOpen] = useState<boolean | null>(() =>
+    typeof sessionStorage !== "undefined" && sessionStorage.getItem(START_CLOSED) ? false : null,
+  );
+  const showStart =
+    !!setup.value && (startOpen ?? !startPanelDismissed(setup.value));
+  const waiting = runtimeMissing(setup.value);
+  const openRuntimes = () =>
+    update({ view: waiting?.state === "blocked" ? "node" : "runtimes", task: null, routine: null, bot: null });
   const goals = useGoals(base, view === "goals", revision);
   // Closing returns focus to the item's row when focus was in the pane (or
   // nowhere), before the pane unmounts.
@@ -648,6 +664,25 @@ export default function Dashboard() {
           onOpen={update}
         />
       )}
+      {showStart && setup.value && (
+        <StartPanel
+          base={base}
+          setup={setup.value}
+          onOpen={(v) => {
+            setStartOpen(false);
+            update({ view: v, task: null, routine: null, service: null, bot: null, goal: null });
+          }}
+          onClose={() => {
+            setStartOpen(false);
+            try {
+              sessionStorage.setItem(START_CLOSED, "1");
+            } catch {
+              /* Storage off: closed until the next load. */
+            }
+          }}
+          onChanged={setup.refresh}
+        />
+      )}
       <aside id="app-nav" className={styles.nav} inert={overlay}>
         <div className={styles.brandRow}>
           <div className={styles.brand}>
@@ -698,6 +733,18 @@ export default function Dashboard() {
             </Button>
           ))}
         </nav>
+        <Button
+          variant="nav"
+          title="Get started: what to set up for what you want"
+          aria-expanded={showStart}
+          aria-label="Get started"
+          onClick={() => setStartOpen(!showStart)}
+        >
+          <span className={styles.navLabel}>Get started</span>
+          <span aria-hidden className={styles.navGlyph}>
+            ?
+          </span>
+        </Button>
         <footer className={styles.navFoot}>
           {/* One status row (connection, then refresh and the theme icon
               toggle), and one muted line for the server. */}
@@ -901,6 +948,12 @@ export default function Dashboard() {
                 onOpenRuntimes={() => update({ view: "runtimes", bot: null, task: null })}
               />
             ) : view === "routines" ? (
+              <>
+              {waiting && (
+                <SetupPrompt action={runtimeWaitAction(waiting)} onAction={openRuntimes}>
+                  No runtime can run yet: routines still fire on time and their tasks wait until a runtime is connected.
+                </SetupPrompt>
+              )}
               <RoutineList
                 state={routines}
                 params={p}
@@ -909,6 +962,7 @@ export default function Dashboard() {
                 onOpenServices={() => update({ view: "services", routine: null, task: null, tab: null })}
                 onClearFilters={clearFilters}
               />
+              </>
             ) : view === "services" ? (
               <ServiceList
                 state={services}
@@ -958,6 +1012,13 @@ export default function Dashboard() {
               />
             ) : (
               <Panel aria-label="Tasks">
+                {waiting && data.tasks.some((t) => t.state === "pending") && (
+                  <SetupPrompt action={runtimeWaitAction(waiting)} onAction={openRuntimes}>
+                    {waiting.state === "attention"
+                      ? `Pending tasks wait: ${waiting.detail || "the runtime needs attention"}.`
+                      : "Pending tasks are waiting for a runtime."}
+                  </SetupPrompt>
+                )}
                 <Table>
                   <thead>
                     <tr>
@@ -1104,6 +1165,7 @@ export default function Dashboard() {
               params={p}
               revision={revision}
               now={now}
+              telegram={bots.bots ? (bots.bots.find((b) => b.name === itemKey)?.telegram ?? null) : undefined}
               onClose={closeItem}
               onChange={(patch) => update(patch)}
               onWatch={(id) => update({ botrun: String(id) })}
@@ -1217,6 +1279,11 @@ export default function Dashboard() {
                 <Skeleton label="Loading task…" lines={8} />
               ) : (
                 <>
+                  {waiting && activeDetail.task.state === "pending" && (
+                    <SetupPrompt action={runtimeWaitAction(waiting)} onAction={openRuntimes}>
+                      {runtimeWaitText(waiting)}
+                    </SetupPrompt>
+                  )}
                   <Facts
                     items={[
                       { label: "Project", value: activeDetail.task.project },

@@ -45,6 +45,12 @@ the node together and stops both on Ctrl-C:
 axe mono      # portal at http://127.0.0.1:8790, database in ~/.local/share/axe/axe.db
 ```
 
+Once its node is online it prints the setup checklist: what is done and
+what each next step (a runtime, a bot, Telegram) unlocks. `axe setup`
+prints it again any time, and the portal opens with the same list by goal
+([What to set up next](../guides/progressive-setup.md)). Nothing on it is
+required for the steps below.
+
 On a loopback address there is no sign-in and no token: the portal and the
 API are open to anyone on this machine. `axe mono --auth` requires a sign-in
 anyway (it writes `~/.config/axe/token` if missing and prints a one-time

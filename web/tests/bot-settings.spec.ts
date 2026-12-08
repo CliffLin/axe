@@ -291,16 +291,21 @@ for (const [theme, width] of [
   });
 }
 
-test("new bot with no runtime ready links to Runtimes", async ({ page }) => {
+test("new bot with no runtime ready has the runtime step inline", async ({ page }) => {
   await mockSettings(page, { runtimesReady: false });
   await page.goto("/bots?server=http://axe.test");
   await page.getByRole("region", { name: "Bots", exact: true }).getByRole("button", { name: "New bot" }).click();
   const dialog = page.getByRole("region", { name: "New bot" });
   await expect(dialog.getByRole("alert")).toContainText("No runtime is ready yet");
   // A not-ready runtime can still be chosen; the bot waits for its login.
-  await choose(dialog.getByLabel("Runtime"), "codex-1");
-  await expect(dialog.getByLabel("Runtime")).toContainText("Codex 1 (not ready)");
-  await dialog.getByRole("button", { name: "Connect a runtime" }).click();
+  await choose(dialog.getByLabel("Runtime", { exact: true }), "codex-1");
+  await expect(dialog.getByLabel("Runtime", { exact: true })).toContainText("Codex 1 (not ready)");
+  // The runtime step is inline (progressive setup, task 2996): the same
+  // add and log-in actions as the Runtimes view.
+  const step = dialog.getByRole("region", { name: "Connect a runtime" });
+  await expect(step.getByRole("button", { name: /^Add Claude/ })).toBeVisible();
+  await expect(step.locator("[data-runtime=codex-1]")).toContainText("needs login");
+  await step.getByRole("button", { name: "Open Runtimes" }).click();
   await expect(page).toHaveURL(/\/runtimes(\?|$)/);
   await expect(page.getByRole("heading", { name: "Runtimes", level: 1 })).toBeVisible();
 });

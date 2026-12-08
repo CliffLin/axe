@@ -186,6 +186,13 @@ fn start(st: &State, gw: &Arc<Gateway>, c: &Channel) {
             );
             drop(conn);
             changed(st);
+            // Once through any working channel (progressive setup's
+            // `attention`, task 2996); the portal shows it on the bot.
+            let _ = super::owner_alert(
+                st,
+                &c.bot,
+                &format!("Telegram channel of bot {} stopped: {msg}", c.bot),
+            );
         }
     }
 }
