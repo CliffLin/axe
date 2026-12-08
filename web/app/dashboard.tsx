@@ -49,6 +49,7 @@ import {
   useRoutines,
 } from "../components/dashboard/routines";
 import { Node } from "../components/dashboard/node";
+import { Runtimes } from "../components/dashboard/runtimes";
 import { ServiceList, ServicePane, useServices } from "../components/dashboard/services";
 import { serviceStates } from "../lib/services";
 import { Cost } from "../components/dashboard/cost";
@@ -95,16 +96,16 @@ const host = (base: string) => {
     return base;
   }
 };
-const labels = ["Tasks", "Routines", "Services", "Bots", "Goals", "Store", "Stats", "Cost", "Attention", "Node"];
+const labels = ["Tasks", "Routines", "Services", "Bots", "Goals", "Store", "Stats", "Cost", "Attention", "Node", "Runtimes"];
 // Views that never read the full task list.
-const tasklessViews = ["store", "cost", "attention", "node"];
+const tasklessViews = ["store", "cost", "attention", "node", "runtimes"];
 
 // The browser tab names the open item, else the current view, e.g.
 // "Axe OS · Cost" (lib/doc-title.ts); app/layout.tsx has the "Axe OS" fallback.
 function setTabTitle(view: string, item: string | null) {
   document.title = tabTitle(item || labels[views.indexOf(view)]);
 }
-const keys = ["t", "r", "n", "b", "o", "e", "s", "c", "a", "d"];
+const keys = ["t", "r", "n", "b", "o", "e", "s", "c", "a", "d", "u"];
 // The list views whose selected item opens in the item pane, by the URL
 // parameter that names it; the list row id is `<param>-<key>`.
 const itemParams: Record<string, string> = {
@@ -508,6 +509,7 @@ export default function Dashboard() {
           c: "cost",
           a: "attention",
           d: "node",
+          u: "runtimes",
           r: "routines",
           n: "services",
           b: "bots",
@@ -723,7 +725,7 @@ export default function Dashboard() {
             </span>
           </div>
           <span className={cx(styles.serverLine, styles.hideNarrow)} title={`server ${base}`}>
-            <span className={styles.mono}>{host(base)}</span> · Read-only
+            <span className={styles.mono}>{host(base)}</span>
           </span>
           {build && (
             <span
@@ -779,7 +781,7 @@ export default function Dashboard() {
             className={styles.listPane}
             aria-label="Task workspace"
           >
-            {view !== "stats" && view !== "cost" && view !== "attention" && view !== "store" && view !== "node" && (
+            {view !== "stats" && view !== "cost" && view !== "attention" && view !== "store" && view !== "node" && view !== "runtimes" && (
             <div className={styles.filters}>
               <Search
                 compact
@@ -925,6 +927,8 @@ export default function Dashboard() {
               <Attention base={base} params={p} onRange={(patch) => update(patch)} />
             ) : view === "node" ? (
               <Node base={base} params={p} onRange={(patch) => update(patch)} />
+            ) : view === "runtimes" ? (
+              <Runtimes base={base} />
             ) : !data ? (
               <Skeleton label="Loading tasks…" lines={6} />
             ) : view === "stats" ? (

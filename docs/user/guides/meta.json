@@ -3,6 +3,7 @@
   "pages": [
     "telegram",
     "runtimes-from-telegram",
+    "runtimes-from-the-portal",
     "working-locally",
     "development"
   ]
