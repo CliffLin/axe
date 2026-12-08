@@ -55,6 +55,8 @@ pub struct NodeSeen {
     pub ever: bool,
     /// Seconds since its last report, when one came since the server started.
     pub report_age: Option<u64>,
+    /// Linked to the server and not reported yet: starting.
+    pub starting: bool,
 }
 
 /// The state readiness is derived from.
@@ -118,6 +120,15 @@ pub fn readiness(inputs: &Inputs, dismissed: Vec<String>) -> Setup {
     // Node.
     let node = if inputs.node.online {
         step("node", DONE, "node online".into())
+    } else if inputs.node.starting {
+        Step {
+            unlocks: strs(&["run tasks", "services"]),
+            ..step(
+                "node",
+                TODO,
+                "node starting: waiting for its first report".into(),
+            )
+        }
     } else if inputs.node.ever {
         let detail = match inputs.node.report_age {
             Some(s) => format!("node offline: last report {s}s ago"),
@@ -359,6 +370,7 @@ mod tests {
             online: true,
             ever: true,
             report_age: Some(1),
+            starting: false,
         }
     }
 
@@ -484,6 +496,7 @@ mod tests {
                 online: false,
                 ever: true,
                 report_age: Some(400),
+                starting: false,
             },
             runtimes: vec![json!({"name":"claude-1","state":"ok","healthy":true})],
             ..Default::default()
@@ -494,6 +507,12 @@ mod tests {
         // The runtime's last known state stands; the node step says why
         // nothing runs.
         assert_eq!(state(&s, "runtime"), DONE);
+        // Linked again and not reported yet: starting, not broken.
+        let mut i = i;
+        i.node.starting = true;
+        let s = readiness(&i, vec![]);
+        assert_eq!(state(&s, "node"), TODO);
+        assert!(s.steps[0].detail.contains("starting"), "{s:?}");
     }
 
     #[test]

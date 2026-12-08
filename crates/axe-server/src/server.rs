@@ -445,11 +445,14 @@ fn setup_view(st: &State) -> Result<crate::setup::Setup> {
         let channels = crate::channels::list(&conn)?;
         (ever, bots, channels)
     };
+    // Online once it has reported (its runtimes come with the report); a
+    // node that connected and has not reported yet is still starting.
     let inputs = crate::setup::Inputs {
         node: crate::setup::NodeSeen {
-            online: connected || fresh,
-            ever: ever || report_age.is_some(),
+            online: fresh,
+            ever: ever || connected || report_age.is_some(),
             report_age,
+            starting: connected && !fresh,
         },
         runtimes: crate::runtime::view(&admission)["runtimes"]
             .as_array()

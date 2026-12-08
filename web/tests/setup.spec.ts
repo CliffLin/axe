@@ -111,3 +111,19 @@ test("routines say their tasks wait while no runtime is connected", async ({ pag
   await page.getByRole("button", { name: "Refresh now" }).click();
   await expect(page.getByTestId("setup-prompt")).toHaveCount(0);
 });
+
+test("closing the start panel keeps it closed in this tab until a new one", async ({ page, context }) => {
+  const st = await mockSetup(page);
+  await page.goto("/tasks?server=http://axe.test");
+  const panel = page.getByRole("dialog", { name: "What do you want axe for?" });
+  await panel.getByRole("button", { name: "Close" }).click();
+  await page.reload();
+  await expect(page.getByRole("region", { name: "Tasks" })).toBeVisible();
+  await expect(panel).toBeHidden();
+  expect(st.calls).toEqual([]);
+  // Not dismissed: a new tab shows it again.
+  const other = await context.newPage();
+  await mockSetup(other);
+  await other.goto("/tasks?server=http://axe.test");
+  await expect(other.getByRole("dialog", { name: "What do you want axe for?" })).toBeVisible();
+});

@@ -101,6 +101,8 @@ const host = (base: string) => {
 };
 const labels = ["Tasks", "Routines", "Services", "Bots", "Goals", "Store", "Stats", "Cost", "Attention", "Node", "Runtimes", "Settings"];
 // Views that never read the full task list.
+/** sessionStorage key: the start panel was closed in this tab. */
+const START_CLOSED = "axe.startPanel.closed";
 const tasklessViews = ["store", "cost", "attention", "node", "runtimes", "settings"];
 
 // The browser tab names the open item, else the current view, e.g.
@@ -458,7 +460,10 @@ export default function Dashboard() {
   // Progressive setup (task 2996): the start panel shows by itself until
   // dismissed (`null`: follow that), and "Get started" opens it again.
   const setup = useSetup(base, revision);
-  const [startOpen, setStartOpen] = useState<boolean | null>(null);
+  // Closed in this tab: it stays closed across reloads until dismissed.
+  const [startOpen, setStartOpen] = useState<boolean | null>(() =>
+    typeof sessionStorage !== "undefined" && sessionStorage.getItem(START_CLOSED) ? false : null,
+  );
   const showStart =
     !!setup.value && (startOpen ?? !startPanelDismissed(setup.value));
   const waiting = runtimeMissing(setup.value);
@@ -667,7 +672,14 @@ export default function Dashboard() {
             setStartOpen(false);
             update({ view: v, task: null, routine: null, service: null, bot: null, goal: null });
           }}
-          onClose={() => setStartOpen(false)}
+          onClose={() => {
+            setStartOpen(false);
+            try {
+              sessionStorage.setItem(START_CLOSED, "1");
+            } catch {
+              /* Storage off: closed until the next load. */
+            }
+          }}
           onChanged={setup.refresh}
         />
       )}
