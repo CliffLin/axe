@@ -1,9 +1,10 @@
 "use client";
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useLive } from "../../lib/live-load";
 import Markdown from "../../app/markdown";
 import {
   Alert,
+  Button,
   cx,
   DiffBlock,
   EmptyState,
@@ -47,6 +48,9 @@ import { budgetMeter, usd } from "../../lib/goals";
 import { BudgetBar } from "./budget-bar";
 import { Tunnels } from "./tunnels";
 import { Facts, ItemPane, ListEmpty, PaneSection, StateBadge } from "./side-pane";
+import { BotSettings } from "./bot-settings";
+import { NewBot } from "./new-bot";
+import { badgeText, stateLabel } from "../../lib/channels";
 import styles from "./bots.module.css";
 // Generic bot monitoring. Read-only
 // and metadata-only: wakes arrive redacted, activity carries no message text.
@@ -134,16 +138,23 @@ export function useBots(base: string, enabled: boolean, revision: number) {
   };
 }
 export function BotList({
+  base,
   state: { bots, admission, live, last, error },
   params,
   onOpen,
   onClearFilters,
+  onCreated,
+  onOpenRuntimes,
 }: {
+  base: string;
   state: BotListData;
   params: URLSearchParams;
   onOpen: (name: string, keyboard: boolean) => void;
   onClearFilters?: () => void;
+  onCreated: (name: string) => void;
+  onOpenRuntimes: () => void;
 }) {
+  const [adding, setAdding] = useState(false);
   const selected = params.get("bot");
   const q = (params.get("q") || "").toLowerCase();
   const filtered = bots?.filter(
@@ -151,10 +162,24 @@ export function BotList({
       (!params.get("project") || b.project === params.get("project")) &&
       `${b.name} ${b.project} ${b.agent}`.toLowerCase().includes(q),
   );
+  const projects = Array.from(new Set((bots ?? []).map((b) => b.project))).sort();
+  if (params.get("project")) projects.unshift(params.get("project")!);
   return (
     <div className={styles.stack}>
       {error && (
         <Alert>Unable to load bots: {error}. Retrying automatically.</Alert>
+      )}
+      {adding && (
+        <NewBot
+          base={base}
+          projects={Array.from(new Set(projects))}
+          onClose={() => setAdding(false)}
+          onCreated={(name) => {
+            setAdding(false);
+            onCreated(name);
+          }}
+          onOpenRuntimes={onOpenRuntimes}
+        />
       )}
       {!bots ? (
         <Skeleton label="Loading bots…" lines={4} />
@@ -163,7 +188,9 @@ export function BotList({
           <PanelHead
             label="Bots"
             meta={poolSummary(admission) || undefined}
-          />
+          >
+            {!adding && <Button onClick={() => setAdding(true)}>New bot</Button>}
+          </PanelHead>
           {botHold(admission) && (
             <Alert>New bot runs held at the resource floor: {botHold(admission)}</Alert>
           )}
@@ -212,6 +239,17 @@ export function BotList({
                       >
                         {b.project} · {b.agent}
                       </div>
+                      {b.telegram && (
+                        <div className={styles.line}>
+                          <span
+                            className={styles.channel}
+                            data-state={b.telegram.state}
+                            title={`Telegram ${stateLabel(b.telegram.state).text.toLowerCase()}${b.telegram.ops ? " · ops bot" : ""}`}
+                          >
+                            {badgeText(b.telegram)}
+                          </span>
+                        </div>
+                      )}
                     </Td>
                     <Td>
                       <Status bot={b} />
@@ -385,6 +423,14 @@ export function BotPane({
             <Events events={d.events} />
           ) : tab === "stats" ? (
             <BotStats detail={d} params={params} now={now} onChange={onChange} />
+          ) : tab === "settings" ? (
+            <BotSettings
+              base={base}
+              bot={d.bot}
+              revision={revision}
+              now={now}
+              onOpenRuntimes={() => onChange({ view: "runtimes", bot: null, task: null })}
+            />
           ) : (
             <>
               <Tunnels base={base} owner={`bot:${d.bot.name}`} now={now} />
