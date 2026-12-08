@@ -44,6 +44,14 @@ domain = "axe.example"
 # scheme = "https"
 ```
 
+`[server] no_auth = true` is `axe server --no-auth`: no bearer-token or
+sign-in check on the API and portal, reads and writes alike. Leave it off on
+any server others can reach; on a non-loopback listen address the server
+prints a loud warning. `axe mono` (server and node in one process) is
+no-auth by default on a loopback address and requires auth elsewhere;
+`axe mono --auth` and `--no-auth` override that (`--auth` also wins over
+`no_auth`).
+
 `[tunnels]` (server): [tunnels](../primitives/tunnel.md) live on
 `t-<id>{host_sep}D`, so they need `[server] domain`; with it they are on
 unless `enabled = false`, and without it they are always off (a
@@ -91,7 +99,7 @@ runtimes.
 | Database (server) | `~/.local/share/axe/axe.db` | `$AXE_DB` |
 | Bearer token | `~/.config/axe/token` | `$AXE_TOKEN_FILE`; clients also take `$AXE_TOKEN` |
 | Server address (clients) | `http://127.0.0.1:8790` | `$AXE_SERVER` |
-| Listen address | `127.0.0.1:8790` | `axe server --listen` |
+| Listen address | `127.0.0.1:8790` | `axe server --listen`, `axe mono --listen` |
 | Admission hold (node host) | `~/.local/state/axe/admission-hold.json` | `$AXE_ADMISSION_HOLD` |
 | Agent logs and node journal | `~/.local/state/axe/logs` | `log_dir` |
 | Harness CLIs the node installs ([Runtimes](../concepts/runtimes.md), Installed) | `~/.local/state/axe/clis` | `cli_dir`; `$AXE_CLI_DIR` wins |
