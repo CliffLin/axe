@@ -1,6 +1,7 @@
 {
   "title": "Guides",
   "pages": [
+    "progressive-setup",
     "telegram",
     "runtimes-from-telegram",
     "runtimes-from-the-portal",

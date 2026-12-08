@@ -129,7 +129,7 @@ export function StartPanel({
             Don&apos;t show again
           </Button>
         )}
-        <span className={styles.lede}>Get started in the nav opens this again; `axe setup` prints the same list.</span>
+        <span className={styles.lede}>Get started in the nav opens this again.</span>
       </div>
       {error && <Alert>{error}</Alert>}
     </section>
