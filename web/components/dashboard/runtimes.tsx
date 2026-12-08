@@ -320,7 +320,8 @@ export function Runtimes({ base }: { base: string }) {
                             if (login?.runtime.name === r.name) setLogin(null);
                             void act(`rm:${r.name}`, async () => {
                               const x = await write<{ note: string }>(base, "DELETE", `/api/runtimes/${r.name}`);
-                              return `Removed ${r.name}.${x.note ? ` ${x.note}` : ""}`;
+                              const why = x.note ? ` ${x.note[0].toUpperCase()}${x.note.slice(1)}.` : "";
+                              return `Removed ${r.name}.${why}`;
                             });
                           }}
                         >
