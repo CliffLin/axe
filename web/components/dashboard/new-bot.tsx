@@ -5,6 +5,7 @@ import { errorText, portalWrite } from "../../lib/portal-write";
 import { botNameProblem } from "../../lib/channels";
 import { display, type RuntimesView } from "../../lib/runtimes";
 import { Alert, Button, Input, Panel, PanelHead, Select } from "../ui";
+import { Runtimes } from "./runtimes";
 import styles from "./bot-settings.module.css";
 
 /** A runtime the dialog offers, and whether it can run now. */
@@ -12,8 +13,9 @@ type Choice = { name: string; ready: boolean };
 
 /**
  * The New Bot dialog (design §3.4.1, task 2995) over `POST /api/bots`: name,
- * project, runtime and an optional identity. With no runtime ready it points
- * to the Runtimes view (the inline step comes with progressive setup).
+ * project, runtime and an optional identity. With no runtime ready, the
+ * runtime step is inline (add, install, log in; design §3.6, task 2996), and
+ * the dialog picks the runtime up once it is ready.
  */
 export function NewBot({
   base,
@@ -37,17 +39,28 @@ export function NewBot({
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     const c = new AbortController();
-    getJson<RuntimesView>(`${base}/api/runtimes`, { signal: c.signal })
-      .then((v) => {
-        const list = (v.runtimes ?? []).map((r) => ({
-          name: r.name,
-          ready: !r.pending && (r.healthy ?? r.state === "ok"),
-        }));
-        setChoices(list);
-        setAgent((a) => a || (list.find((r) => r.ready) ?? list[0])?.name || "");
-      })
-      .catch(() => setChoices([]));
-    return () => c.abort();
+    const load = () =>
+      getJson<RuntimesView>(`${base}/api/runtimes`, { signal: c.signal })
+        .then((v) => {
+          const list = (v.runtimes ?? [])
+            .filter((r) => !r.pending)
+            .map((r) => ({ name: r.name, ready: r.healthy ?? r.state === "ok" }));
+          setChoices(list);
+          // The first ready runtime, until the owner picks one.
+          setAgent((a) => {
+            const picked = list.find((r) => r.name === a);
+            if (picked?.ready) return a;
+            return (list.find((r) => r.ready) ?? picked ?? list[0])?.name || "";
+          });
+        })
+        .catch(() => setChoices((x) => x ?? []));
+    void load();
+    // The inline runtime step finishes on the node: read again until ready.
+    const timer = setInterval(load, 5000);
+    return () => {
+      c.abort();
+      clearInterval(timer);
+    };
   }, [base]);
   const problem = name ? botNameProblem(name) : null;
   const ready = !!choices?.some((r) => r.ready);
@@ -59,6 +72,19 @@ export function NewBot({
           Close
         </Button>
       </PanelHead>
+      {choices && !ready && (
+        <section aria-label="Connect a runtime" className={styles.form}>
+          <Alert>
+            {choices.length
+              ? "No runtime is ready yet: log one in here, or create the bot now and it waits until one is."
+              : "No runtime yet: a bot needs one to run. Add Claude or Codex here."}{" "}
+            <Button variant="link" onClick={onOpenRuntimes}>
+              Open Runtimes
+            </Button>
+          </Alert>
+          <Runtimes base={base} inline />
+        </section>
+      )}
       <form
         className={styles.form}
         onSubmit={async (e) => {
@@ -77,16 +103,6 @@ export function NewBot({
           }
         }}
       >
-        {choices && !ready && (
-          <Alert>
-            {choices.length
-              ? "No runtime is ready yet: the bot waits until one is."
-              : "No runtime yet: a bot needs one to run."}{" "}
-            <Button variant="link" onClick={onOpenRuntimes}>
-              Connect a runtime
-            </Button>
-          </Alert>
-        )}
         <div className={styles.row}>
           <label className={styles.field}>
             <span>Name</span>

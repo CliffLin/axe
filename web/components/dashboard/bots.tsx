@@ -50,7 +50,8 @@ import { Tunnels } from "./tunnels";
 import { Facts, ItemPane, ListEmpty, PaneSection, StateBadge } from "./side-pane";
 import { BotSettings } from "./bot-settings";
 import { NewBot } from "./new-bot";
-import { badgeText, stateLabel } from "../../lib/channels";
+import { badgeText, stateLabel, type ChannelBadge } from "../../lib/channels";
+import { SetupPrompt } from "./start-panel";
 import styles from "./bots.module.css";
 // Generic bot monitoring. Read-only
 // and metadata-only: wakes arrive redacted, activity carries no message text.
@@ -332,6 +333,7 @@ export function BotPane({
   params,
   revision,
   now,
+  telegram,
   onClose,
   onChange,
   onWatch,
@@ -341,6 +343,8 @@ export function BotPane({
   params: URLSearchParams;
   revision: number;
   now: number;
+  /** Its Telegram channel from the bots list (`null`: none). */
+  telegram?: ChannelBadge;
   onClose: () => void;
   onChange: (patch: Record<string, string | null>) => void;
   onWatch: (run: number) => void;
@@ -401,6 +405,13 @@ export function BotPane({
               { label: "Updated", value: when(d.bot.updated_at) },
             ]}
           />
+          {tab !== "settings" && telegram !== undefined && (!telegram || telegram.state === "error") && (
+            <SetupPrompt action={telegram ? "Fix in Settings" : "Connect Telegram"} onAction={() => onChange({ tab: "settings" })}>
+              {telegram
+                ? "Telegram stopped: the bot still works here and through the CLI."
+                : "Not on Telegram: the bot works here and through the CLI; connect Telegram to chat with it from your phone."}
+            </SetupPrompt>
+          )}
           <Tabs
             tabs={botTabs}
             value={tab}

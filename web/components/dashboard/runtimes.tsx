@@ -171,8 +171,10 @@ function LoginPanel({
  * Claude or Codex runtime, install its CLI, log in or re-login (a sealed
  * form encrypted to the node's key, or a device sign-in link), check,
  * retry and remove, without Telegram. Each action is a portal write.
+ * `inline`: the same actions without the view's header, as a step inside
+ * another surface (the New Bot dialog, progressive setup, task 2996).
  */
-export function Runtimes({ base }: { base: string }) {
+export function Runtimes({ base, inline = false }: { base: string; inline?: boolean }) {
   const { state, reload } = useRuntimes(base);
   const [note, setNote] = useState<{ text: string; error?: boolean } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -223,8 +225,19 @@ export function Runtimes({ base }: { base: string }) {
         ? "no node report yet"
         : `reported ${age(v.report_age_seconds)} ago`
       : "live";
+  const addButtons = v?.managed && (
+    <div className={styles.toolbar}>
+      {ADDABLE.map((a) => (
+        <Button key={a.harness} disabled={!!busy} onClick={() => add(a.harness)}>
+          {a.label}
+          {v.not_installed?.includes(a.harness) ? " (installs the CLI)" : ""}
+        </Button>
+      ))}
+    </div>
+  );
   return (
-    <div className={stats.desk}>
+    <div className={inline ? undefined : stats.desk}>
+      {inline ? addButtons : (
       <Panel aria-label="Runtimes scope" className={stats.header}>
         <div className={stats.titleRow}>
           <div>
@@ -244,17 +257,9 @@ export function Runtimes({ base }: { base: string }) {
             </p>
           </div>
         </div>
-        {v?.managed && (
-          <div className={styles.toolbar}>
-            {ADDABLE.map((a) => (
-              <Button key={a.harness} disabled={!!busy} onClick={() => add(a.harness)}>
-                {a.label}
-                {v.not_installed?.includes(a.harness) ? " (installs the CLI)" : ""}
-              </Button>
-            ))}
-          </div>
-        )}
+        {addButtons}
       </Panel>
+      )}
       {note && (note.error ? <Alert>{note.text}</Alert> : <p role="status" className={styles.note}>{note.text}</p>)}
       {login && (
         <LoginPanel
