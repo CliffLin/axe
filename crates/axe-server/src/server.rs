@@ -930,8 +930,10 @@ fn portal_write(req: &Request) -> bool {
                 | ["api", "forms", _, "submit"]
                 | ["api", "bots"]
                 | ["api", "bots", _, "channels", _, "pair"]
-        ) | ("PATCH", ["api", "bots", _] | ["api", "bots", _, "channels", _])
-            | ("PUT", ["api", "bots", _, "channels", _])
+        ) | (
+            "PATCH",
+            ["api", "bots", _] | ["api", "bots", _, "channels", _]
+        ) | ("PUT", ["api", "bots", _, "channels", _])
             | (
                 "DELETE",
                 ["api", "runtimes", _]
@@ -5062,9 +5064,10 @@ fn bot_route(st: &State, req: &Request, path: &[&str]) -> Result<Option<Response
                     v["telegram"] = channels
                         .iter()
                         .find(|c| c.bot == b.name && c.kind == crate::channels::TELEGRAM)
-                        .map_or(json!(null), |c| {
-                            json!({"state": c.state, "username": c.username, "ops": c.ops})
-                        });
+                        .map_or(
+                            json!(null),
+                            |c| json!({"state": c.state, "username": c.username, "ops": c.ops}),
+                        );
                     v
                 })
                 .collect();

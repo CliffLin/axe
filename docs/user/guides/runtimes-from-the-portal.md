@@ -49,7 +49,9 @@ Without `"via"`, the login is sent through Telegram from `bot` as before
 **Portal writes.** The portal signs in with a read session (`axe web
 login-link`) and keeps no token. A read session may make only the
 control-plane owner writes on the server's allowlist (`portal_write`: the
-runtime routes above, the sealed reply to a form, the board presses),
+runtime routes above, the sealed reply to a form, the board presses, and
+bot creation, bot edits, channels and the owner reset from
+[Bots and Telegram from the portal](bots-from-the-portal.md)),
 recorded as the owner, and only from the server's own pages: the request's
 `Origin` must name the host it was sent to (`same_origin`), so a write from
 another site, or with no `Origin`, gets 401. A standalone dashboard build on
