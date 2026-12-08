@@ -5293,6 +5293,7 @@ const HELP_SECTIONS: &[(&str, &[&str])] = &[
     (
         "Ops and admin",
         &[
+            "mono",
             "server",
             "node",
             "admission",
