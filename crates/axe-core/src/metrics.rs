@@ -90,6 +90,7 @@ pub fn route(path: &[String]) -> &'static str {
         ["api", "blobs", _] => "/api/blobs/:sha",
         ["api", "blobs", _, "link"] => "/api/blobs/:sha/link",
         ["api", "docs"] => "/api/docs",
+        ["api", "store", "stats"] => "/api/store/stats",
         ["api", "docs", "file" | "log" | "diff" | "attachments" | "attach" | "detach" | "rm"] => {
             "/api/docs/action"
         }

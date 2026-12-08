@@ -9,6 +9,7 @@
 //! before it moved into the store stays viewable.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use rusqlite::Connection;
@@ -46,11 +47,78 @@ pub fn link_maps(docs: Option<&doc::Store>) -> Result<HashMap<String, Mapped>> {
         if !entry.path.ends_with(LINK_MAP_SUFFIX) {
             continue;
         }
-        if let Some(content) = docs.get(&entry.path, None)?.content {
+        if let Some(content) = docs.read(&entry.path)? {
             parse_link_map(&content, &mut out);
         }
     }
     Ok(out)
+}
+
+/// [`link_maps`] and [`index`] kept between calls: the link maps until the
+/// doc store's commit moves, the index until that commit or the newest
+/// event does (events are only appended).
+#[derive(Default)]
+pub struct Cache {
+    maps: Mutex<Option<(Head, Maps)>>,
+    index: Mutex<Option<((Head, i64), Index)>>,
+}
+
+/// A doc store commit (`None`: no store, or no write yet).
+type Head = Option<String>;
+type Maps = Arc<HashMap<String, Mapped>>;
+type Index = Arc<BTreeMap<String, Refs>>;
+
+impl Cache {
+    /// [`link_maps`], cached by the doc store's commit.
+    pub fn link_maps(&self, docs: Option<&doc::Store>) -> Result<Maps> {
+        Ok(self.maps_at(docs)?.1)
+    }
+
+    /// The link maps with the commit they are keyed by. The key is read
+    /// before the maps, so a write in between only makes the next call
+    /// rebuild them.
+    fn maps_at(&self, docs: Option<&doc::Store>) -> Result<(Head, Maps)> {
+        let head = match docs {
+            Some(d) => d.head_commit()?,
+            None => None,
+        };
+        if let Some((h, m)) = self.maps.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            if *h == head {
+                return Ok((head, Arc::clone(m)));
+            }
+        }
+        let m = Arc::new(link_maps(docs)?);
+        *self.maps.lock().unwrap_or_else(|e| e.into_inner()) = Some((head.clone(), Arc::clone(&m)));
+        Ok((head, m))
+    }
+
+    /// [`index`] over the cached link maps, cached by the doc store's commit
+    /// and the newest event id. `conn` is called once the link maps are
+    /// ready, so a database lock is not held during git reads.
+    pub fn index<C: std::ops::Deref<Target = Connection>>(
+        &self,
+        docs: Option<&doc::Store>,
+        conn: impl FnOnce() -> C,
+    ) -> Result<Index> {
+        let (head, maps) = self.maps_at(docs)?;
+        let conn = conn();
+        let last: i64 =
+            conn.query_row("SELECT COALESCE(MAX(id), 0) FROM events", [], |r| r.get(0))?;
+        let key = (head, last);
+        if let Some((k, refs)) = self
+            .index
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            if *k == key {
+                return Ok(Arc::clone(refs));
+            }
+        }
+        let refs = Arc::new(index(&conn, &maps)?);
+        *self.index.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, Arc::clone(&refs)));
+        Ok(refs)
+    }
 }
 
 /// Adds one link map's rows to `out`; rows without a URL or a valid sha256

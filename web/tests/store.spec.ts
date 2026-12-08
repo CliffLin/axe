@@ -452,6 +452,25 @@ test("the store page lists, searches and opens blobs and docs", async ({ page })
   await expect(page.getByText("harvis/docs/reference/brand-guide.md")).toBeVisible();
 });
 
+test("the store view skips the full task list until a task opens", async ({ page }) => {
+  await mockDesk(page);
+  await mockStore(page, true);
+  const lists: string[] = [];
+  page.on("request", (r) => {
+    if (r.url().startsWith("http://axe.test/api/tasks?all=1")) lists.push(r.url());
+  });
+  await page.goto("/?server=http://axe.test&view=store");
+  await expect(page.getByRole("table", { name: "Blobs" }).locator("tbody tr")).toHaveCount(3);
+  await expect(page.getByRole("region", { name: "Store stats" })).toContainText("360 MiB");
+  expect(lists).toEqual([]);
+  // A task opened over the store reads it (its dependencies), as does Tasks.
+  await page.goto("/?server=http://axe.test&view=store&task=3");
+  await expect.poll(() => lists.length).toBeGreaterThan(0);
+  lists.length = 0;
+  await page.goto("/?server=http://axe.test&view=tasks");
+  await expect.poll(() => lists.length).toBeGreaterThan(0);
+});
+
 test("a store item fills the pane height", async ({ page }) => {
   await mockDesk(page);
   await mockStore(page, true);

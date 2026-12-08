@@ -96,6 +96,9 @@ const host = (base: string) => {
   }
 };
 const labels = ["Tasks", "Routines", "Services", "Bots", "Goals", "Store", "Stats", "Cost", "Attention", "Node"];
+// Views that never read the full task list.
+const tasklessViews = ["store", "cost", "attention", "node"];
+
 // The browser tab names the open item, else the current view, e.g.
 // "Axe OS · Cost" (lib/doc-title.ts); app/layout.tsx has the "Axe OS" fallback.
 function setTabTitle(view: string, item: string | null) {
@@ -203,6 +206,10 @@ export default function Dashboard() {
     const url = canonical();
     if (url) window.history.replaceState(null, "", url);
   }, [query]);
+  // The full task list (`/api/tasks?all=1`, megabytes on a busy server) is
+  // fetched only where it is shown: not on the Store, Cost, Attention and
+  // Node views unless a task is open over them (task 2975).
+  const tasksNeeded = !!selected || !tasklessViews.includes(view);
   useEffect(() => {
     let disposed = false;
     let busy = false;
@@ -220,11 +227,15 @@ export default function Dashboard() {
       }
       busy = true;
       try {
-        const tasks = await get<Task[]>("/api/tasks?all=1");
-        if (!disposed) {
-          setData({
-            tasks,
-          });
+        if (tasksNeeded) {
+          const tasks = await get<Task[]>("/api/tasks?all=1");
+          if (!disposed) {
+            setData({
+              tasks,
+            });
+            setError("");
+          }
+        } else if (!disposed) {
           setError("");
         }
         if (selected) {
@@ -261,7 +272,7 @@ export default function Dashboard() {
       disposed = true;
       controller.abort();
     };
-  }, [base, selected]);
+  }, [base, selected, tasksNeeded]);
   // Server changes: one stream shared by this browser's visible tabs, none in
   // a hidden tab (`shared-stream.ts`, task 2301). Polls while it is down.
   useEffect(() => {
