@@ -13,14 +13,6 @@ use std::time::{Duration, Instant};
 use common::{Server, TOKEN};
 use serde_json::{json, Value};
 
-fn wait_for(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(secs);
-    while !f() {
-        assert!(Instant::now() < end, "timed out waiting for {what}");
-        std::thread::sleep(Duration::from_millis(100));
-    }
-}
-
 fn states(srv: &Server) -> Vec<(String, String)> {
     srv.get("/api/setup")["steps"]
         .as_array()
