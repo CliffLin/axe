@@ -154,8 +154,8 @@ and each active goal's weekly attention budget. Nothing new is stored: it
 reads the message log, the asks and the task events
 (`attention::stats`, `GET /api/stats/attention?since&until&step_days&tz&bot`).
 
-Below them, two heatmaps show when activity happens over the last 14 days,
-whatever the period: "Owner activity by hour of day" counts the same owner
+Between those charts and the by-bot table, two heatmaps show when activity
+happens over the last 14 days, whatever the period: "Owner activity by hour of day" counts the same owner
 interactions and "Runs by start hour" counts every task and bot run by its
 start (with the bot filter, that bot's runs and the runs of tasks it owns).
 Each has the local day across and the local hour 0-23 up, a color scale from

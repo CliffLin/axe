@@ -297,9 +297,12 @@ export function Attention({
       ) : !stats ? (
         <Skeleton label="Loading attention…" lines={4} />
       ) : stats.total.interactions === 0 && stats.total.asks === 0 ? (
-        <EmptyState>
-          {bot ? "No interactions or asks with this bot in this period." : "No interactions or asks in this period."}
-        </EmptyState>
+        <>
+          <EmptyState>
+            {bot ? "No interactions or asks with this bot in this period." : "No interactions or asks in this period."}
+          </EmptyState>
+          {stats.heatmap && <ByHour heatmap={stats.heatmap} />}
+        </>
       ) : (
         <>
           <section className={styles.kpis} aria-label="Key figures">
@@ -344,6 +347,7 @@ export function Attention({
               />
             </div>
           </section>
+          {stats.heatmap && <ByHour heatmap={stats.heatmap} />}
           <section aria-label="Who" className={own.section}>
             <h2 className={own.sectionTitle}>Who</h2>
             <div className={own.grid}>
@@ -353,7 +357,6 @@ export function Attention({
           </section>
         </>
       )}
-      {!range.error && !current?.error && stats?.heatmap && <ByHour heatmap={stats.heatmap} />}
     </div>
   );
 }
