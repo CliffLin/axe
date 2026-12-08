@@ -2,6 +2,7 @@
   "title": "Guides",
   "pages": [
     "runtimes-from-telegram",
+    "runtimes-from-the-portal",
     "working-locally",
     "development"
   ]

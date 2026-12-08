@@ -43,7 +43,9 @@ provider key, or none (Codex); `axe runtimes list`, `GET /api/runtimes` and the
 Telegram owner command `/runtimes` show them, and a runtime turning limited
 or needs_login, or its weekly quota reaching 80%, sends the owner one card
 (`[telegram] ops_bot`, default the first bot; see
-[runtimes from Telegram](../guides/runtimes-from-telegram.md)). Without `[runtimes]`, every agent the config sets, plus `claude`, is a runtime on the default
+[runtimes from Telegram](../guides/runtimes-from-telegram.md)). The web
+portal's Runtimes view manages them without Telegram
+([runtimes from the portal](../guides/runtimes-from-the-portal.md)). Without `[runtimes]`, every agent the config sets, plus `claude`, is a runtime on the default
 login and always healthy.
 
 **Retrying a limited runtime.** A limit or degraded state ends by itself at its
