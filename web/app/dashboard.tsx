@@ -50,6 +50,7 @@ import {
 } from "../components/dashboard/routines";
 import { Node } from "../components/dashboard/node";
 import { Runtimes } from "../components/dashboard/runtimes";
+import { Settings } from "../components/dashboard/settings";
 import { ServiceList, ServicePane, useServices } from "../components/dashboard/services";
 import { serviceStates } from "../lib/services";
 import { Cost } from "../components/dashboard/cost";
@@ -96,16 +97,16 @@ const host = (base: string) => {
     return base;
   }
 };
-const labels = ["Tasks", "Routines", "Services", "Bots", "Goals", "Store", "Stats", "Cost", "Attention", "Node", "Runtimes"];
+const labels = ["Tasks", "Routines", "Services", "Bots", "Goals", "Store", "Stats", "Cost", "Attention", "Node", "Runtimes", "Settings"];
 // Views that never read the full task list.
-const tasklessViews = ["store", "cost", "attention", "node", "runtimes"];
+const tasklessViews = ["store", "cost", "attention", "node", "runtimes", "settings"];
 
 // The browser tab names the open item, else the current view, e.g.
 // "Axe OS · Cost" (lib/doc-title.ts); app/layout.tsx has the "Axe OS" fallback.
 function setTabTitle(view: string, item: string | null) {
   document.title = tabTitle(item || labels[views.indexOf(view)]);
 }
-const keys = ["t", "r", "n", "b", "o", "e", "s", "c", "a", "d", "u"];
+const keys = ["t", "r", "n", "b", "o", "e", "s", "c", "a", "d", "u", "p"];
 // The list views whose selected item opens in the item pane, by the URL
 // parameter that names it; the list row id is `<param>-<key>`.
 const itemParams: Record<string, string> = {
@@ -510,6 +511,7 @@ export default function Dashboard() {
           a: "attention",
           d: "node",
           u: "runtimes",
+          p: "settings",
           r: "routines",
           n: "services",
           b: "bots",
@@ -781,7 +783,7 @@ export default function Dashboard() {
             className={styles.listPane}
             aria-label="Task workspace"
           >
-            {view !== "stats" && view !== "cost" && view !== "attention" && view !== "store" && view !== "node" && view !== "runtimes" && (
+            {view !== "stats" && view !== "cost" && view !== "attention" && view !== "store" && view !== "node" && view !== "runtimes" && view !== "settings" && (
             <div className={styles.filters}>
               <Search
                 compact
@@ -887,10 +889,16 @@ export default function Dashboard() {
               />
             ) : view === "bots" ? (
               <BotList
+                base={base}
                 state={bots}
                 params={p}
                 onOpen={openItem}
                 onClearFilters={clearFilters}
+                onCreated={(name) => {
+                  update({ bot: name, task: null, tab: "settings", days: null });
+                  reload.current();
+                }}
+                onOpenRuntimes={() => update({ view: "runtimes", bot: null, task: null })}
               />
             ) : view === "routines" ? (
               <RoutineList
@@ -929,6 +937,8 @@ export default function Dashboard() {
               <Node base={base} params={p} onRange={(patch) => update(patch)} />
             ) : view === "runtimes" ? (
               <Runtimes base={base} />
+            ) : view === "settings" ? (
+              <Settings base={base} revision={revision} />
             ) : !data ? (
               <Skeleton label="Loading tasks…" lines={6} />
             ) : view === "stats" ? (

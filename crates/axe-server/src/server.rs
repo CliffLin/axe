@@ -908,8 +908,10 @@ fn store_read(req: &Request) -> bool {
 /// board presses (tick or reopen an item, park a decision, as the Telegram
 /// pin's buttons do; task 2044) and runtime management (add, install, log
 /// in, check, retry, remove, and the sealed reply to a login form; task
-/// 2993). Later control-plane routes (bot CRUD, channels, setup dismissals)
-/// join this list. Nothing else a session sends writes.
+/// 2993), bot creation and edits, each bot's channels (connect, change,
+/// re-pair, disconnect) and the owner identity reset (task 2995). Later
+/// control-plane routes (setup dismissals) join this list. Nothing else a
+/// session sends writes.
 fn portal_write(req: &Request) -> bool {
     let p: Vec<&str> = req.path.iter().map(String::as_str).collect();
     matches!(
@@ -926,7 +928,18 @@ fn portal_write(req: &Request) -> bool {
                     "login" | "install" | "check" | "retry"
                 ]
                 | ["api", "forms", _, "submit"]
-        ) | ("DELETE", ["api", "runtimes", _])
+                | ["api", "bots"]
+                | ["api", "bots", _, "channels", _, "pair"]
+        ) | (
+            "PATCH",
+            ["api", "bots", _] | ["api", "bots", _, "channels", _]
+        ) | ("PUT", ["api", "bots", _, "channels", _])
+            | (
+                "DELETE",
+                ["api", "runtimes", _]
+                    | ["api", "bots", _, "channels", _]
+                    | ["api", "owner", "identities", _]
+            )
     )
 }
 
@@ -5039,7 +5052,25 @@ fn bot_route(st: &State, req: &Request, path: &[&str]) -> Result<Option<Response
             ok(200, &json!({"removed": true}))
         }
         ("GET", ["api", "bots"]) => {
-            let bots: Vec<_> = bot::list(&st.conn())?.iter().map(bot::summary).collect();
+            let (list, channels) = {
+                let conn = st.conn();
+                (bot::list(&conn)?, crate::channels::list(&conn)?)
+            };
+            // Each bot's Telegram channel for the list's badge (task 2995).
+            let bots: Vec<_> = list
+                .iter()
+                .map(|b| {
+                    let mut v = bot::summary(b);
+                    v["telegram"] = channels
+                        .iter()
+                        .find(|c| c.bot == b.name && c.kind == crate::channels::TELEGRAM)
+                        .map_or(
+                            json!(null),
+                            |c| json!({"state": c.state, "username": c.username, "ops": c.ops}),
+                        );
+                    v
+                })
+                .collect();
             ok(200, &bots)
         }
         ("GET", ["api", "bots", name]) => ok(200, &bot::get(&st.conn(), name)?),
@@ -5115,15 +5146,17 @@ fn bot_route(st: &State, req: &Request, path: &[&str]) -> Result<Option<Response
                     .as_deref()
                     .unwrap_or(crate::harness::DEFAULT_AGENT),
             )?;
-            let created = bot::create(&mut st.conn(), &b.who.actor(), &b.bot, now)?;
+            let actor = writer(st, req, b.who);
+            let created = bot::create(&mut st.conn(), &actor, &b.bot, now)?;
             channel_api::bot_created(st, &created.name);
             ok(201, &created)
         }
         ("PATCH", ["api", "bots", name]) => {
             let b: EditBody = req.json()?;
+            let actor = writer(st, req, b.who);
             ok(
                 200,
-                &crate::core::Axe::bot_edit(st, &b.who.actor(), name, &b.edit, &b.why)?,
+                &crate::core::Axe::bot_edit(st, &actor, name, &b.edit, &b.why)?,
             )
         }
         ("PUT", ["api", "bots", name, "notes"]) => {
@@ -6266,6 +6299,14 @@ mod tests {
             ("POST", "/api/runtimes/claude-1/retry"),
             ("DELETE", "/api/runtimes/claude-1"),
             ("POST", "/api/forms/abc/submit"),
+            // Bots and their channels, the owner reset (task 2995).
+            ("POST", "/api/bots"),
+            ("PATCH", "/api/bots/cos"),
+            ("PUT", "/api/bots/cos/channels/telegram"),
+            ("PATCH", "/api/bots/cos/channels/telegram"),
+            ("POST", "/api/bots/cos/channels/telegram/pair"),
+            ("DELETE", "/api/bots/cos/channels/telegram"),
+            ("DELETE", "/api/owner/identities/telegram"),
         ] {
             assert!(portal_write(&req(m, p)), "{m} {p}");
         }
@@ -6277,8 +6318,16 @@ mod tests {
             ("DELETE", "/api/runtimes"),
             ("POST", "/api/forms"),
             ("POST", "/api/tasks"),
-            ("PATCH", "/api/bots/cos"),
             ("POST", "/api/dispatcher/runtime-alert"),
+            ("DELETE", "/api/bots/cos"),
+            ("POST", "/api/bots/cos/rename"),
+            ("POST", "/api/bots/cos/pause"),
+            ("POST", "/api/bots/cos/wakes"),
+            ("PUT", "/api/bots/cos/notes"),
+            ("POST", "/api/bots/cos/tg/send"),
+            ("POST", "/api/bots/cos/channels/telegram"),
+            ("GET", "/api/bots/cos/channels/telegram/events"),
+            ("POST", "/api/owner/identities/telegram"),
         ] {
             assert!(!portal_write(&req(m, p)), "{m} {p}");
         }

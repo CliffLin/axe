@@ -10,7 +10,7 @@ struct Assets;
 
 /// The dashboard's view paths (`/tasks`, `/bots/<name>`, `web/lib/route.ts`):
 /// each is the dashboard page, which reads the view from the path.
-const VIEWS: [&str; 11] = [
+const VIEWS: [&str; 12] = [
     "tasks",
     "routines",
     "services",
@@ -22,6 +22,7 @@ const VIEWS: [&str; 11] = [
     "attention",
     "node",
     "runtimes",
+    "settings",
 ];
 
 /// The embedded file for a request path: the file itself, then `<path>.html`

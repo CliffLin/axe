@@ -11,6 +11,7 @@ import {
   type WebLogin,
 } from "../../lib/runtimes";
 import { getJson } from "../../lib/store";
+import { portalWrite } from "../../lib/portal-write";
 import { age } from "../../lib/node";
 import { Alert, Button, EmptyState, Panel, PanelHead, Skeleton, Table, Td, Th } from "../ui";
 import stats from "./stats.module.css";
@@ -19,14 +20,7 @@ import styles from "./runtimes.module.css";
 /** How often the view refetches: logins and installs finish on the node. */
 const REFRESH_MS = 5000;
 
-/** A portal write (`portal_write` in server.rs): the session cookie, same origin. */
-function write<T>(base: string, method: string, path: string, body: unknown = {}) {
-  return getJson<T>(`${base}${path}`, {
-    method,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  });
-}
+const write = portalWrite;
 
 function useRuntimes(base: string) {
   const [state, setState] = useState<{ data?: RuntimesView; error?: string } | null>(null);
