@@ -288,7 +288,7 @@ pub fn stats(conn: &Connection, q: &Query) -> Result<Stats> {
         .map(|days| heatmap(conn, q, days, tz))
         .transpose()?;
     let spent = crate::goal::attention(conn, q.now - 7 * 86_400, q.now + 1)?;
-    out.goals = crate::goal::list(conn, None, Some("active"))?
+    out.goals = crate::goal::rows(conn, None, Some("active"))?
         .into_iter()
         .filter(|g| q.bot.is_none_or(|b| g.bots.iter().any(|n| n == b)))
         .filter_map(|g| {

@@ -143,13 +143,26 @@ pub fn get(conn: &Connection, name: &str) -> Result<Goal> {
 
 /// Goals, optionally only those a bot is attached to and in one state.
 pub fn list(conn: &Connection, bot_name: Option<&str>, state: Option<&str>) -> Result<Vec<Goal>> {
+    let mut goals = rows(conn, bot_name, state)?;
+    let now = crate::remote::epoch();
+    let spend = Spend::load(conn, now)?;
+    for g in &mut goals {
+        g.budget = Some(spend.budget(g));
+        g.idle_since = idle_since(conn, g, now)?;
+    }
+    Ok(goals)
+}
+
+/// Goals as [`list`] selects them, without `budget` and `idle_since`, which
+/// read every recent run and event (the Attention view needs neither).
+pub fn rows(conn: &Connection, bot_name: Option<&str>, state: Option<&str>) -> Result<Vec<Goal>> {
     if let Some(s) = state {
         check_state(s)?;
     }
     let bot_id = bot_name
         .map(|b| bot::get(conn, b).map(|b| b.id))
         .transpose()?;
-    let mut goals: Vec<Goal> = conn
+    let goals = conn
         .prepare(&format!(
             "SELECT {GOAL_COLS} FROM goals g
              WHERE (?1 IS NULL OR EXISTS(SELECT 1 FROM goal_bots gb WHERE gb.goal_id=g.id AND gb.bot_id=?1))
@@ -158,12 +171,6 @@ pub fn list(conn: &Connection, bot_name: Option<&str>, state: Option<&str>) -> R
         ))?
         .query_map(params![bot_id, state], from_row)?
         .collect::<rusqlite::Result<_>>()?;
-    let now = crate::remote::epoch();
-    let spend = Spend::load(conn, now)?;
-    for g in &mut goals {
-        g.budget = Some(spend.budget(g));
-        g.idle_since = idle_since(conn, g, now)?;
-    }
     Ok(goals)
 }
 
