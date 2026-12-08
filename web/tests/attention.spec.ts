@@ -186,6 +186,14 @@ test("heatmaps show day by hour with a min-max scale and a tooltip per cell", as
   expect(b.x).toBeGreaterThan(a.x + a.width - 1);
   // Read-only: no buttons in the section.
   await expect(section.getByRole("button")).toHaveCount(0);
+  // Second section: after the charts over time, above Who.
+  const sections = page.locator("section[aria-label]");
+  const labels = await sections.evaluateAll((all) => all.map((el) => el.getAttribute("aria-label")));
+  expect(labels.filter((l) => ["Over time", "By hour of day", "Who"].includes(l!))).toEqual([
+    "Over time",
+    "By hour of day",
+    "Who",
+  ]);
 });
 
 test("heatmaps stack on a phone", async ({ page }) => {
