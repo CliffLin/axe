@@ -152,8 +152,28 @@ enum Cmd {
     Server {
         #[arg(long, default_value = server::DEFAULT_LISTEN)]
         listen: String,
+        /// No bearer or session check on the API and portal (also
+        /// `[server] no_auth`); warns loudly on a non-loopback address
+        #[arg(long)]
+        no_auth: bool,
         #[command(subcommand)]
         command: Option<ServerCmd>,
+    },
+    /// Run the server and a node together: one command for one machine
+    ///
+    /// Without a config file it uses the built-in defaults. On a loopback
+    /// address there is no sign-in unless `--auth`; on any other address
+    /// auth is on unless `--no-auth`. Ctrl-C stops both.
+    Mono {
+        #[arg(long, default_value = server::DEFAULT_LISTEN)]
+        listen: String,
+        /// No bearer or session check, even on a non-loopback address
+        #[arg(long, conflicts_with = "auth")]
+        no_auth: bool,
+        /// Require the token or a sign-in, even on loopback (creates the
+        /// token file when there is none)
+        #[arg(long)]
+        auth: bool,
     },
     /// Run this machine's axe node: claim work, supervise agents and services
     ///
@@ -5583,6 +5603,7 @@ const HELP_SECTIONS: &[(&str, &[&str])] = &[
     (
         "Ops and admin",
         &[
+            "mono",
             "server",
             "node",
             "admission",
@@ -5811,12 +5832,189 @@ pub fn run() -> Result<()> {
     crate::skill::auto_refresh();
     // Long-running commands never reach the hint.
     let check = match cli.cmd {
-        Cmd::Server { .. } | Cmd::Node { .. } => crate::upgrade::Check::Off,
+        Cmd::Server { .. } | Cmd::Node { .. } | Cmd::Mono { .. } => crate::upgrade::Check::Off,
         _ => crate::upgrade::Check::start(),
     };
     let result = run_cmd(&cli);
     check.finish();
     result
+}
+
+/// `axe node`'s body, until `stop` (or, with `once`, one pass). `client`
+/// is the server to work for; `None` is `$AXE_SERVER`.
+fn run_node(
+    cfg: &Config,
+    once: bool,
+    reconcile_note: Option<&str>,
+    housekeep: Option<config::Housekeep>,
+    client: Option<Client>,
+    stop: Arc<AtomicBool>,
+) -> Result<()> {
+    // Runs, logins and probes find the node's own harness CLIs
+    // first (task 2735); set before any thread starts.
+    crate::harness_cli::put_first_on_path(&cfg.cli_dir().join("bin"));
+    // The node owns the runtime registry: a broken `[runtimes] dir`
+    // stops it here, not the server or the CLI.
+    crate::runtime::Registry::load(cfg).context("runtimes")?;
+    let client = client.unwrap_or_else(|| Client::from_env("dispatcher".into()));
+    let store = crate::node_link::Store::open_with(cfg, client, Arc::clone(&stop), reconcile_note)?;
+    if reconcile_note.is_some() {
+        println!("node reconciled; start `axe node` to resume admissions");
+        return Ok(());
+    }
+    signal_hook::flag::register(signal_hook::consts::SIGUSR1, Arc::clone(&store.draining))?;
+    store.start_control(cfg)?;
+    let mode = housekeep.unwrap_or(cfg.dispatcher.housekeep);
+    let keeper_client =
+        crate::client::Client::at(store.client.base().to_string(), "housekeeper".into());
+    let mut dispatcher = crate::dispatch::Dispatcher::new(cfg.clone(), store);
+    let keeper = crate::housekeeping::start(
+        cfg,
+        mode,
+        keeper_client,
+        dispatcher.admission(),
+        Arc::clone(&stop),
+    )?;
+    let result = dispatcher.run(once, Arc::clone(&stop));
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    if let Some(keeper) = keeper {
+        // Finishes the candidate in progress, so no removal is cut short.
+        let _ = keeper.join();
+    }
+    result
+}
+
+/// Whether `axe mono` runs with no auth: `--no-auth` or `[server] no_auth`
+/// always, else on a loopback address unless `--auth` (task 2992).
+fn mono_no_auth(loopback: bool, no_auth: bool, auth: bool, cfg_no_auth: bool) -> bool {
+    no_auth || (!auth && (loopback || cfg_no_auth))
+}
+
+/// `axe mono`: the server on a thread and the node on this one. Ctrl-C
+/// stops the node first and the server after it, so the node's last calls
+/// still reach it; the server stopping on its own stops the node.
+fn run_mono(listen: &str, no_auth: bool, auth: bool) -> Result<()> {
+    use std::net::ToSocketAddrs;
+    use std::sync::atomic::Ordering;
+    let config_path = config::default_path()?;
+    let mut cfg = Config::load(&config_path)?;
+    if !config_path.exists() {
+        println!(
+            "axe mono: no config at {}; using the built-in defaults (`axe init` writes a starter)",
+            config_path.display()
+        );
+    }
+    let addrs: Vec<std::net::SocketAddr> = listen
+        .to_socket_addrs()
+        .with_context(|| format!("resolve listen address {listen}"))?
+        .collect();
+    let loopback = !addrs.is_empty() && addrs.iter().all(|a| a.ip().is_loopback());
+    let open = mono_no_auth(loopback, no_auth, auth, cfg.server.no_auth);
+    // `--auth` wins over `[server] no_auth`.
+    cfg.server.no_auth = open && cfg.server.no_auth;
+    let token_path = config::token_path()?;
+    if !open && config::read_token(&token_path)?.is_none() {
+        write_new_token(&token_path)?;
+        println!("axe mono: wrote a new token to {}", token_path.display());
+    }
+    let db_path = db::default_path()?;
+    if let Some(dir) = db_path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&stop))?;
+    signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&stop))?;
+    let (ready_tx, ready) = std::sync::mpsc::channel();
+    let opts = server::Options {
+        listen: listen.to_string(),
+        config_path,
+        db_path,
+        token_path,
+        no_auth: open,
+        ready: Some(ready_tx),
+    };
+    let server_stop = Arc::new(AtomicBool::new(false));
+    let server = {
+        let (cfg, stop, server_stop) = (cfg.clone(), Arc::clone(&stop), Arc::clone(&server_stop));
+        std::thread::spawn(move || {
+            let r = server::run(opts, cfg, server_stop);
+            stop.store(true, Ordering::SeqCst);
+            r
+        })
+    };
+    let addr = match ready.recv() {
+        Ok(a) => a,
+        // The server stopped before it listened: its error says why.
+        Err(_) => {
+            return match server.join() {
+                Ok(r) => r.and_then(|()| anyhow::bail!("axe server stopped before it listened")),
+                Err(_) => anyhow::bail!("axe server panicked"),
+            }
+        }
+    };
+    let url = mono_url(addr);
+    println!("axe mono: portal at {url}");
+    let client = Client::at(url.clone(), "dispatcher".into());
+    if !open {
+        // One sign-in for this browser; `axe web login-link` makes more.
+        match Client::at(url.clone(), "owner".into()).send::<Value>(
+            "POST",
+            "/api/login-links",
+            json!({}),
+        ) {
+            Ok(v) => println!(
+                "axe mono: sign in once at {}",
+                v["url"].as_str().unwrap_or("?")
+            ),
+            Err(e) => eprintln!("axe mono: no login link ({e:#}); run `axe web login-link`"),
+        }
+    }
+    std::io::Write::flush(&mut std::io::stdout())?;
+    let node = run_node(&cfg, false, None, None, Some(client), Arc::clone(&stop));
+    server_stop.store(true, Ordering::SeqCst);
+    let served = server
+        .join()
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("axe server panicked")));
+    node.context("axe node")?;
+    served.context("axe server")?;
+    println!("axe mono: stopped");
+    Ok(())
+}
+
+/// The portal address to open: an unspecified listen address (`0.0.0.0`,
+/// `::`) is reached on this machine's loopback.
+fn mono_url(addr: std::net::SocketAddr) -> String {
+    let mut addr = addr;
+    if addr.ip().is_unspecified() {
+        addr.set_ip(match addr {
+            std::net::SocketAddr::V4(_) => std::net::Ipv4Addr::LOCALHOST.into(),
+            std::net::SocketAddr::V6(_) => std::net::Ipv6Addr::LOCALHOST.into(),
+        });
+    }
+    format!("http://{addr}")
+}
+
+/// A random 64-hex-digit token in a new 0600 file.
+fn write_new_token(path: &std::path::Path) -> Result<()> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))?;
+    }
+    let token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .with_context(|| format!("write {}", path.display()))?;
+    writeln!(f, "{token}")?;
+    Ok(())
 }
 
 fn run_skill(command: &SkillCmd) -> Result<()> {
@@ -5982,6 +6180,7 @@ fn run_cmd(cli: &Cli) -> Result<()> {
         }
         Cmd::Server {
             listen,
+            no_auth,
             command: None,
         } => {
             let config_path = config::default_path()?;
@@ -5995,11 +6194,18 @@ fn run_cmd(cli: &Cli) -> Result<()> {
                     config_path,
                     db_path: db::default_path()?,
                     token_path: config::token_path()?,
+                    no_auth: *no_auth,
+                    ready: None,
                 },
                 cfg,
                 stop,
             )?;
         }
+        Cmd::Mono {
+            listen,
+            no_auth,
+            auth,
+        } => run_mono(listen, *no_auth, *auth)?,
         Cmd::Housekeeping { dry_run: _ } => {
             let cfg = Config::load(&config::default_path()?)?;
             let client = crate::client::Client::from_env("housekeeper".into());
@@ -6013,41 +6219,17 @@ fn run_cmd(cli: &Cli) -> Result<()> {
             housekeep,
         } => {
             let cfg = Config::load(&config::default_path()?)?;
-            // Runs, logins and probes find the node's own harness CLIs
-            // first (task 2735); set before any thread starts.
-            crate::harness_cli::put_first_on_path(&cfg.cli_dir().join("bin"));
-            // The node owns the runtime registry: a broken `[runtimes] dir`
-            // stops it here, not the server or the CLI.
-            crate::runtime::Registry::load(&cfg).context("runtimes")?;
             let stop = Arc::new(AtomicBool::new(false));
             signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&stop))?;
             signal_hook::flag::register(signal_hook::consts::SIGINT, Arc::clone(&stop))?;
-            let store =
-                crate::node_link::Store::open(&cfg, Arc::clone(&stop), reconcile_note.as_deref())?;
-            if reconcile_note.is_some() {
-                println!("node reconciled; start `axe node` to resume admissions");
-                return Ok(());
-            }
-            signal_hook::flag::register(signal_hook::consts::SIGUSR1, Arc::clone(&store.draining))?;
-            store.start_control(&cfg)?;
-            let mode = housekeep.unwrap_or(cfg.dispatcher.housekeep);
-            let keeper_client =
-                crate::client::Client::at(store.client.base().to_string(), "housekeeper".into());
-            let mut dispatcher = crate::dispatch::Dispatcher::new(cfg.clone(), store);
-            let keeper = crate::housekeeping::start(
+            run_node(
                 &cfg,
-                mode,
-                keeper_client,
-                dispatcher.admission(),
-                Arc::clone(&stop),
+                *once,
+                reconcile_note.as_deref(),
+                *housekeep,
+                None,
+                stop,
             )?;
-            let result = dispatcher.run(*once, Arc::clone(&stop));
-            stop.store(true, std::sync::atomic::Ordering::SeqCst);
-            if let Some(keeper) = keeper {
-                // Finishes the candidate in progress, so no removal is cut short.
-                let _ = keeper.join();
-            }
-            result?;
         }
         Cmd::Config => {
             let cfg_path = config::default_path()?;

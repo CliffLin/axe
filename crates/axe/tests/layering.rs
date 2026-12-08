@@ -243,6 +243,31 @@ const CLI_ALLOWLIST: &[(&str, &str, &str)] = &[
         "let mut conn = db::open(&db_path)?;",
         "server import-channels: the server's own import, on its host",
     ),
+    (
+        "run_mono",
+        "let mut cfg = Config::load(&config_path)?;",
+        "mono: server and node on this host",
+    ),
+    (
+        "run_mono",
+        "std::fs::create_dir_all(dir).with_context(|| format!(\"create {}\", dir.display()))?;",
+        "mono: the database folder on this host",
+    ),
+    (
+        "write_new_token",
+        "use std::os::unix::fs::OpenOptionsExt as _;",
+        "mono --auth: this host's token file",
+    ),
+    (
+        "write_new_token",
+        "std::fs::create_dir_all(dir).with_context(|| format!(\"create {}\", dir.display()))?;",
+        "mono --auth: this host's token file",
+    ),
+    (
+        "write_new_token",
+        "let mut f = std::fs::OpenOptions::new()",
+        "mono --auth: this host's token file",
+    ),
     ("run_cmd", "std::fs::create_dir_all(dir)", "init"),
     ("run_cmd", "std::fs::OpenOptions::new()", "init"),
     (

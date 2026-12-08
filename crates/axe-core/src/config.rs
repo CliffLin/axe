@@ -1255,6 +1255,11 @@ pub struct ServerConfig {
     /// `__Host-axe_read` and `Secure`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheme: Option<String>,
+    /// No bearer or session check on the API and portal, as `--no-auth`.
+    /// Only for a server no one else can reach; the server warns loudly when
+    /// it listens on a non-loopback address with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_auth: bool,
 }
 
 impl Default for ServerConfig {
@@ -1265,6 +1270,7 @@ impl Default for ServerConfig {
             domain: None,
             host_sep: None,
             scheme: None,
+            no_auth: false,
         }
     }
 }
