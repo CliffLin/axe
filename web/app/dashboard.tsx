@@ -158,14 +158,22 @@ export default function Dashboard() {
   // with their own reads (Bots) reload with the task list.
   const [revision, setRevision] = useState(0);
   // The server's build for the footer. Read again whenever the stream
-  // (re)connects, so a restarted server shows its new build.
+  // (re)connects; a server that now runs another commit serves a newer
+  // portal, so the page reloads instead of keeping this bundle (owner #8374:
+  // a two-day-old tab still ran a Select fixed since).
   const [build, setBuild] = useState<ReturnType<typeof buildLine>>(null);
+  const loadedCommit = useRef<{ base: string; commit: string } | null>(null);
   const live = connection.startsWith("Live");
   useEffect(() => {
     const controller = new AbortController();
     fetch(base + "/api/version", { signal: controller.signal })
       .then((r) => (r.ok ? r.json() : null))
       .then((v) => {
+        const commit = typeof v?.commit === "string" ? v.commit : null;
+        const loaded = loadedCommit.current;
+        if (commit && loaded?.base === base && loaded.commit !== commit)
+          return location.reload();
+        if (commit && loaded?.base !== base) loadedCommit.current = { base, commit };
         const line = buildLine(v);
         if (line) setBuild(line);
       })
