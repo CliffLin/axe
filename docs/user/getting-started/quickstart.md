@@ -21,9 +21,12 @@ Linux x86_64 and macOS arm64; other platforms build from source with
 not on your `PATH`, add it as it shows.
 
 Prefer to hand it over? Ask your coding agent to "Set up axe.": the skill's
-first-run section does steps 2 to 4 and 7 for you.
+first-run section does steps 2 to 4 for you.
 
 ## 2. Write a config
+
+`axe mono` runs without one (built-in defaults), but the starter config adds
+a `stub` agent for the first task below:
 
 ```sh
 axe init      # writes ~/.config/axe/config.toml with a `stub` agent (no model)
@@ -33,13 +36,23 @@ axe config    # validates it and prints the resolved config, built-in `claude` a
 The starter config has the node check for new tasks every 5 seconds
 (`poll_seconds`; 60 without it).
 
-## 3. Start the server
+## 3. Start axe
 
-In its own terminal, and leave it running. On loopback it needs no token.
+In its own terminal, and leave it running. `axe mono` runs the server and
+the node together and stops both on Ctrl-C:
 
 ```sh
-axe server    # http://127.0.0.1:8790, database in ~/.local/share/axe/axe.db
+axe mono      # portal at http://127.0.0.1:8790, database in ~/.local/share/axe/axe.db
 ```
+
+On a loopback address there is no sign-in and no token: the portal and the
+API are open to anyone on this machine. `axe mono --auth` requires a sign-in
+anyway (it writes `~/.config/axe/token` if missing and prints a one-time
+sign-in link). On any other address, `axe mono --listen 0.0.0.0:8790`
+requires the token or a sign-in unless you pass `--no-auth`, which prints a
+loud warning. The split form, `axe server` plus `axe node` (optionally on
+other machines), works as before and always requires the token when one
+exists.
 
 ## 4. Run a first task, without a model
 
@@ -49,8 +62,7 @@ folder, `~/workspace/.runs/task-<id>`, created by the node.
 
 ```sh
 axe task add --project demo --title "first task" --agent stub   # prints the task id
-axe node --once      # claims the task and runs one pass
-axe task list --all  # 1  demo  done  1  first task
+axe task list --all  # within a few seconds: 1  demo  done  1  first task
 axe task log 1       # created, claimed, the stub's note, done
 ```
 
@@ -77,14 +89,8 @@ format. `axe upgrade` refreshes it with the binary.
 
 ## 7. Let your agent drive
 
-Keep the node running so it picks up new work (it starts a `claude` session
-for each task not pinned to another agent):
-
-```sh
-axe node
-```
-
-Then, in your agent, ask in plain words, for example:
+Keep `axe mono` running: its node starts a `claude` session for each task
+not pinned to another agent. Then, in your agent, ask in plain words, for example:
 
 > Use the axe skill. Queue a task in project demo: add a README with one
 > line describing the project. Then follow it until it is done and show me
@@ -98,8 +104,8 @@ the node runs each one in its own session, and you read results with
 ## 8. A first bot
 
 A [bot](../primitives/bot.md) is an agent that stays: one resumed session,
-woken by your messages, schedules and task events. With the node from step
-7 still running:
+woken by your messages, schedules and task events. With `axe mono` from step
+3 still running:
 
 ```sh
 cat > bot.json <<'JSON'
@@ -128,5 +134,6 @@ the bot's usual interface: [Bot](../primitives/bot.md) and
   escalates with "has no worktree base".
 - Learn the [level model](../levels/index.md) and the
   [primitives](../primitives/index.md).
-- Off loopback (a node on another machine) the server needs a bearer
-  token: see [Configuration](../reference/config.md).
+- Off loopback (a node on another machine) run `axe server` and `axe node`
+  separately; the server needs a bearer token: see
+  [Configuration](../reference/config.md).

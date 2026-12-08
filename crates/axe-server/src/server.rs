@@ -71,6 +71,12 @@ pub struct Options {
     pub config_path: PathBuf,
     pub db_path: PathBuf,
     pub token_path: PathBuf,
+    /// `--no-auth`: no bearer or session check on the API and portal
+    /// (`[server] no_auth` turns it on too).
+    pub no_auth: bool,
+    /// Gets the bound address once the server accepts connections
+    /// (`axe mono` points its node at it).
+    pub ready: Option<std::sync::mpsc::Sender<SocketAddr>>,
 }
 
 /// Change counter bumped on every committed database change; SSE streams wait on it.
@@ -108,6 +114,9 @@ struct State {
     db_path: PathBuf,
     conn: Mutex<Connection>,
     token: Option<String>,
+    /// No auth (`--no-auth`, `[server] no_auth`): every request may, as with
+    /// no token; the token is kept only to strip it from tunnel requests.
+    no_auth: bool,
     notifier: Notifier,
     stop: Arc<AtomicBool>,
     connections: AtomicUsize,
@@ -495,6 +504,11 @@ impl State {
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The token requests must carry: none without one or with no auth.
+    fn auth_token(&self) -> Option<&str> {
+        self.token.as_deref().filter(|_| !self.no_auth)
+    }
+
     fn admission(&self) -> serde_json::Value {
         let report = self.admission.lock().unwrap_or_else(|e| e.into_inner());
         admission::reported(report.as_ref())
@@ -513,7 +527,9 @@ pub fn run(opts: Options, cfg: Config, stop: Arc<AtomicBool>) -> Result<()> {
     if addrs.is_empty() {
         bail!("listen address {} resolved to nothing", opts.listen);
     }
-    if token.is_none() && !addrs.iter().all(|a| a.ip().is_loopback()) {
+    let no_auth = opts.no_auth || cfg.server.no_auth;
+    let loopback = addrs.iter().all(|a| a.ip().is_loopback());
+    if token.is_none() && !loopback && !no_auth {
         bail!(
             "refusing to listen on non-loopback {} without a token; create {} (0600, e.g. `openssl rand -hex 32`)",
             opts.listen,
@@ -538,7 +554,13 @@ pub fn run(opts: Options, cfg: Config, stop: Arc<AtomicBool>) -> Result<()> {
     let local = listener.local_addr()?;
     println!("axe server listening on http://{local}");
     std::io::stdout().flush()?;
-    if token.is_none() {
+    if no_auth && !loopback {
+        eprintln!("{}", no_auth_warning(&local.to_string()));
+    } else if no_auth {
+        eprintln!(
+            "axe server: no auth (--no-auth or [server] no_auth): every request may read and write"
+        );
+    } else if token.is_none() {
         eprintln!(
             "axe server: no token at {}; writes are unauthenticated (loopback only)",
             opts.token_path.display()
@@ -557,6 +579,7 @@ pub fn run(opts: Options, cfg: Config, stop: Arc<AtomicBool>) -> Result<()> {
         db_path: opts.db_path,
         conn: Mutex::new(api_conn),
         token,
+        no_auth,
         notifier: Notifier::default(),
         stop: Arc::clone(&stop),
         connections: AtomicUsize::new(0),
@@ -610,6 +633,9 @@ pub fn run(opts: Options, cfg: Config, stop: Arc<AtomicBool>) -> Result<()> {
     if state.docs.is_some() {
         let st = Arc::clone(&state);
         std::thread::spawn(move || doc_maintain_loop(&st));
+    }
+    if let Some(ready) = &opts.ready {
+        let _ = ready.send(local);
     }
     while !stop.load(Ordering::SeqCst) {
         match listener.accept() {
@@ -998,6 +1024,10 @@ fn session_route(st: &State, req: &Request) -> (Response, Option<String>) {
     };
     let ending = req.path[1] == "session-end";
     match (req.method.as_str(), ending) {
+        // With no auth to pass, the browser reads as if signed in.
+        ("GET", false) if st.auth_token().is_none() => {
+            (reply(200, json!({"read": true, "expires_at": null})), None)
+        }
         ("GET", false) => (reply(200, open(session(st, req))), None),
         ("POST", false) if authorized(st, req) => {
             let (cookie, exp) = session_cookie(st);
@@ -1060,7 +1090,19 @@ fn write_response(w: &mut TcpStream, r: &Response, cors: Option<&str>) -> std::i
 }
 
 fn authorized(st: &State, req: &Request) -> bool {
-    bearer_ok(&req.headers, st.token.as_deref())
+    bearer_ok(&req.headers, st.auth_token())
+}
+
+/// The startup warning for no auth on an address other hosts can reach.
+pub fn no_auth_warning(listen: &str) -> String {
+    let bar = "!".repeat(72);
+    format!(
+        "{bar}\n\
+         axe server: WARNING: NO AUTH on {listen}, which is not a loopback address.\n\
+         Anyone who can reach it can read everything and run tasks as you.\n\
+         Drop --no-auth (and [server] no_auth) unless this network is yours alone.\n\
+         {bar}"
+    )
 }
 
 /// A node read (`remote::read_only`, e.g. `pending`, `bot_ready`) sent as
@@ -1167,14 +1209,11 @@ fn login_route(st: &State, req: &Request) -> (u16, String, String) {
             // A used link in a browser that is signed in already goes on.
             Some(_) if session(st, req).is_some() => go(None),
             Some(_) => refused("This sign-in link was already used or has expired."),
-            None if session(st, req).is_some() => go(None),
+            None if session(st, req).is_some() || st.auth_token().is_none() => go(None),
             None => (200, crate::login::page("", &next), String::new()),
         },
         "POST" => {
-            if token_ok(
-                field("token").unwrap_or_default().trim(),
-                st.token.as_deref(),
-            ) {
+            if token_ok(field("token").unwrap_or_default().trim(), st.auth_token()) {
                 go(Some(session_cookie(st).0))
             } else {
                 refused("Wrong token.")
@@ -1239,7 +1278,7 @@ fn handle(st: &State, stream: TcpStream) -> Result<()> {
                 .as_ref()
                 .is_some_and(|h| matches!(h.classify(host), HostKind::Tunnel(_)))
     };
-    let req = match read_request(&mut reader, st.token.as_deref(), &tunnel_host) {
+    let req = match read_request(&mut reader, st.auth_token(), &tunnel_host) {
         Ok(Some(r)) => r,
         Ok(None) => return Ok(()),
         Err(HttpError(status, msg)) => {
@@ -3356,7 +3395,7 @@ fn route(st: &State, req: &Request) -> Result<Response> {
                 &json!({
                     "config_path": st.config_path.display().to_string(),
                     "db_path": st.db_path.display().to_string(),
-                    "auth": st.token.is_some(),
+                    "auth": st.auth_token().is_some(),
                     "config": config,
                 }),
             )
