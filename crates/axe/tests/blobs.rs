@@ -753,6 +753,39 @@ fn refs_and_resolve_use_links_and_link_maps() {
     let map_len = std::fs::metadata(&map).unwrap().len();
     assert_eq!(st["docs"], tally(1, map_len));
     assert_eq!(fetch(&format!("{}/api/store/stats", srv.url)).0, 401);
+
+    // Refs and stats are cached by doc commit and newest event: a new event
+    // and a doc write both show at once.
+    let lone_url = "http://files.lan/run/x/lone.txt";
+    let t3 = srv
+        .ok(&["task", "add", "--project", "p", "--title", "c"])
+        .trim()
+        .to_string();
+    srv.ok(&["task", "artifact", &t3, lone_url]);
+    let refs_of = |sha: &str| {
+        get("/api/blobs?refs=1")
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["sha256"] == sha)
+            .unwrap()["tasks"]
+            .clone()
+    };
+    assert_eq!(refs_of(&lone), serde_json::json!([]));
+    assert_eq!(get("/api/store/stats")["unreferenced"], tally(1, 1));
+    let map2 = dir.path().join("map2.tsv");
+    std::fs::write(&map2, format!("url\tsha256\n{lone_url}\t{lone}\n")).unwrap();
+    srv.ok(&["doc", "set", "ref/new.links.tsv", map2.to_str().unwrap()]);
+    let t3: i64 = t3.parse().unwrap();
+    assert_eq!(refs_of(&lone), serde_json::json!([t3]));
+    let st = get("/api/store/stats");
+    assert_eq!(st["unreferenced"], tally(0, 0));
+    let map2_len = std::fs::metadata(&map2).unwrap().len();
+    assert_eq!(st["docs"], tally(2, map_len + map2_len));
+    assert_eq!(get(&q(lone_url))["sha256"], lone);
+    let note = format!("evidence {link} again");
+    srv.ok(&["task", "note", &t3.to_string(), &note]);
+    assert_eq!(refs_of(&new), serde_json::json!([t1, t2, t3]));
 }
 
 /// `[server] domain`: the portal answers on `D` and loopback, blob links on

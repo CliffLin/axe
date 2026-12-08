@@ -174,4 +174,5 @@ fn bot_routes_have_bounded_labels() {
         "/api/bot-runs/:id/meta"
     );
     assert_eq!(r(&["api", "runs", "9", "meta"]), "/api/runs/:id/meta");
+    assert_eq!(r(&["api", "store", "stats"]), "/api/store/stats");
 }

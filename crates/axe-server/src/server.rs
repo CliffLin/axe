@@ -125,6 +125,8 @@ struct State {
     hosts: Option<Hosts>,
     /// The doc store; `None` when it could not open (no `git`).
     docs: Option<doc::Store>,
+    /// Blob references for the store views, cached by doc commit and event.
+    refs: crate::blob_refs::Cache,
     /// Sealed forms; open ones kept in `forms.json` next to the db (`form.rs`).
     forms: form::Forms,
     /// Open web login codes (`login.rs`).
@@ -546,6 +548,7 @@ pub fn run(opts: Options, cfg: Config, stop: Arc<AtomicBool>) -> Result<()> {
         blobs,
         hosts: cfg.server.hosts()?,
         docs,
+        refs: crate::blob_refs::Cache::default(),
         forms: form::Forms::open(forms_path, remote::epoch()),
         logins: crate::login::Codes::default(),
         tunnels_on: cfg.tunnels_enabled(),
@@ -577,6 +580,10 @@ pub fn run(opts: Options, cfg: Config, stop: Arc<AtomicBool>) -> Result<()> {
     {
         let st = Arc::clone(&state);
         std::thread::spawn(move || housekeeping_loop(&st));
+    }
+    if state.docs.is_some() {
+        let st = Arc::clone(&state);
+        std::thread::spawn(move || doc_maintain_loop(&st));
     }
     while !stop.load(Ordering::SeqCst) {
         match listener.accept() {
@@ -1721,8 +1728,7 @@ fn blob_api(
                 ok(if created { 201 } else { 200 }, &v).map(Some)
             }
             ("GET", ["api", "blobs"]) if req.flag("refs") => {
-                let maps = crate::blob_refs::link_maps(st.docs.as_ref())?;
-                let refs = crate::blob_refs::index(&st.conn(), &maps)?;
+                let refs = st.refs.index(st.docs.as_ref(), || st.conn())?;
                 let mut out = Vec::new();
                 for meta in st.blobs.list()? {
                     let mut v = serde_json::to_value(&meta)?;
@@ -1741,7 +1747,7 @@ fn blob_api(
                 let (sha, name) = match crate::blob_refs::signed_links(url).into_iter().next() {
                     Some(hit) => hit,
                     None => {
-                        let maps = crate::blob_refs::link_maps(st.docs.as_ref())?;
+                        let maps = st.refs.link_maps(st.docs.as_ref())?;
                         let m = maps
                             .get(&crate::blob_refs::url_key(url))
                             .ok_or_else(|| HttpError(404, "no stored blob for this url".into()))?;
@@ -2083,8 +2089,7 @@ const STORE_TOP_TYPES: usize = 4;
 /// `GET /api/store/stats`: blob totals, recent and by content type, blobs no
 /// task links, and the doc count (`docs` is null when the doc store is off).
 fn store_stats(st: &State) -> Result<Response> {
-    let maps = crate::blob_refs::link_maps(st.docs.as_ref())?;
-    let refs = crate::blob_refs::index(&st.conn(), &maps)?;
+    let refs = st.refs.index(st.docs.as_ref(), || st.conn())?;
     let since = time::OffsetDateTime::now_utc() - time::Duration::days(STORE_RECENT_DAYS);
     let stats = blob::stats(&st.blobs.list()?, since, STORE_TOP_TYPES, |sha| {
         refs.contains_key(sha)
@@ -5514,6 +5519,30 @@ fn housekeeping_loop(st: &State) {
             last_prune = Some(Instant::now());
         }
         std::thread::sleep(Duration::from_secs(1).saturating_sub(started.elapsed()));
+    }
+}
+
+/// Packs the doc store hourly ([`doc::Store::maintain`]), first soon after
+/// start. Its own thread, not `housekeeping_loop`: a repack takes seconds and
+/// must not delay the once-a-second ticks.
+fn doc_maintain_loop(st: &State) {
+    let Some(docs) = &st.docs else { return };
+    while !st.stop.load(Ordering::SeqCst) {
+        let started = Instant::now();
+        match docs.maintain(false) {
+            Ok(true) => eprintln!(
+                "axe server: packed the doc store in {} ms",
+                started.elapsed().as_millis()
+            ),
+            Ok(false) => {}
+            Err(e) => eprintln!("doc store maintenance: {e:#}"),
+        }
+        for _ in 0..60 {
+            if st.stop.load(Ordering::SeqCst) {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
     }
 }
 

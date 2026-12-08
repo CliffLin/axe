@@ -26,7 +26,8 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -352,7 +353,15 @@ pub struct Store {
     git_dir: PathBuf,
     /// Serializes writes within this server.
     write: Mutex<()>,
+    /// Every doc at one commit ([`Store::list`] with no prefix), kept until
+    /// the branch moves; a later commit updates it from the commits since.
+    list_cache: Mutex<Option<(String, Arc<Vec<Entry>>)>>,
+    /// When [`Store::maintain`] last packed the repository.
+    last_maintain: Mutex<Option<Instant>>,
 }
+
+/// How often [`Store::maintain`] packs the repository.
+pub const MAINTAIN_EVERY: Duration = Duration::from_secs(3600);
 
 impl Store {
     /// Opens (creating as needed) the repository `cfg` describes; `dir`
@@ -386,6 +395,8 @@ impl Store {
         let store = Store {
             git_dir,
             write: Mutex::new(()),
+            list_cache: Mutex::new(None),
+            last_maintain: Mutex::new(None),
         };
         store.git(&["symbolic-ref", "HEAD", BRANCH], None)?;
         Ok(store)
@@ -791,19 +802,103 @@ impl Store {
         })
     }
 
-    /// Current docs (files) under `prefix`, with each one's version and time.
-    pub fn list(&self, prefix: Option<&str>) -> Result<Vec<Entry>> {
+    /// The branch head (the store's current commit), or `None` before the
+    /// first write. Any write changes it, so it keys caches of store reads.
+    pub fn head_commit(&self) -> Result<Option<String>> {
+        self.head()
+    }
+
+    /// The content of the doc (a file) at `path` in the current commit;
+    /// `None` when there is no such file.
+    pub fn read(&self, path: &str) -> Result<Option<String>> {
+        let path = check_path(path)?;
         let Some(head) = self.head()? else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
-        let tp = match prefix
+        if self.kind_at(&head, &format!("docs/{path}"))? != Some("doc") {
+            return Ok(None);
+        }
+        Ok(Some(
+            self.git(&["show", &format!("{head}:docs/{path}")], None)?,
+        ))
+    }
+
+    /// Current docs (files) under `prefix`, with each one's version and time.
+    ///
+    /// The whole list is cached by commit: a read at the cached commit costs
+    /// nothing, and after a write it is brought up to date from the commits
+    /// since (not a walk of all history). A prefix read filters the cached
+    /// list when it is current and reads git for the prefix alone otherwise.
+    pub fn list(&self, prefix: Option<&str>) -> Result<Vec<Entry>> {
+        let prefix = match prefix
             .map(|p| p.trim_matches('/'))
             .filter(|p| !p.is_empty())
         {
-            Some(p) => format!("docs/{}", check_path(p)?),
-            None => "docs".to_string(),
+            Some(p) => Some(check_path(p)?),
+            None => None,
         };
-        let tree = self.git(&["ls-tree", "-r", "-z", "--long", &head, "--", &tp], None)?;
+        let Some(head) = self.head()? else {
+            return Ok(Vec::new());
+        };
+        let Some(p) = prefix else {
+            return Ok(self.list_all(&head)?.as_ref().clone());
+        };
+        let cached = self.list_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, all)) = cached.as_ref().filter(|(h, _)| *h == head) {
+            let dir = format!("{p}/");
+            return Ok(all
+                .iter()
+                .filter(|e| e.path == p || e.path.starts_with(&dir))
+                .cloned()
+                .collect());
+        }
+        drop(cached);
+        self.list_walk(&head, &format!("docs/{p}"), None)
+    }
+
+    /// Every doc at `head`, from the cache when it is at `head`.
+    fn list_all(&self, head: &str) -> Result<Arc<Vec<Entry>>> {
+        let prev = self
+            .list_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let all = match prev {
+            Some((h, all)) if h == head => return Ok(all),
+            // Linear history: the old list plus the commits since it.
+            Some((h, all)) if self.is_ancestor(&h, head)? => {
+                self.list_walk(head, "docs", Some((&h, &all)))?
+            }
+            _ => self.list_walk(head, "docs", None)?,
+        };
+        let all = Arc::new(all);
+        let mut cache = self.list_cache.lock().unwrap_or_else(|e| e.into_inner());
+        *cache = Some((head.to_string(), Arc::clone(&all)));
+        Ok(all)
+    }
+
+    fn is_ancestor(&self, a: &str, b: &str) -> Result<bool> {
+        let st = self
+            .cmd(&["merge-base", "--is-ancestor", a, b])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .context("run git")?;
+        Ok(st.success())
+    }
+
+    /// The docs under tree path `tp` at `head`, each with the newest commit
+    /// that names it. With `since` (an ancestor commit and its full list),
+    /// only the commits after it are walked; a doc they do not name keeps
+    /// its version from that list (a doc in neither falls back to a full
+    /// walk).
+    fn list_walk(
+        &self,
+        head: &str,
+        tp: &str,
+        since: Option<(&str, &[Entry])>,
+    ) -> Result<Vec<Entry>> {
+        let tree = self.git(&["ls-tree", "-r", "-z", "--long", head, "--", tp], None)?;
         let mut sizes = BTreeMap::new();
         for line in tree.split('\0').filter(|l| !l.is_empty()) {
             let Some((meta, name)) = line.split_once('\t') else {
@@ -817,15 +912,19 @@ impl Store {
             sizes.insert(name.to_string(), size);
         }
         // One pass over history: the newest commit naming a file is its version.
+        let range = match since {
+            Some((from, _)) => format!("{from}..{head}"),
+            None => head.to_string(),
+        };
         let log = self.git(
             &[
                 "log",
                 "-z",
                 "--name-only",
                 "--format=%x1e%H%x1f%cI",
-                &head,
+                &range,
                 "--",
-                &tp,
+                tp,
             ],
             None,
         )?;
@@ -838,6 +937,17 @@ impl Store {
                 if sizes.contains_key(name) && !seen.contains_key(name) {
                     seen.insert(name.to_string(), (h.to_string(), at.to_string()));
                 }
+            }
+        }
+        if let Some((_, old)) = since {
+            for e in old {
+                let name = format!("docs/{}", e.path);
+                if sizes.contains_key(&name) && !seen.contains_key(&name) {
+                    seen.insert(name, (e.version.clone(), e.updated_at.clone()));
+                }
+            }
+            if sizes.keys().any(|n| !seen.contains_key(n)) {
+                return self.list_walk(head, tp, None);
             }
         }
         Ok(sizes
@@ -854,6 +964,40 @@ impl Store {
             .collect())
     }
 
+    /// Packs the repository when [`MAINTAIN_EVERY`] has passed since the
+    /// last pack (or `force`): loose objects into a pack (`repack -d`),
+    /// packs merged when there are many (`gc --auto`), and a commit graph
+    /// with changed-path filters, so history walks (`list`, `log`, a doc's
+    /// version) read packs instead of thousands of loose objects. Doc writes
+    /// use plumbing, which never packs on its own. Holds the write lock.
+    /// Returns whether it ran.
+    pub fn maintain(&self, force: bool) -> Result<bool> {
+        {
+            let mut last = self.last_maintain.lock().unwrap_or_else(|e| e.into_inner());
+            if !force && last.is_some_and(|t| t.elapsed() < MAINTAIN_EVERY) {
+                return Ok(false);
+            }
+            *last = Some(Instant::now());
+        }
+        let _guard = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        if self.head()?.is_none() {
+            return Ok(false);
+        }
+        self.git(&["repack", "-d", "-q"], None)?;
+        self.git(&["gc", "--auto", "--quiet"], None)?;
+        self.git(
+            &[
+                "commit-graph",
+                "write",
+                "--reachable",
+                "--changed-paths",
+                "--no-progress",
+            ],
+            None,
+        )?;
+        Ok(true)
+    }
+
     /// Attachments of one scope, or of every scope.
     pub fn attachments(&self, scope: Option<&Scope>) -> Result<Vec<Attachment>> {
         let Some(head) = self.head()? else {
@@ -864,6 +1008,25 @@ impl Store {
             &["ls-tree", "-r", "-z", "--name-only", &head, "--", &where_],
             None,
         )?;
+        // Every doc and folder path, once, rather than one `ls-tree` per
+        // attachment.
+        let tree = self.git(
+            &[
+                "ls-tree",
+                "-r",
+                "-t",
+                "-z",
+                "--name-only",
+                &head,
+                "--",
+                "docs",
+            ],
+            None,
+        )?;
+        let present: std::collections::HashSet<&str> = tree
+            .split('\0')
+            .filter_map(|f| f.strip_prefix("docs/"))
+            .collect();
         let mut out = Vec::new();
         for f in names.split('\0').filter(|f| !f.is_empty()) {
             let Some(s) = Scope::from_file(f) else {
@@ -873,7 +1036,7 @@ impl Store {
                 continue;
             }
             for p in self.attach_list(&head, f)? {
-                let exists = self.kind_at(&head, &format!("docs/{p}"))?.is_some();
+                let exists = present.contains(p.as_str());
                 out.push(Attachment {
                     scope: s.to_string(),
                     path: p,
@@ -1514,5 +1677,135 @@ mod tests {
         assert!(s.attachments(Some(&bot)).unwrap().is_empty());
         assert_eq!(paths(&s), vec!["b/two/prompt.md"]);
         assert!(s.log("b/one").unwrap()[0].message.contains("detached from"));
+    }
+
+    /// The full list as a fresh store (no cache) would compute it.
+    fn uncached(s: &Store, prefix: Option<&str>) -> Vec<Entry> {
+        let head = s.head().unwrap().unwrap();
+        let tp = prefix.map_or("docs".to_string(), |p| format!("docs/{p}"));
+        s.list_walk(&head, &tp, None).unwrap()
+    }
+
+    #[test]
+    fn list_cache_follows_every_write() {
+        let (_d, s) = store();
+        let put = |p: &str, c: &str| {
+            s.put(p, &Body::Doc(c.into()), None, "a", "").unwrap();
+        };
+        put("a.md", "one\n");
+        put("f/b.md", "b\n");
+        let first = s.list(None).unwrap();
+        assert_eq!(first, uncached(&s, None));
+        // A write moves the commit: the cached list is brought up to date
+        // (version, size and time of the changed doc; the rest unchanged).
+        put("a.md", "one two\n");
+        put("f/c.md", "c\n");
+        let after = s.list(None).unwrap();
+        assert_eq!(after, uncached(&s, None));
+        assert_ne!(after[0].version, first[0].version);
+        assert_eq!(after[0].size, 8);
+        assert_eq!(after[1], first[1]);
+        // Prefix reads match a walk of the prefix, from the cache or not.
+        assert_eq!(s.list(Some("f")).unwrap(), uncached(&s, Some("f")));
+        put("f/d.md", "d\n");
+        assert_eq!(s.list(Some("f/")).unwrap(), uncached(&s, Some("f")));
+        assert_eq!(s.list(Some("f")).unwrap().len(), 3);
+        // Removals and folder writes too.
+        s.remove("f/c.md", false, "a").unwrap();
+        s.put("g", &folder(&[("x.md", "x"), ("y.md", "y")]), None, "a", "")
+            .unwrap();
+        assert_eq!(s.list(None).unwrap(), uncached(&s, None));
+        assert_eq!(
+            paths(&s),
+            vec!["a.md", "f/b.md", "f/d.md", "g/x.md", "g/y.md"]
+        );
+        // `f` is a folder, `f/b` neither a doc nor a folder.
+        assert!(s.list(Some("f/b")).unwrap().is_empty());
+        assert_eq!(s.list(Some("g/x.md")).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn maintain_packs_and_reads_stay_the_same() {
+        let (_d, s) = store();
+        assert!(!s.maintain(true).unwrap(), "nothing to pack before a write");
+        for i in 0..5 {
+            s.put(
+                &format!("n/{i}.md"),
+                &Body::Doc(format!("{i}\n")),
+                None,
+                "a",
+                "",
+            )
+            .unwrap();
+        }
+        s.attach("n/1.md", &Scope::Global, true, "a").unwrap();
+        let before = (s.list(None).unwrap(), s.attachments(None).unwrap());
+        assert!(s.maintain(true).unwrap());
+        assert!(!s.maintain(false).unwrap(), "at most once per interval");
+        let objects = s.git(&["count-objects", "-v"], None).unwrap();
+        assert!(objects.lines().any(|l| l == "count: 0"), "{objects}");
+        assert!(s.git_dir.join("objects/info/commit-graph").is_file());
+        *s.list_cache.lock().unwrap() = None;
+        assert_eq!(
+            (s.list(None).unwrap(), s.attachments(None).unwrap()),
+            before
+        );
+        assert_eq!(s.read("n/2.md").unwrap().as_deref(), Some("2\n"));
+        assert_eq!(s.read("n").unwrap(), None);
+        assert_eq!(s.read("nope.md").unwrap(), None);
+    }
+
+    #[test]
+    fn attachments_report_existence_from_one_tree_read() {
+        let (_d, s) = store();
+        s.put("d/a.md", &Body::Doc("a".into()), None, "a", "")
+            .unwrap();
+        s.put("k", &folder(&[("SKILL.md", "s")]), None, "a", "")
+            .unwrap();
+        let bot = Scope::Owner("bot:x".into());
+        s.attach("d/a.md", &bot, true, "a").unwrap();
+        s.attach("k", &Scope::Global, true, "a").unwrap();
+        s.attach("d", &Scope::Label("l".into()), true, "a").unwrap();
+        s.attach("k", &bot, true, "a").unwrap();
+        // An attachment whose doc is gone (older stores have them): written
+        // straight into an attachment list.
+        let head = s.head().unwrap();
+        s.commit(head.as_deref(), "a", "stale", |idx| {
+            let blob = idx.git(
+                &["hash-object", "-w", "--stdin"],
+                Some(b"gone.md\nd/a.md\n"),
+            )?;
+            idx.git(
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    &format!("100644,{},attach/repo/r", blob.trim()),
+                ],
+                None,
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let got: Vec<(String, String, bool)> = s
+            .attachments(None)
+            .unwrap()
+            .into_iter()
+            .map(|a| (a.scope, a.path, a.exists))
+            .collect();
+        // The per-attachment `kind_at` it replaced gives the same answers.
+        let head = s.head().unwrap().unwrap();
+        for (_, p, exists) in &got {
+            assert_eq!(
+                *exists,
+                s.kind_at(&head, &format!("docs/{p}")).unwrap().is_some(),
+                "{p}"
+            );
+        }
+        assert!(got.contains(&("global".into(), "k".into(), true)));
+        assert!(got.contains(&("owner:bot:x".into(), "k".into(), true)));
+        assert!(got.contains(&("label:l".into(), "d".into(), true)));
+        assert!(got.contains(&("repo:r".into(), "gone.md".into(), false)));
+        assert!(got.contains(&("repo:r".into(), "d/a.md".into(), true)));
     }
 }
