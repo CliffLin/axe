@@ -13,6 +13,7 @@
 //! redelivered update dedupes; they point at their target through `edit_of` or
 //! `reply_to` (local ids).
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,7 +23,6 @@ use serde_json::{json, Value};
 use crate::ask;
 use crate::board;
 use crate::bot::{self, MessageWake, NewMessage};
-use crate::config;
 pub use crate::core::Axe;
 use crate::db::{Actor, Forbidden};
 use crate::routing::{self, Account, Routing};
@@ -54,8 +54,8 @@ const TYPING_REFRESH: Duration = Duration::from_secs(4);
 /// The words of the status line, one silent bot message edited in place
 /// from the start of the run an owner message woke until the bot answers or
 /// that run ends ([`thinking_pass`]): the first, then a random other one
-/// every [`WORD_CHANGE`] (owner msgs #6917, #6919, #6931). With `[telegram]
-/// thinking_activity` a turning [`SPINNER`] frame leads the word (owner msg
+/// every [`WORD_CHANGE`] (owner msgs #6917, #6919, #6931). With the channel
+/// option `thinking_activity` a turning [`SPINNER`] frame leads the word (owner msg
 /// #6961); without it, no spinner.
 pub const THINKING_WORDS: [&str; 10] = [
     "Thinking…",
@@ -69,7 +69,7 @@ pub const THINKING_WORDS: [&str; 10] = [
     "Working…",
     "Musing…",
 ];
-/// `[telegram] thinking_activity`: the braille spinner before the word,
+/// the channel option `thinking_activity`: the braille spinner before the word,
 /// one frame further every [`SPIN_INTERVAL`] ([`thinking_pass`]).
 pub const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 /// One spinner frame per chat at most this often (owner msg #7006): 0.5 s
@@ -79,7 +79,7 @@ pub const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦"
 const SPIN_INTERVAL: Duration = Duration::from_secs(1);
 /// How often the status line's word changes.
 const WORD_CHANGE: Duration = Duration::from_secs(8);
-/// `[telegram] thinking_activity`: the run's activity on the second line is
+/// the channel option `thinking_activity`: the run's activity on the second line is
 /// cut to this many characters, ending with "…".
 pub const ACTIVITY_MAX: usize = 60;
 /// A changed status line goes out at most this often per chat.
@@ -118,7 +118,7 @@ const UPDATE_ATTEMPTS: u32 = 3;
 /// The owner commands [`command`] routes, with the description each bot's
 /// `/` menu shows ([`Gateway::publish_commands`]). `BotCommand`: the command
 /// is 1-32 lowercase letters, digits and underscores; the description 1-256
-/// characters. `/web` is listed only with `[telegram] web_login`
+/// characters. `/web` is listed only with the channel option `web_links`
 /// ([`WEB_COMMAND`]). Typed by habit but not in the menu:
 /// [`HIDDEN_COMMANDS`].
 pub const OWNER_COMMANDS: [(&str, &str); 10] = [
@@ -152,7 +152,7 @@ pub const OWNER_COMMANDS: [(&str, &str); 10] = [
 /// `{"command": NAME}`: the name only, no argument.
 pub const COMMAND_EVENT: &str = "command";
 /// The owner command that replies with a web login link; it is in the menu
-/// and answers with a link only when `[telegram] web_login` is on.
+/// and answers with a link only when the channel option `web_links` is on.
 pub const WEB_COMMAND: &str = "web";
 /// Owner commands that are handled but not in the menu: `/stop` acts as
 /// `/cancel`; `/pause` and `/resume` were removed and only say so (an
@@ -163,7 +163,7 @@ const REMOVED_COMMAND: &str = "removed; ask your bot or the admin (/cancel abort
 /// Callback data of the *Resume* button on a bot's automatic-pause alert
 /// ([`Gateway::attention_alerts`]).
 const RESUME_BUTTON: &str = "bot:resume";
-/// The `/web` reply when `[telegram] web_login` is off.
+/// The `/web` reply when the channel option `web_links` is off.
 const WEB_OFF: &str = "The web portal is not enabled on this install.";
 /// The `/web` reply in a group, whose other members would see the link.
 const WEB_GROUP: &str = "A sign-in link goes only to my private chat: send /web there.";
@@ -903,16 +903,74 @@ impl TgBot {
     pub fn name(&self) -> String {
         self.bound.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
+
+    /// Its channel id (`channels.id`).
+    pub fn channel(&self) -> i64 {
+        self.channel
+    }
+
+    /// The chats it accepts messages from and may send to.
+    pub fn chats(&self) -> Vec<i64> {
+        self.chats.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Its channel waits for the owner's first `/start <code>`: it answers
+    /// nothing else.
+    pub fn pairing(&self) -> bool {
+        self.pairing.load(Ordering::SeqCst)
+    }
+
+    /// The supervisor stopped it: its threads end.
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
+    }
 }
 
-/// One configured Telegram bot.
-pub struct TgBot {
-    /// Its `[[telegram.bot]] name` in the server config.
-    config: String,
-    /// The axe bot it talks for: the config name, or the bot's current name
-    /// after a rename ([`Gateway::bind`], [`Gateway::renamed`]).
-    bound: std::sync::RwLock<String>,
+/// What the supervisor starts a channel with ([`Gateway::start_channel`]).
+#[derive(Clone)]
+pub struct ChannelSpec {
+    /// `channels.id`.
+    pub id: i64,
+    /// The axe bot it talks for.
+    pub bot: String,
+    /// The BotFather token, unsealed; never logged.
+    pub token: String,
     pub chats: Vec<i64>,
+    /// The channel is in `pairing`.
+    pub pairing: bool,
+    /// The channel is the ops bot (`channels.ops`).
+    pub ops: bool,
+    pub options: crate::channels::Options,
+}
+
+impl std::fmt::Debug for ChannelSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChannelSpec")
+            .field("id", &self.id)
+            .field("bot", &self.bot)
+            .field("token", &"<token>")
+            .field("chats", &self.chats)
+            .field("pairing", &self.pairing)
+            .field("ops", &self.ops)
+            .field("options", &self.options)
+            .finish()
+    }
+}
+
+/// One running Telegram channel.
+pub struct TgBot {
+    /// Its channel id.
+    channel: i64,
+    /// The axe bot it talks for; follows a rename ([`Gateway::renamed`]).
+    bound: std::sync::RwLock<String>,
+    /// Allowlisted chats; pairing adds the owner's private chat.
+    chats: std::sync::RwLock<Vec<i64>>,
+    /// See [`TgBot::pairing`].
+    pairing: AtomicBool,
+    /// The ops bot flag.
+    ops: bool,
+    /// Set when the supervisor stops it.
+    stop: AtomicBool,
     api: Api,
     /// Per-chat outbound pacing: the earliest next send.
     queues: Mutex<HashMap<i64, Arc<Mutex<Instant>>>>,
@@ -923,12 +981,13 @@ pub struct TgBot {
     id: Mutex<Option<i64>>,
     /// The web portal's base URL for every portal link this bot sends (view
     /// links, goal and task links on pins, form targets): the server's public
-    /// URL only with `[telegram] web_login` on, else `None` and no portal
-    /// links at all ([`Gateway::new`]). Blob links do not use it.
+    /// URL only with the channel option `web_links` on, else `None` and no
+    /// portal links at all ([`Gateway::start_channel`]). Blob links do not
+    /// use it.
     web: Option<String>,
-    /// `[telegram] web_login`: `/web` replies with a login link.
+    /// The channel option `web_links`: `/web` replies with a login link.
     web_login: bool,
-    /// `[telegram] thinking_activity`: the line adds the run's activity.
+    /// The channel option `thinking_activity`: the line adds the run's activity.
     thinking_activity: bool,
     /// When the owner's last accepted message or press in each chat (and
     /// thread) arrived; its status line shows until the bot next sends there.
@@ -949,18 +1008,28 @@ struct Alerts {
     last: Option<Instant>,
 }
 
-/// The gateway: all configured bots.
+/// The gateway: a supervisor of the running Telegram channels. The server
+/// builds it with no channels and starts, stops and reloads each channel
+/// as the API changes it, with no restart.
 pub struct Gateway {
-    owner: i64,
+    /// The instance owner's Telegram user id (`owner_identities`); 0: none.
+    owner: AtomicI64,
+    api_base: String,
     poll_timeout: u64,
-    bots: HashMap<String, Arc<TgBot>>,
-    /// The bot that sends runtime cards (`telegram.ops_bot`).
-    ops: Option<String>,
+    /// The server's public URL (`[blobs] public_url`).
+    web: Option<String>,
+    /// Running channels by channel id.
+    bots: std::sync::RwLock<std::collections::BTreeMap<i64, Arc<TgBot>>>,
+    /// The store the channel threads use, set by [`Gateway::start`].
+    store: std::sync::OnceLock<Arc<dyn Axe>>,
     /// Logins the owner started from a bot's chat (Add runtime, or a login
     /// method), by runtime. That login's result card goes there instead of
     /// through the ops bot ([`Gateway::runtime_alert`]).
     logins: Mutex<HashMap<String, Login>>,
 }
+
+/// `getUpdates` 409s in a row before a channel turns `error`.
+const CONFLICT_LIMIT: u32 = 2;
 
 /// Where a login started: the bot and chat of the press, and when.
 #[derive(Debug, Clone)]
@@ -1112,61 +1181,129 @@ fn poll_recovered(b: &TgBot, store: &dyn Axe, since: i64, polls: u32, min_secs: 
 }
 
 impl Gateway {
-    /// Reads each bot's token file; a bot whose token cannot be read is skipped
-    /// with a warning, so the server still starts. `web` is the server's
-    /// public URL (`[blobs] public_url`); Telegram links to the portal only
-    /// with `[telegram] web_login` on, so it is dropped here otherwise: the
-    /// one place every command, view, pin and card gets its portal base.
-    pub fn new(cfg: &config::Telegram, web: Option<String>) -> Gateway {
-        let web = web.filter(|_| cfg.web_login);
-        let mut bots = HashMap::new();
-        for b in &cfg.bots {
-            let token = match config::read_token(&config::expand_tilde(&b.token_file)) {
-                Ok(Some(t)) => t,
-                Ok(None) => {
-                    eprintln!(
-                        "telegram: bot {}: no token at {}; gateway disabled for it",
-                        b.name, b.token_file
-                    );
-                    continue;
-                }
-                Err(e) => {
-                    eprintln!("telegram: bot {}: {e:#}; gateway disabled for it", b.name);
-                    continue;
-                }
-            };
-            bots.insert(
-                b.name.clone(),
-                Arc::new(TgBot {
-                    config: b.name.clone(),
-                    bound: std::sync::RwLock::new(b.name.clone()),
-                    chats: b.chats.clone(),
-                    api: Api::new(&cfg.api_base, &token, cfg.poll_timeout),
-                    queues: Mutex::new(HashMap::new()),
-                    alerts: Mutex::new(Alerts::default()),
-                    username: Mutex::new(None),
-                    id: Mutex::new(None),
-                    web: web.clone(),
-                    web_login: cfg.web_login,
-                    thinking_activity: cfg.thinking_activity,
-                    woke: Mutex::new(HashMap::new()),
-                }),
-            );
-        }
-        for w in cfg.warnings() {
-            eprintln!("telegram: {w}");
-        }
-        let ops = cfg
-            .ops_bot
-            .clone()
-            .or(cfg.bots.first().map(|b| b.name.clone()))
-            .filter(|n| bots.contains_key(n));
+    /// A gateway with no channels. `api_base` is the Bot API base URL (a
+    /// stub in tests), `poll_timeout` the long-poll seconds and `web` the
+    /// server's public URL (`[blobs] public_url`); a channel links to the
+    /// portal only with its option `web_links` on.
+    pub fn new(api_base: &str, poll_timeout: u64, web: Option<String>) -> Gateway {
         Gateway {
-            owner: cfg.owner_user_id,
-            poll_timeout: cfg.poll_timeout,
-            bots,
-            ops,
+            owner: AtomicI64::new(0),
+            api_base: api_base.to_string(),
+            poll_timeout,
+            web,
+            bots: Default::default(),
+            store: std::sync::OnceLock::new(),
             logins: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// The instance owner's Telegram user id; 0 when none is set.
+    fn owner(&self) -> i64 {
+        self.owner.load(Ordering::SeqCst)
+    }
+
+    /// Sets (or, with `None`, clears) the instance owner.
+    pub fn set_owner(&self, owner: Option<i64>) {
+        self.owner.store(owner.unwrap_or(0), Ordering::SeqCst);
+    }
+
+    /// The running channels, oldest first.
+    fn running(&self) -> Vec<Arc<TgBot>> {
+        self.bots
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect()
+    }
+
+    /// Whether channel `id` runs.
+    pub fn is_running(&self, id: i64) -> bool {
+        self.bots
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&id)
+    }
+
+    /// The bot that sends runtime cards and alerts for bots with no
+    /// channel: the channel flagged `ops`, else the oldest paired one.
+    fn ops_bot(&self) -> Option<Arc<TgBot>> {
+        let all = self.running();
+        all.iter()
+            .find(|b| b.ops && !b.pairing())
+            .or_else(|| all.iter().find(|b| !b.pairing()))
+            .cloned()
+    }
+
+    /// Starts (or restarts) one channel: its poller, typing and board
+    /// threads. A running channel of the same id is stopped first.
+    pub fn start_channel(self: &Arc<Self>, spec: ChannelSpec) {
+        self.stop_channel(spec.id);
+        let web = self.web.clone().filter(|_| spec.options.web_links);
+        let b = Arc::new(TgBot {
+            channel: spec.id,
+            bound: std::sync::RwLock::new(spec.bot.clone()),
+            chats: std::sync::RwLock::new(spec.chats.clone()),
+            pairing: AtomicBool::new(spec.pairing),
+            ops: spec.ops,
+            stop: AtomicBool::new(false),
+            api: Api::new(&self.api_base, &spec.token, self.poll_timeout),
+            queues: Mutex::new(HashMap::new()),
+            alerts: Mutex::new(Alerts::default()),
+            username: Mutex::new(None),
+            id: Mutex::new(None),
+            web,
+            web_login: spec.options.web_links,
+            thinking_activity: spec.options.thinking_activity,
+            woke: Mutex::new(HashMap::new()),
+        });
+        self.bots
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(spec.id, Arc::clone(&b));
+        let Some(store) = self.store.get().cloned() else {
+            // Threads start with the gateway ([`Gateway::start`]).
+            return;
+        };
+        self.spawn(&b, store);
+    }
+
+    fn spawn(self: &Arc<Self>, b: &Arc<TgBot>, store: Arc<dyn Axe>) {
+        let (gw, b2, store2) = (Arc::clone(self), Arc::clone(b), Arc::clone(&store));
+        std::thread::spawn(move || gw.poll(&b2, store2.as_ref()));
+        let (b2, store2) = (Arc::clone(b), Arc::clone(&store));
+        std::thread::spawn(move || board_loop(&b2, store2.as_ref()));
+        let (b, store) = (Arc::clone(b), Arc::clone(&store));
+        std::thread::spawn(move || typing_loop(&b, store.as_ref()));
+    }
+
+    /// Stops channel `id` if it runs: its threads end at their next check,
+    /// and it sends nothing more. Returns whether it ran.
+    pub fn stop_channel(&self, id: i64) -> bool {
+        let b = self
+            .bots
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
+        match b {
+            Some(b) => {
+                b.stop.store(true, Ordering::SeqCst);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Removes `b` from the running channels when it is still the one
+    /// running for its channel (a reload may have replaced it).
+    fn retire(&self, b: &TgBot) {
+        b.stop.store(true, Ordering::SeqCst);
+        let mut bots = self.bots.write().unwrap_or_else(|e| e.into_inner());
+        if bots
+            .get(&b.channel)
+            .is_some_and(|r| std::ptr::eq(r.as_ref(), b))
+        {
+            bots.remove(&b.channel);
         }
     }
 
@@ -1217,59 +1354,42 @@ impl Gateway {
         Some((b.name(), s.chat))
     }
 
-    /// The Telegram bot that talks for axe bot `name`; also found by its
-    /// config name, which a renamed bot's config may still hold.
-    pub fn bot(&self, name: &str) -> Result<&Arc<TgBot>> {
-        self.bots
-            .values()
-            .find(|b| b.name() == name)
-            .or_else(|| self.bots.get(name))
-            .with_context(|| format!("telegram is not configured for bot {name}"))
+    /// The running Telegram channel of axe bot `name`.
+    pub fn bot(&self, name: &str) -> Result<Arc<TgBot>> {
+        self.running()
+            .into_iter()
+            .find(|b| b.name() == name && !b.pairing())
+            .with_context(|| format!("telegram is not connected for bot {name}"))
     }
 
-    /// The axe bots the gateway talks for.
+    /// The axe bots the gateway talks for (paired channels).
     pub fn names(&self) -> Vec<String> {
-        let mut n: Vec<String> = self.bots.values().map(|b| b.name()).collect();
+        let mut n: Vec<String> = self
+            .running()
+            .iter()
+            .filter(|b| !b.pairing())
+            .map(|b| b.name())
+            .collect();
         n.sort();
         n
     }
 
-    /// Binds each configured bot to the axe bot its config name stands for
-    /// (`bot::bound_name`): a bot renamed since the config was written keeps
-    /// its Telegram bot until the config names it anew.
-    pub fn bind(&self, store: &dyn Axe) {
-        for b in self.bots.values() {
-            match store.bound_name(&b.config) {
-                Ok(Some(name)) if name != b.config => {
-                    eprintln!(
-                        "telegram: bot {}: bound to axe bot {name} (renamed); the config may name it {name}",
-                        b.config
-                    );
-                    *b.bound.write().unwrap_or_else(|e| e.into_inner()) = name;
-                }
-                Ok(_) => {}
-                Err(e) => eprintln!("telegram: bot {}: bind: {e:#}", b.config),
-            }
-        }
-    }
-
-    /// Re-binds the Telegram bot of axe bot `old`, just renamed to `new`.
-    /// Returns its config name, if the gateway has one for it.
+    /// Re-binds the Telegram channel of axe bot `old`, just renamed to
+    /// `new`. Returns the new name when the gateway runs one for it.
     pub fn renamed(&self, old: &str, new: &str) -> Option<String> {
-        let b = self.bots.values().find(|b| b.name() == old)?;
+        let b = self.running().into_iter().find(|b| b.name() == old)?;
         *b.bound.write().unwrap_or_else(|e| e.into_inner()) = new.to_string();
-        Some(b.config.clone())
+        Some(new.to_string())
     }
 
-    /// Starts one poller, one typing and one board thread per bot.
+    /// Starts the threads of every channel started so far, and of each one
+    /// started from now on, plus the retro loop. Call once.
     pub fn start(self: &Arc<Self>, store: Arc<dyn Axe>) {
-        for b in self.bots.values() {
-            let (gw, b2, store2) = (Arc::clone(self), Arc::clone(b), Arc::clone(&store));
-            std::thread::spawn(move || gw.poll(&b2, store2.as_ref()));
-            let (b2, store2) = (Arc::clone(b), Arc::clone(&store));
-            std::thread::spawn(move || board_loop(&b2, store2.as_ref()));
-            let (b, store) = (Arc::clone(b), Arc::clone(&store));
-            std::thread::spawn(move || typing_loop(&b, store.as_ref()));
+        if self.store.set(Arc::clone(&store)).is_err() {
+            return;
+        }
+        for b in self.running() {
+            self.spawn(&b, Arc::clone(&store));
         }
         let (gw, store) = (Arc::clone(self), Arc::clone(&store));
         std::thread::spawn(move || gw.retro_loop(store.as_ref()));
@@ -1328,9 +1448,9 @@ impl Gateway {
         // The owner's private chat when the bot may write there.
         let chat = self
             .bot(name)?
-            .chats
-            .contains(&self.owner)
-            .then_some(self.owner);
+            .chats()
+            .contains(&self.owner())
+            .then_some(self.owner());
         let v = self.send_retro(
             store,
             name,
@@ -1357,7 +1477,9 @@ impl Gateway {
         let mut failures: HashMap<i64, u32> = HashMap::new();
         // (first failure, failed polls) since the last successful getUpdates.
         let mut outage: Option<(i64, u32)> = None;
-        while !store.stopping() {
+        let mut conflicts = 0u32;
+        let live = |b: &TgBot| !store.stopping() && !b.stopped();
+        while live(b) {
             let id = store.bot_id(&b.name()).ok();
             let Some(id) = id else {
                 // Updates wait up to 24 h on Telegram until the bot exists.
@@ -1365,12 +1487,20 @@ impl Gateway {
                 continue;
             };
             if !started {
-                self.startup(b);
+                match self.startup(b, store) {
+                    Ok(()) => {}
+                    Err(e) => {
+                        self.fail(b, store, &e);
+                        return;
+                    }
+                }
                 last_attention = store.last_bot_event(id);
                 started = true;
             }
-            if let Err(e) = self.attention_alerts(b, store, id, &mut last_attention) {
-                eprintln!("telegram: bot {}: attention alerts: {e:#}", b.name());
+            if !b.pairing() {
+                if let Err(e) = self.attention_alerts(b, store, id, &mut last_attention) {
+                    eprintln!("telegram: bot {}: attention alerts: {e:#}", b.name());
+                }
             }
             let mut params =
                 json!({"timeout": self.poll_timeout, "allowed_updates": ALLOWED_UPDATES});
@@ -1379,10 +1509,39 @@ impl Gateway {
             }
             let updates = match b.api.call("getUpdates", &params) {
                 Ok(u) => {
+                    conflicts = 0;
                     if let Some((since, polls)) = outage.take() {
                         poll_recovered(b, store, since, polls, 2 * self.poll_timeout);
                     }
                     u
+                }
+                Err(_) if !live(b) => return,
+                Err(e) if e.code == Some(409) => {
+                    // Another poller or a webhook on this token: do not fight.
+                    conflicts += 1;
+                    eprintln!("telegram: bot {}: {e}", b.name());
+                    if conflicts >= CONFLICT_LIMIT {
+                        self.fail(
+                            b,
+                            store,
+                            &format!(
+                                "another getUpdates poller or a webhook uses this token ({}); \
+                                 stop it or delete the webhook, then enable the channel",
+                                e.description
+                            ),
+                        );
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_secs(2));
+                    continue;
+                }
+                Err(e) if e.code == Some(401) => {
+                    self.fail(
+                        b,
+                        store,
+                        &format!("invalid token ({}): replace token", e.description),
+                    );
+                    return;
                 }
                 Err(e) => {
                     eprintln!("telegram: bot {}: {e}", b.name());
@@ -1393,6 +1552,10 @@ impl Gateway {
                     continue;
                 }
             };
+            if !live(b) {
+                // Not confirmed: the channel's next poller gets them.
+                return;
+            }
             for u in updates.as_array().into_iter().flatten() {
                 let Some(uid) = u["update_id"].as_i64() else {
                     continue;
@@ -1428,14 +1591,42 @@ impl Gateway {
         }
     }
 
-    /// `getMe` warning about group joins.
-    fn startup(&self, b: &TgBot) {
+    /// The channel failed for good (`error`): stops it, records the state
+    /// and tells the owner through another channel, if one runs.
+    fn fail(&self, b: &TgBot, store: &dyn Axe, error: &str) {
+        eprintln!("telegram: bot {}: channel error: {error}", b.name());
+        self.retire(b);
+        if let Err(e) = store.channel_report(b.channel, Err(error.to_string())) {
+            eprintln!("telegram: bot {}: record channel error: {e:#}", b.name());
+        }
+        if let Some(ops) = self.ops_bot().filter(|o| o.channel != b.channel) {
+            self.notify_owner(
+                &ops,
+                store,
+                &format!(
+                    "axe bot {}: its Telegram channel stopped: {error}",
+                    b.name()
+                ),
+            );
+        }
+    }
+
+    /// `getMe`: records the bot's id and handle, and warns about group
+    /// joins. An invalid token (401, 404) is an error; a network failure is
+    /// not (the poller retries).
+    fn startup(&self, b: &TgBot, store: &dyn Axe) -> std::result::Result<(), String> {
         match b.api.call("getMe", &json!({})) {
             Ok(me) => {
                 *b.username.lock().unwrap_or_else(|e| e.into_inner()) =
                     me["username"].as_str().map(String::from);
                 *b.id.lock().unwrap_or_else(|e| e.into_inner()) = me["id"].as_i64();
-                let groups = b.chats.iter().any(|c| *c < 0);
+                if let Some(external) = me["id"].as_i64() {
+                    let username = me["username"].as_str().map(String::from);
+                    store
+                        .channel_report(b.channel, Ok((external.to_string(), username)))
+                        .map_err(|e| format!("{e:#}"))?;
+                }
+                let groups = b.chats().iter().any(|c| *c < 0);
                 if me["can_join_groups"] == true && !groups {
                     eprintln!(
                         "telegram: bot {} (@{}) can join groups but no group is allowlisted; \
@@ -1445,13 +1636,22 @@ impl Gateway {
                     );
                 }
             }
+            Err(e) if matches!(e.code, Some(401 | 404)) => {
+                return Err(format!(
+                    "invalid token (getMe: {}): replace token",
+                    e.description
+                ));
+            }
             Err(e) => eprintln!("telegram: bot {}: {e}", b.name()),
         }
-        self.publish_commands(b);
+        if !b.pairing() {
+            self.publish_commands(b);
+        }
+        Ok(())
     }
 
     /// Sets the `/` menu to [`OWNER_COMMANDS`] (`/web` only in the private
-    /// chat and only with `[telegram] web_login`) where the owner can use them:
+    /// chat and only with the channel option `web_links`) where the owner can use them:
     /// the owner's private chat (a `chat` scope; its id is the owner's user
     /// id) and, for each allowlisted group, the owner there (`chat_member`).
     /// Nobody else gets a menu. Runs at every start, so a changed command set
@@ -1465,7 +1665,7 @@ impl Gateway {
                 .map(|(c, d)| json!({"command": c, "description": d}))
                 .collect()
         };
-        for scope in command_scopes(self.owner, &b.chats) {
+        for scope in command_scopes(self.owner(), &b.chats()) {
             let private = scope["type"] == "chat";
             let params = json!({"commands": commands(private), "scope": scope});
             if let Err(e) = b.api.call("setMyCommands", &params) {
@@ -1549,11 +1749,11 @@ impl Gateway {
         keyboard: Option<Value>,
         flags: Value,
     ) {
-        let mut params = json!({"chat_id": self.owner, "text": text});
+        let mut params = json!({"chat_id": self.owner(), "text": text});
         if let Some(k) = keyboard {
             params["reply_markup"] = k;
         }
-        match b.paced(store, self.owner, || b.api.call("sendMessage", &params)) {
+        match b.paced(store, self.owner(), || b.api.call("sendMessage", &params)) {
             Ok(sent) => {
                 if let Err(e) = record_out(
                     store,
@@ -1620,6 +1820,10 @@ impl Gateway {
     /// Handles one update; returns after its effects are committed.
     pub fn handle_update(&self, b: &TgBot, store: &dyn Axe, u: &Value) -> Result<()> {
         let uid = u["update_id"].as_i64().unwrap_or_default();
+        if self.pairing_update(b, store, u)? || b.pairing() {
+            // A channel in pairing answers only a valid `/start <code>`.
+            return Ok(());
+        }
         if u["message"].is_object() {
             self.inbound(b, store, uid, &u["message"], false)
         } else if u["edited_message"].is_object() {
@@ -1635,13 +1839,70 @@ impl Gateway {
         }
     }
 
+    /// An owner pairing (`/start <code>` from a person in their private
+    /// chat with the bot, `channels::pair`): returns true when the update
+    /// was one and is handled. A wrong or expired code gets no reply; in a
+    /// channel already active it then goes on as any other message.
+    fn pairing_update(&self, b: &TgBot, store: &dyn Axe, u: &Value) -> Result<bool> {
+        let m = &u["message"];
+        let (Some(text), Some(from), Some(chat)) = (
+            m["text"].as_str(),
+            m["from"]["id"].as_i64(),
+            m["chat"]["id"].as_i64(),
+        ) else {
+            return Ok(false);
+        };
+        let me = b.username.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let Some(code) = start_code(text, me.as_deref()) else {
+            return Ok(false);
+        };
+        let person = m["from"]["is_bot"] == false
+            && m["chat"]["type"] == "private"
+            && chat == from
+            && m["sender_chat"].is_null()
+            && m["via_bot"].is_null()
+            && m["forward_origin"].is_null();
+        if !person || code.is_empty() || code.len() > 64 {
+            return Ok(false);
+        }
+        if !b.pairing() && !store.channel_pairing_open(b.channel)? {
+            return Ok(false);
+        }
+        let display = m["from"]["username"]
+            .as_str()
+            .map(|u| format!("@{u}"))
+            .or(m["from"]["first_name"].as_str().map(String::from));
+        let reply = match store.channel_pair(b.channel, code, from, display.as_deref(), chat)? {
+            crate::channels::Paired::Invalid => return Ok(b.pairing()),
+            crate::channels::Paired::OtherOwner => crate::channels::OTHER_OWNER.to_string(),
+            crate::channels::Paired::Paired { bot, owner, .. } => {
+                self.set_owner(Some(owner));
+                {
+                    let mut chats = b.chats.write().unwrap_or_else(|e| e.into_inner());
+                    if !chats.contains(&chat) {
+                        chats.push(chat);
+                    }
+                }
+                b.pairing.store(false, Ordering::SeqCst);
+                self.publish_commands(b);
+                eprintln!("telegram: bot {bot}: paired with the owner's private chat");
+                format!("Connected to axe bot {bot}.")
+            }
+        };
+        let params = json!({"chat_id": chat, "text": reply});
+        if let Err(e) = b.api.call("sendMessage", &params) {
+            eprintln!("telegram: bot {}: pairing reply: {e}", b.name());
+        }
+        Ok(true)
+    }
+
     fn inbound(&self, b: &TgBot, store: &dyn Axe, uid: i64, m: &Value, edit: bool) -> Result<()> {
         let chat = m["chat"]["id"].as_i64();
         let kind = if edit { "edited_message" } else { "message" };
         if own_pin(*b.id.lock().unwrap_or_else(|e| e.into_inner()), m) {
             return Ok(());
         }
-        let actor = match verified_owner(self.owner, &b.chats, &m["from"], m, chat) {
+        let actor = match verified_owner(self.owner(), &b.chats(), &m["from"], m, chat) {
             Ok(a) => a,
             Err(reason) => {
                 let from = m["from"]["id"].as_i64();
@@ -1739,7 +2000,7 @@ impl Gateway {
 
     fn button(&self, b: &TgBot, store: &dyn Axe, uid: i64, cq: &Value) -> Result<()> {
         let chat = cq["message"]["chat"]["id"].as_i64();
-        let actor = match verified_owner(self.owner, &b.chats, &cq["from"], &json!({}), chat) {
+        let actor = match verified_owner(self.owner(), &b.chats(), &cq["from"], &json!({}), chat) {
             Ok(a) => a,
             Err(reason) => {
                 let from = cq["from"]["id"].as_i64();
@@ -2308,9 +2569,9 @@ impl Gateway {
 
     /// Checks that `name` can send a form prompt: a configured bot that may
     /// write to the owner's private chat (a Mini App button needs one).
-    pub fn form_sender(&self, name: &str) -> Result<&Arc<TgBot>> {
+    pub fn form_sender(&self, name: &str) -> Result<Arc<TgBot>> {
         let b = self.bot(name)?;
-        if !b.chats.contains(&self.owner) {
+        if !b.chats().contains(&self.owner()) {
             bail!(
                 "bot {name} cannot write to the owner's private chat, which a Mini App button needs"
             );
@@ -2331,10 +2592,10 @@ impl Gateway {
         link: &str,
         open: impl FnOnce(&crate::form::Prompt) -> Vec<(String, String)>,
     ) -> Result<Value> {
-        let b = self.form_sender(name)?;
+        let b = &*self.form_sender(name)?;
         store.bot_id(name)?;
         let name = name.to_string();
-        let chat = self.owner;
+        let chat = self.owner();
         let buttons = open(&crate::form::Prompt {
             bot: name.clone(),
             chat,
@@ -2372,9 +2633,9 @@ impl Gateway {
         text: &str,
         link: &str,
     ) -> Result<Value> {
-        let b = self.form_sender(name)?;
+        let b = &*self.form_sender(name)?;
         store.bot_id(name)?;
-        let chat = self.owner;
+        let chat = self.owner();
         let p = json!({
             "chat_id": chat,
             "text": text,
@@ -2410,7 +2671,7 @@ impl Gateway {
         open: Option<&[(String, String)]>,
     ) {
         if let Ok(b) = self.bot(bot) {
-            self.form_say(b, store, chat, None, &crate::form::outcome_text(f), open);
+            self.form_say(&b, store, chat, None, &crate::form::outcome_text(f), open);
         }
     }
 
@@ -2427,21 +2688,16 @@ impl Gateway {
         let (name, chat) = match self.login_origin(a) {
             Some((name, chat)) => (name, Some(chat)),
             None => {
-                let Some(name) = self
-                    .ops
-                    .as_deref()
-                    .and_then(|o| self.bot(o).ok())
-                    .map(|b| b.name())
-                else {
+                let Some(name) = self.ops_bot().map(|b| b.name()) else {
                     return Ok(
                         json!({"sent": false, "reason": "no telegram bot to send runtime cards"}),
                     );
                 };
                 let chat = self
                     .bot(&name)?
-                    .chats
-                    .contains(&self.owner)
-                    .then_some(self.owner);
+                    .chats()
+                    .contains(&self.owner())
+                    .then_some(self.owner());
                 (name, chat)
             }
         };
@@ -2463,13 +2719,13 @@ impl Gateway {
         }
         if a["state"] == crate::runtime::OK && !nearly {
             // A bot not created yet has no cards.
-            for b in self.bots.values() {
+            for b in self.running() {
                 let Ok(open) = store.open_runtime_cards(&b.name()) else {
                     continue;
                 };
                 for m in open {
                     if card_runtime(&m).as_deref() == Some(runtime) {
-                        close_runtime_card(b, store, &m, runtime, Closed::Ok)?;
+                        close_runtime_card(&b, store, &m, runtime, Closed::Ok)?;
                     }
                 }
             }
@@ -2515,7 +2771,7 @@ impl Gateway {
     pub fn owner_alert(&self, store: &dyn Axe, bot: &str, text: &str) -> Result<Value> {
         let name = match self.bot(bot) {
             Ok(b) => b.name(),
-            Err(_) => match self.ops.as_deref().and_then(|o| self.bot(o).ok()) {
+            Err(_) => match self.ops_bot() {
                 Some(b) => b.name(),
                 None => {
                     return Ok(
@@ -2526,9 +2782,9 @@ impl Gateway {
         };
         let chat = self
             .bot(&name)?
-            .chats
-            .contains(&self.owner)
-            .then_some(self.owner);
+            .chats()
+            .contains(&self.owner())
+            .then_some(self.owner());
         let opts = SendOpts {
             chat,
             ..SendOpts::default()
@@ -2756,7 +3012,7 @@ impl Gateway {
             status,
             "member" | "administrator" | "restricted" | "creator"
         );
-        let allowed = chat.is_some_and(|c| b.chats.contains(&c));
+        let allowed = chat.is_some_and(|c| b.chats().contains(&c));
         if joined && !allowed {
             let left = match chat {
                 Some(c) => match b.api.call("leaveChat", &json!({"chat_id": c})) {
@@ -2783,7 +3039,7 @@ impl Gateway {
 
     fn reaction(&self, b: &TgBot, store: &dyn Axe, uid: i64, r: &Value) -> Result<()> {
         let chat = r["chat"]["id"].as_i64();
-        let actor = match verified_owner(self.owner, &b.chats, &r["user"], r, chat) {
+        let actor = match verified_owner(self.owner(), &b.chats(), &r["user"], r, chat) {
             Ok(a) => a,
             Err(reason) => {
                 let from = r["user"]["id"].as_i64();
@@ -2926,14 +3182,14 @@ impl Gateway {
     }
 
     /// `/web`: a one-time login link to the web portal as plain text, or
-    /// [`WEB_OFF`] when `[telegram] web_login` is off, or [`WEB_GROUP`] in a
+    /// [`WEB_OFF`] when the channel option `web_links` is off, or [`WEB_GROUP`] in a
     /// group (only the owner's private chat gets a link). The link preview is
     /// off, since Telegram fetching the link would use up the code, and the
     /// recorded reply leaves the link out, so it never reaches the history.
     fn web_reply(&self, b: &TgBot, store: &dyn Axe, chat: i64, tg_id: i64, thread: Option<i64>) {
         let (text, record) = if !b.web_login {
             (WEB_OFF.to_string(), WEB_OFF.to_string())
-        } else if chat != self.owner {
+        } else if chat != self.owner() {
             (WEB_GROUP.to_string(), WEB_GROUP.to_string())
         } else {
             match store.login_link() {
@@ -3015,8 +3271,9 @@ impl Gateway {
             (None, Some(r)) => r.chat_id,
             (None, None) => store
                 .last_inbound_chat(&b.name())?
-                .filter(|c| b.chats.contains(c))
-                .unwrap_or(b.chats[0]),
+                .filter(|c| b.chats().contains(c))
+                .or_else(|| b.chats().first().copied())
+                .with_context(|| format!("bot {} has no allowlisted chat yet", b.name()))?,
         };
         b.allowed(chat)?;
         Ok((chat, reply))
@@ -3030,7 +3287,7 @@ impl Gateway {
         text: &str,
         o: &SendOpts,
     ) -> Result<Vec<Value>> {
-        let b = self.bot(name)?;
+        let b = &*self.bot(name)?;
         if text.trim().is_empty() {
             bail!("text must not be empty");
         }
@@ -3116,7 +3373,7 @@ impl Gateway {
         caption: Option<&str>,
         o: &SendOpts,
     ) -> Result<Value> {
-        let b = self.bot(name)?;
+        let b = &*self.bot(name)?;
         check_upload(kind, bytes.len() as u64)?;
         let method = match kind {
             "photo" => "sendPhoto",
@@ -3180,7 +3437,7 @@ impl Gateway {
         buttons: Option<&[(String, String)]>,
         rows: &[usize],
     ) -> Result<Value> {
-        let b = self.bot(name)?;
+        let b = &*self.bot(name)?;
         let m = self.own_message(b, store, msg)?;
         if m.direction != "out" || m.kind != "text" {
             bail!("only the bot's own text messages can be edited");
@@ -3248,7 +3505,7 @@ impl Gateway {
         pin: bool,
         silent: bool,
     ) -> Result<Value> {
-        let b = self.bot(name)?;
+        let b = &*self.bot(name)?;
         let m = self.own_message(b, store, msg)?;
         if m.direction != "out" {
             bail!("only the bot's own messages can be pinned or unpinned");
@@ -3268,7 +3525,7 @@ impl Gateway {
     }
 
     pub fn react(&self, store: &dyn Axe, name: &str, msg: i64, emoji: &str) -> Result<Value> {
-        let b = self.bot(name)?;
+        let b = &*self.bot(name)?;
         let m = self.own_message(b, store, msg)?;
         b.api.call(
             "setMessageReaction",
@@ -3278,7 +3535,7 @@ impl Gateway {
     }
 
     pub fn delete(&self, store: &dyn Axe, name: &str, msg: i64) -> Result<Value> {
-        let b = self.bot(name)?;
+        let b = &*self.bot(name)?;
         let m = self.own_message(b, store, msg)?;
         b.api.call(
             "deleteMessage",
@@ -3290,7 +3547,7 @@ impl Gateway {
     }
 
     pub fn typing(&self, store: &dyn Axe, name: &str, chat: Option<i64>) -> Result<Value> {
-        let b = self.bot(name)?;
+        let b = &*self.bot(name)?;
         let (chat, _) = self.target(b, store, chat, None)?;
         b.api.call(
             "sendChatAction",
@@ -3308,7 +3565,7 @@ impl Gateway {
         msg: i64,
         n: Option<usize>,
     ) -> Result<(String, String, Vec<u8>)> {
-        let b = self.bot(name)?;
+        let b = &*self.bot(name)?;
         let m = self.own_message(b, store, msg)?;
         let list = m.attachments.as_array().cloned().unwrap_or_default();
         let a = match (n, list.len()) {
@@ -3357,12 +3614,12 @@ impl Gateway {
 fn typing_loop(b: &TgBot, store: &dyn Axe) {
     let mut last: HashMap<(i64, Option<i64>), Instant> = HashMap::new();
     let mut lines: HashMap<(i64, Option<i64>), Line> = HashMap::new();
-    while !store.stopping() {
+    while !store.stopping() && !b.stopped() {
         // The bot may not exist yet.
         let chats = store.live_chats(&b.name()).unwrap_or_default();
         last.retain(|k, _| chats.contains(k));
         for (chat, thread) in chats {
-            if !b.chats.contains(&chat) {
+            if !b.chats().contains(&chat) {
                 continue;
             }
             let due = last
@@ -3496,8 +3753,8 @@ impl Line {
 /// while the run woken there is live (`live` holds the chats with a live
 /// run; the line starts with the run, owner msg #8325). It is one silent bot
 /// message, sent at the first frame and then edited in place when it
-/// changes (a new word every [`WORD_CHANGE`]; with `[telegram]
-/// thinking_activity` the live run's activity), at most every
+/// changes (a new word every [`WORD_CHANGE`]; with the channel
+/// option `thinking_activity` the live run's activity), at most every
 /// [`LINE_MIN_INTERVAL`]. With `thinking_activity` the [`SPINNER`] also
 /// turns one frame every [`SPIN_INTERVAL`] and holds its frame after a 429.
 /// Not a `sendMessageDraft`: while a bot draft is live in the chat Telegram
@@ -3651,9 +3908,13 @@ fn thinking_pass(
 /// `board_error` bot event) and retried with backoff.
 fn board_loop(b: &TgBot, store: &dyn Axe) {
     let mut backoff: Option<Duration> = None;
-    while !store.stopping() {
+    while !store.stopping() && !b.stopped() {
         let seen = store.seq();
-        match board_pass(b, store) {
+        let pass = match b.pairing() {
+            true => Ok(()),
+            false => board_pass(b, store),
+        };
+        match pass {
             Ok(_) => backoff = None,
             Err(e) => {
                 let mut d = backoff.map_or(BOARD_RETRY, |d| (d * 2).min(BOARD_RETRY_MAX));
@@ -3673,7 +3934,7 @@ fn board_loop(b: &TgBot, store: &dyn Axe) {
         match backoff {
             Some(d) => {
                 let end = Instant::now() + d;
-                while !store.stopping() && Instant::now() < end {
+                while !store.stopping() && !b.stopped() && Instant::now() < end {
                     std::thread::sleep(Duration::from_millis(200).min(end - Instant::now()));
                 }
             }
@@ -4362,6 +4623,23 @@ fn command<'a>(text: &'a str, me: Option<&str>) -> Option<(&'static str, &'a str
         .map(|c| (*c, arg.trim()))
 }
 
+/// The argument of `/start <code>` (or `/start@me <code>`), trimmed.
+fn start_code<'a>(text: &'a str, me: Option<&str>) -> Option<&'a str> {
+    let rest = text.strip_prefix("/start")?;
+    let rest = match rest.strip_prefix('@') {
+        Some(r) => {
+            let (to, arg) = r.split_once(char::is_whitespace).unwrap_or((r, ""));
+            if me.is_none_or(|me| !me.eq_ignore_ascii_case(to)) {
+                return None;
+            }
+            arg
+        }
+        None if rest.starts_with(char::is_whitespace) => rest,
+        None => return None,
+    };
+    Some(rest.trim())
+}
+
 /// The `BotCommandScope`s of the owner's command menu: the owner's private
 /// chat when it is allowlisted, and the owner in each allowlisted group.
 fn command_scopes(owner: i64, chats: &[i64]) -> Vec<Value> {
@@ -4412,7 +4690,7 @@ fn record_out(
 impl TgBot {
     /// The outbound allowlist.
     fn allowed(&self, chat: i64) -> Result<()> {
-        if !self.chats.contains(&chat) {
+        if !self.chats().contains(&chat) {
             return Err(Forbidden(format!(
                 "chat {chat} is not in bot {}'s Telegram allowlist",
                 self.name()

@@ -1,0 +1,997 @@
+#![cfg(feature = "telegram")]
+//! API-managed Telegram channels against a stub Bot API (store doc
+//! harvis/docs/decisions/axe-channels-and-cloud-login.md, section 3.4):
+//! connect, owner pairing, disable/enable, token rotation and removal with
+//! no restart; wrong, expired and foreign pairings; `getUpdates` 409 and
+//! webhooks; the `[telegram]` import; a lost server key. No token may show
+//! in an API response, the CLI, the audit events or the server log.
+mod common;
+
+use std::collections::{HashMap, HashSet};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use common::{Server, TOKEN};
+use serde_json::{json, Value};
+
+const COS: &str = "123456:SECRET-cos-token";
+const COS2: &str = "123456:SECRET-cos-rotated";
+const AUX: &str = "654321:SECRET-aux-token";
+const OTHER: &str = "777777:SECRET-other-token";
+const TOKENS: [&str; 4] = [COS, COS2, AUX, OTHER];
+const OWNER: i64 = 111;
+const STRANGER: i64 = 222;
+const GROUP: i64 = -500;
+
+#[derive(Default)]
+struct StubState {
+    /// token -> (bot user id, username): `getMe`; any other token is a 401.
+    bots: HashMap<String, (i64, String)>,
+    /// token -> webhook URL.
+    webhooks: HashMap<String, String>,
+    /// tokens whose `getUpdates` answers 409.
+    conflict: HashSet<String>,
+    /// (token, update) queued.
+    updates: Vec<(String, Value)>,
+    /// (token, method, params).
+    calls: Vec<(String, String, Value)>,
+    next_message: i64,
+}
+
+struct Stub {
+    url: String,
+    state: Arc<Mutex<StubState>>,
+}
+
+impl Stub {
+    fn start() -> Stub {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let mut st = StubState {
+            next_message: 1000,
+            ..Default::default()
+        };
+        st.bots.insert(COS.into(), (999, "cos_bot".into()));
+        st.bots.insert(COS2.into(), (999, "cos_bot".into()));
+        st.bots.insert(AUX.into(), (998, "aux_bot".into()));
+        st.bots.insert(OTHER.into(), (997, "other_bot".into()));
+        let state = Arc::new(Mutex::new(st));
+        let st = Arc::clone(&state);
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let st = Arc::clone(&st);
+                std::thread::spawn(move || {
+                    let _ = serve(&st, stream);
+                });
+            }
+        });
+        Stub { url, state }
+    }
+
+    fn push(&self, token: &str, u: Value) {
+        self.state.lock().unwrap().updates.push((token.into(), u));
+    }
+
+    fn calls(&self, token: &str, method: &str) -> Vec<Value> {
+        self.state
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|(t, m, _)| t == token && m == method)
+            .map(|(_, _, p)| p.clone())
+            .collect()
+    }
+
+    /// Texts sent by `token`'s bot to `chat`.
+    fn sent(&self, token: &str, chat: i64) -> Vec<String> {
+        self.calls(token, "sendMessage")
+            .iter()
+            .filter(|p| p["chat_id"] == chat)
+            .map(|p| p["text"].as_str().unwrap_or("").to_string())
+            .collect()
+    }
+
+    fn polls(&self, token: &str) -> usize {
+        self.calls(token, "getUpdates").len()
+    }
+
+    /// Waits until `token`'s poller confirmed `update` (asked past it).
+    fn wait_confirmed(&self, token: &str, update: i64) {
+        wait_for(&format!("{token:.6} confirms {update}"), 20, || {
+            self.calls(token, "getUpdates")
+                .iter()
+                .any(|p| p["offset"].as_i64().is_some_and(|o| o > update))
+        });
+    }
+}
+
+fn serve(st: &Mutex<StubState>, stream: TcpStream) -> std::io::Result<()> {
+    let mut r = BufReader::new(stream.try_clone()?);
+    let mut line = String::new();
+    r.read_line(&mut line)?;
+    let path = line.split(' ').nth(1).unwrap_or("").to_string();
+    let mut len = 0usize;
+    loop {
+        let mut h = String::new();
+        r.read_line(&mut h)?;
+        let h = h.trim_end();
+        if h.is_empty() {
+            break;
+        }
+        if let Some((k, v)) = h.split_once(':') {
+            if k.eq_ignore_ascii_case("content-length") {
+                len = v.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+    let mut body = vec![0; len];
+    r.read_exact(&mut body)?;
+    let (token, method) = path
+        .strip_prefix("/bot")
+        .and_then(|p| p.rsplit_once('/'))
+        .map(|(t, m)| (t.to_string(), m.to_string()))
+        .unwrap_or_default();
+    let params: Value = serde_json::from_slice(&body).unwrap_or(json!({}));
+    let (status, out) = api(st, &token, &method, params);
+    let out = out.to_string();
+    let mut w = stream;
+    write!(
+        w,
+        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}",
+        out.len()
+    )?;
+    w.flush()
+}
+
+fn api(st: &Mutex<StubState>, token: &str, method: &str, params: Value) -> (u16, Value) {
+    let fail = |code: u16, d: &str| {
+        (
+            code,
+            json!({"ok": false, "error_code": code, "description": d}),
+        )
+    };
+    {
+        let mut s = st.lock().unwrap();
+        s.calls.push((token.into(), method.into(), params.clone()));
+        if !s.bots.contains_key(token) {
+            return fail(401, "Unauthorized");
+        }
+    }
+    let ok = |v: Value| (200, json!({"ok": true, "result": v}));
+    match method {
+        "getMe" => {
+            let s = st.lock().unwrap();
+            let (id, user) = s.bots[token].clone();
+            ok(
+                json!({"id": id, "is_bot": true, "first_name": "B", "username": user, "can_join_groups": false}),
+            )
+        }
+        "getWebhookInfo" => {
+            let s = st.lock().unwrap();
+            let url = s.webhooks.get(token).cloned().unwrap_or_default();
+            ok(json!({"url": url, "pending_update_count": 0}))
+        }
+        "deleteWebhook" => {
+            st.lock().unwrap().webhooks.remove(token);
+            ok(json!(true))
+        }
+        "getUpdates" => {
+            if st.lock().unwrap().conflict.contains(token) {
+                return fail(
+                    409,
+                    "Conflict: terminated by other getUpdates request; make sure that only one bot instance is running",
+                );
+            }
+            let end = Instant::now() + Duration::from_millis(300);
+            loop {
+                let mut s = st.lock().unwrap();
+                let offset = params["offset"].as_i64();
+                if let Some(o) = offset {
+                    s.updates
+                        .retain(|(t, u)| t != token || u["update_id"].as_i64().unwrap() >= o);
+                }
+                let ready: Vec<Value> = s
+                    .updates
+                    .iter()
+                    .filter(|(t, _)| t == token)
+                    .map(|(_, u)| u.clone())
+                    .collect();
+                if !ready.is_empty() || Instant::now() >= end {
+                    return ok(json!(ready));
+                }
+                drop(s);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+        "sendMessage" => {
+            let mut s = st.lock().unwrap();
+            s.next_message += 1;
+            let id = s.next_message;
+            let me = s.bots[token].0;
+            ok(json!({"message_id": id, "date": 0,
+                "chat": {"id": params["chat_id"], "type": "private"},
+                "from": {"id": me, "is_bot": true, "first_name": "B"},
+                "text": params["text"]}))
+        }
+        _ => ok(json!(true)),
+    }
+}
+
+fn wait_for(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(secs);
+    while !f() {
+        assert!(Instant::now() < end, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn user(id: i64) -> Value {
+    json!({"id": id, "is_bot": false, "first_name": "U", "username": format!("u{id}")})
+}
+
+fn text_msg(update: i64, from: i64, chat: i64, text: &str) -> Value {
+    json!({"update_id": update, "message": {
+        "message_id": update + 10, "date": 0, "from": user(from),
+        "chat": {"id": chat, "type": if chat > 0 { "private" } else { "group" }},
+        "text": text}})
+}
+
+/// A server with the stub's URL in `AXE_TELEGRAM_API_BASE`, every output
+/// checked for tokens.
+struct Rig {
+    dir: tempfile::TempDir,
+    stub: Stub,
+    srv: Option<Server>,
+    cfg: PathBuf,
+    /// Everything the CLI printed and the API returned, for the token check.
+    seen: Mutex<String>,
+}
+
+impl Rig {
+    fn new() -> Rig {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = dir.path().join("config.toml");
+        std::fs::write(&cfg, base_config(dir.path())).unwrap();
+        let mut rig = Rig {
+            dir,
+            stub: Stub::start(),
+            srv: None,
+            cfg,
+            seen: Mutex::new(String::new()),
+        };
+        rig.start();
+        rig
+    }
+
+    fn start(&mut self) {
+        self.srv = Some(Server::start_with(
+            self.dir.path(),
+            &self.cfg,
+            Some(TOKEN),
+            &[],
+            &[("AXE_TELEGRAM_API_BASE", &self.stub.url)],
+        ));
+    }
+
+    /// Stops the server and returns its log (stderr), checked for tokens.
+    fn stop(&mut self) -> String {
+        let mut srv = self.srv.take().unwrap();
+        let _ = srv.child.kill();
+        let _ = srv.child.wait();
+        let mut log = String::new();
+        srv.child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut log)
+            .unwrap();
+        no_token(&log, "server log");
+        log
+    }
+
+    fn srv(&self) -> &Server {
+        self.srv.as_ref().unwrap()
+    }
+
+    fn db(&self) -> rusqlite::Connection {
+        axe::db::open(&self.srv().db).unwrap()
+    }
+
+    fn add_bot(&self, name: &str) {
+        let f = self.dir.path().join(format!("bot-{name}.json"));
+        std::fs::write(&f, json!({"name": name, "project": "p"}).to_string()).unwrap();
+        self.srv()
+            .ok(&["bot", "add", "--file", f.to_str().unwrap()]);
+        self.srv()
+            .ok(&["bot", "set", name, "--retro", "off", "--why", "test"]);
+        self.srv().ok(&["bot", "pause", name]);
+    }
+
+    fn token_file(&self, token: &str) -> PathBuf {
+        let f = self
+            .dir
+            .path()
+            .join(format!("tok-{}", &token[token.len() - 6..]));
+        std::fs::write(&f, format!("{token}\n")).unwrap();
+        f
+    }
+
+    /// `axe bot channel telegram ARGS`: (success, stdout + stderr).
+    fn ch(&self, args: &[&str]) -> (bool, String) {
+        let mut a = vec!["bot", "channel", "telegram"];
+        a.extend_from_slice(args);
+        let out = self.srv().run(&a);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        no_token(&text, &format!("{args:?}"));
+        self.seen.lock().unwrap().push_str(&text);
+        (out.status.success(), text)
+    }
+
+    fn ch_ok(&self, args: &[&str]) -> String {
+        let (ok, out) = self.ch(args);
+        assert!(ok, "{args:?}: {out}");
+        out
+    }
+
+    fn get(&self, path: &str) -> Value {
+        let v = self.srv().get(path);
+        no_token(&v.to_string(), path);
+        v
+    }
+
+    /// Bot `bot`'s channel as the API shows it.
+    fn channel(&self, bot: &str) -> Option<Value> {
+        self.get(&format!("/api/bots/{bot}/channels"))["channels"]
+            .as_array()
+            .and_then(|a| a.first().cloned())
+    }
+
+    fn wait_state(&self, bot: &str, state: &str) -> Value {
+        let mut last = Value::Null;
+        wait_for(&format!("{bot} {state}"), 20, || {
+            last = self.channel(bot).unwrap_or(Value::Null);
+            last["state"] == state
+        });
+        last
+    }
+
+    fn inbound(&self, bot: &str) -> Vec<String> {
+        self.db()
+            .prepare(
+                "SELECT m.text FROM bot_messages m JOIN bots b ON b.id=m.bot_id
+                 WHERE b.name=?1 AND m.direction='in' ORDER BY m.id",
+            )
+            .unwrap()
+            .query_map([bot], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    fn events(&self) -> Vec<(String, String)> {
+        self.db()
+            .prepare("SELECT kind, detail FROM channel_events ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+}
+
+fn base_config(dir: &Path) -> String {
+    format!(
+        "workspace_root = \"{}\"\nlog_dir = \"{}\"\n",
+        dir.join("ws").display(),
+        dir.join("logs").display()
+    )
+}
+
+fn no_token(text: &str, what: &str) {
+    for t in TOKENS {
+        let secret = t.split_once(':').unwrap().1;
+        assert!(!text.contains(secret), "{what} shows a token: {text}");
+    }
+}
+
+/// The code in a `pair: open https://t.me/<user>?start=<code>` line.
+fn pair_code(out: &str, user: &str) -> String {
+    let marker = format!("https://t.me/{user}?start=");
+    let start = out
+        .find(&marker)
+        .unwrap_or_else(|| panic!("no pair url: {out}"))
+        + marker.len();
+    let code: String = out[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    assert_eq!(code.len(), 22, "{out}");
+    code
+}
+
+/// Waits a little and asserts nothing new went to `chat` from `token`.
+fn quiet(stub: &Stub, token: &str, chat: i64, before: usize) {
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(
+        stub.sent(token, chat).len(),
+        before,
+        "{:?}",
+        stub.sent(token, chat)
+    );
+}
+
+#[test]
+fn connect_pair_disable_enable_rotate_delete_without_restart() {
+    let mut rig = Rig::new();
+    rig.add_bot("cos");
+    assert!(rig.channel("cos").is_none());
+
+    // Connect: pairing, with a one-use link; the poller runs.
+    let out = rig.ch_ok(&[
+        "connect",
+        "cos",
+        "--token-file",
+        rig.token_file(COS).to_str().unwrap(),
+    ]);
+    assert!(out.contains("pairing"), "{out}");
+    let code = pair_code(&out, "cos_bot");
+    let c = rig.wait_state("cos", "pairing");
+    assert_eq!(c["username"], "cos_bot");
+    assert_eq!(c["external_id"], "999");
+    assert_eq!(c["owner_paired"], false);
+    wait_for("cos polls", 10, || rig.stub.polls(COS) > 0);
+
+    // In pairing: a wrong code, a plain message and a group /start get
+    // no reply and store nothing.
+    rig.stub.push(
+        COS,
+        text_msg(1, OWNER, OWNER, "/start AAAAAAAAAAAAAAAAAAAAAA"),
+    );
+    rig.stub
+        .push(COS, text_msg(2, OWNER, OWNER, "hello before pairing"));
+    rig.stub
+        .push(COS, text_msg(3, OWNER, GROUP, &format!("/start {code}")));
+    rig.stub.wait_confirmed(COS, 3);
+    quiet(&rig.stub, COS, OWNER, 0);
+    assert!(rig.stub.sent(COS, GROUP).is_empty());
+    assert!(rig.inbound("cos").is_empty());
+    assert_eq!(rig.channel("cos").unwrap()["state"], "pairing");
+
+    // The owner opens the link: active, owner set, private chat allowlisted.
+    rig.stub
+        .push(COS, text_msg(4, OWNER, OWNER, &format!("/start {code}")));
+    wait_for("connected reply", 10, || {
+        !rig.stub.sent(COS, OWNER).is_empty()
+    });
+    assert_eq!(rig.stub.sent(COS, OWNER), vec!["Connected to axe bot cos."]);
+    let c = rig.wait_state("cos", "active");
+    assert_eq!(c["chats"], json!([OWNER]));
+    assert_eq!(c["owner_paired"], true);
+    let owners = rig.get("/api/owner/identities");
+    assert_eq!(
+        owners["identities"][0]["external_user_id"],
+        OWNER.to_string()
+    );
+    let status = rig.ch_ok(&["status"]);
+    assert!(
+        status.contains(&format!("owner: telegram user {OWNER}")),
+        "{status}"
+    );
+    assert!(status.contains("cos: telegram @cos_bot active"), "{status}");
+
+    // The code is single use.
+    rig.stub
+        .push(COS, text_msg(5, OWNER, OWNER, &format!("/start {code}")));
+    rig.stub.push(COS, text_msg(6, OWNER, OWNER, "hello"));
+    wait_for("hello stored", 10, || {
+        rig.inbound("cos").contains(&"hello".to_string())
+    });
+    assert_eq!(rig.stub.sent(COS, OWNER).len(), 1);
+    rig.srv().ok(&[
+        "bot",
+        "tg",
+        "--bot",
+        "cos",
+        "send",
+        "--chat",
+        &OWNER.to_string(),
+        "hi back",
+    ]);
+    assert!(rig.stub.sent(COS, OWNER).contains(&"hi back".to_string()));
+
+    // Disable: the poller stops, sends are refused; enable resumes and the
+    // update sent meanwhile arrives.
+    rig.ch_ok(&["set", "cos", "--disable"]);
+    rig.wait_state("cos", "disabled");
+    std::thread::sleep(Duration::from_millis(800));
+    let polls = rig.stub.polls(COS);
+    rig.stub
+        .push(COS, text_msg(7, OWNER, OWNER, "while disabled"));
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(
+        rig.stub.polls(COS),
+        polls,
+        "a disabled channel does not poll"
+    );
+    assert!(!rig.inbound("cos").contains(&"while disabled".to_string()));
+    let out = rig.srv().run(&[
+        "bot",
+        "tg",
+        "--bot",
+        "cos",
+        "send",
+        "--chat",
+        &OWNER.to_string(),
+        "x",
+    ]);
+    assert!(!out.status.success());
+    rig.ch_ok(&["set", "cos", "--enable"]);
+    rig.wait_state("cos", "active");
+    wait_for("update after enable", 10, || {
+        rig.inbound("cos").contains(&"while disabled".to_string())
+    });
+
+    // Options and the ops flag restart only this poller.
+    let out = rig.ch_ok(&["set", "cos", "--ops", "--thinking-activity", "on"]);
+    assert!(
+        out.contains("ops bot") && out.contains("thinking_activity on"),
+        "{out}"
+    );
+
+    // Rotate to a token of a different Telegram bot: refused without --new-bot.
+    let (ok, out) = rig.ch(&[
+        "rotate",
+        "cos",
+        "--token-file",
+        rig.token_file(OTHER).to_str().unwrap(),
+    ]);
+    assert!(!ok && out.contains("different Telegram bot"), "{out}");
+    // Same bot, new token: the old token stops polling, the new one starts.
+    rig.ch_ok(&[
+        "rotate",
+        "cos",
+        "--token-file",
+        rig.token_file(COS2).to_str().unwrap(),
+    ]);
+    wait_for("rotated token polls", 10, || rig.stub.polls(COS2) > 0);
+    std::thread::sleep(Duration::from_millis(800));
+    let old = rig.stub.polls(COS);
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(rig.stub.polls(COS), old, "the old token no longer polls");
+    let c = rig.wait_state("cos", "active");
+    assert_eq!(c["chats"], json!([OWNER]));
+    rig.stub
+        .push(COS2, text_msg(8, OWNER, OWNER, "after rotate"));
+    wait_for("after rotate stored", 10, || {
+        rig.inbound("cos").contains(&"after rotate".to_string())
+    });
+
+    // Delete: the poller stops; history stays.
+    rig.ch_ok(&["rm", "cos"]);
+    assert!(rig.channel("cos").is_none());
+    std::thread::sleep(Duration::from_millis(800));
+    let polls = rig.stub.polls(COS2);
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(rig.stub.polls(COS2), polls);
+    assert!(rig.inbound("cos").contains(&"hello".to_string()));
+    let (ok, _) = rig.ch(&["status", "cos"]);
+    assert!(ok);
+
+    // Each step was audited, and no token is in the audit log.
+    let kinds: Vec<String> = rig.events().into_iter().map(|e| e.0).collect();
+    for k in [
+        "connect", "pair", "disable", "enable", "set", "rotate", "delete",
+    ] {
+        assert!(kinds.contains(&k.to_string()), "{k} in {kinds:?}");
+    }
+    no_token(&format!("{:?}", rig.events()), "channel_events");
+    // The token is sealed at rest. (Deleted now; the rotate re-sealed it.)
+    let log = rig.stop();
+    assert!(log.contains("paired with the owner"), "{log}");
+}
+
+#[test]
+fn pairing_rejects_a_second_owner_expired_and_guessed_codes() {
+    let rig = Rig::new();
+    rig.add_bot("cos");
+    rig.add_bot("aux");
+    let f = rig.token_file(COS);
+    rig.ch_ok(&[
+        "connect",
+        "cos",
+        "--owner",
+        &OWNER.to_string(),
+        "--token-file",
+        f.to_str().unwrap(),
+    ]);
+    let c = rig.wait_state("cos", "active");
+    assert_eq!(c["chats"], json!([OWNER]));
+    // The token is stored sealed, never in plain text.
+    let sealed: Vec<u8> = rig
+        .db()
+        .query_row("SELECT sealed FROM channel_secrets", [], |r| r.get(0))
+        .unwrap();
+    assert!(!String::from_utf8_lossy(&sealed).contains("SECRET"));
+
+    let out = rig.ch_ok(&[
+        "connect",
+        "aux",
+        "--token-file",
+        rig.token_file(AUX).to_str().unwrap(),
+    ]);
+    let code = pair_code(&out, "aux_bot");
+    rig.wait_state("aux", "pairing");
+
+    // Someone else with the right code: refused, the code is spent.
+    rig.stub.push(
+        AUX,
+        text_msg(1, STRANGER, STRANGER, &format!("/start {code}")),
+    );
+    wait_for("refusal", 10, || !rig.stub.sent(AUX, STRANGER).is_empty());
+    assert_eq!(
+        rig.stub.sent(AUX, STRANGER),
+        vec!["This axe already has an owner."]
+    );
+    assert_eq!(rig.channel("aux").unwrap()["state"], "pairing");
+    rig.stub
+        .push(AUX, text_msg(2, OWNER, OWNER, &format!("/start {code}")));
+    rig.stub.wait_confirmed(AUX, 2);
+    quiet(&rig.stub, AUX, OWNER, 0);
+    assert!(rig
+        .events()
+        .iter()
+        .any(|(k, d)| k == "error" && d.contains("other than the owner")));
+
+    // An expired code gets no reply.
+    let out = rig.ch_ok(&["pair", "aux"]);
+    let code = pair_code(&out, "aux_bot");
+    rig.db()
+        .execute(
+            "UPDATE channel_pairings SET expires_at='2000-01-01T00:00:00Z' WHERE used_at IS NULL",
+            [],
+        )
+        .unwrap();
+    rig.stub
+        .push(AUX, text_msg(3, OWNER, OWNER, &format!("/start {code}")));
+    rig.stub.wait_confirmed(AUX, 3);
+    quiet(&rig.stub, AUX, OWNER, 0);
+
+    // Ten wrong codes void the open one.
+    let out = rig.ch_ok(&["pair", "aux"]);
+    let code = pair_code(&out, "aux_bot");
+    for i in 0..10 {
+        rig.stub.push(
+            AUX,
+            text_msg(10 + i, STRANGER, STRANGER, &format!("/start wrong{i}")),
+        );
+    }
+    rig.stub.wait_confirmed(AUX, 19);
+    rig.stub
+        .push(AUX, text_msg(20, OWNER, OWNER, &format!("/start {code}")));
+    rig.stub.wait_confirmed(AUX, 20);
+    quiet(&rig.stub, AUX, OWNER, 0);
+    assert_eq!(rig.channel("aux").unwrap()["state"], "pairing");
+
+    // A fresh code from the owner pairs.
+    let out = rig.ch_ok(&["pair", "aux"]);
+    let code = pair_code(&out, "aux_bot");
+    rig.stub
+        .push(AUX, text_msg(21, OWNER, OWNER, &format!("/start {code}")));
+    rig.wait_state("aux", "active");
+    assert_eq!(rig.stub.sent(AUX, OWNER), vec!["Connected to axe bot aux."]);
+
+    // The escape hatch cannot name another owner; resetting the owner can.
+    let (ok, out) = rig.ch(&["rm", "aux"]);
+    assert!(ok, "{out}");
+    let (ok, out) = rig.ch(&[
+        "connect",
+        "aux",
+        "--owner",
+        &STRANGER.to_string(),
+        "--token-file",
+        rig.token_file(AUX).to_str().unwrap(),
+    ]);
+    assert!(
+        !ok && out.contains("differs from this axe's owner"),
+        "{out}"
+    );
+    // Connecting a Telegram bot already bound to another axe bot is refused.
+    let (ok, out) = rig.ch(&[
+        "connect",
+        "aux",
+        "--token-file",
+        rig.token_file(COS2).to_str().unwrap(),
+    ]);
+    assert!(
+        !ok && out.contains("already connected to axe bot cos"),
+        "{out}"
+    );
+    // A second channel of the same kind on one bot is refused.
+    let (ok, out) = rig.ch(&[
+        "connect",
+        "cos",
+        "--token-file",
+        rig.token_file(AUX).to_str().unwrap(),
+    ]);
+    assert!(
+        !ok && out.contains("already has a telegram channel"),
+        "{out}"
+    );
+    // An invalid token is a 400 that does not echo it.
+    let bad = rig.dir.path().join("bad");
+    std::fs::write(&bad, "999:SECRET-unknown").unwrap();
+    let (ok, out) = rig.ch(&["connect", "aux", "--token-file", bad.to_str().unwrap()]);
+    assert!(
+        !ok && out.contains("invalid token") && !out.contains("SECRET-unknown"),
+        "{out}"
+    );
+}
+
+#[test]
+fn get_updates_conflict_and_webhook() {
+    let rig = Rig::new();
+    rig.add_bot("cos");
+    rig.add_bot("aux");
+    rig.ch_ok(&[
+        "connect",
+        "cos",
+        "--owner",
+        &OWNER.to_string(),
+        "--token-file",
+        rig.token_file(COS).to_str().unwrap(),
+    ]);
+    rig.wait_state("cos", "active");
+
+    // A webhook on the token: 409 unless --take-over, which deletes it.
+    rig.stub
+        .state
+        .lock()
+        .unwrap()
+        .webhooks
+        .insert(AUX.into(), "https://example.com/hook".into());
+    let f = rig.token_file(AUX);
+    let (ok, out) = rig.ch(&[
+        "connect",
+        "aux",
+        "--owner",
+        &OWNER.to_string(),
+        "--token-file",
+        f.to_str().unwrap(),
+    ]);
+    assert!(!ok && out.contains("webhook set"), "{out}");
+    assert!(rig.channel("aux").is_none());
+    assert!(rig.stub.calls(AUX, "deleteWebhook").is_empty());
+    rig.ch_ok(&[
+        "connect",
+        "aux",
+        "--owner",
+        &OWNER.to_string(),
+        "--take-over",
+        "--token-file",
+        f.to_str().unwrap(),
+    ]);
+    assert_eq!(rig.stub.calls(AUX, "deleteWebhook").len(), 1);
+    rig.wait_state("aux", "active");
+
+    // Another poller on the token: getUpdates 409, the channel turns error
+    // and stops polling; the owner hears it from another channel.
+    rig.stub.state.lock().unwrap().conflict.insert(AUX.into());
+    let c = rig.wait_state("aux", "error");
+    assert!(
+        c["last_error"]
+            .as_str()
+            .unwrap()
+            .contains("another getUpdates poller"),
+        "{c}"
+    );
+    assert_eq!(c["running"], false);
+    std::thread::sleep(Duration::from_millis(500));
+    let polls = rig.stub.polls(AUX);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(
+        rig.stub.polls(AUX),
+        polls,
+        "an errored channel does not fight"
+    );
+    wait_for("ops card", 10, || {
+        rig.stub
+            .sent(COS, OWNER)
+            .iter()
+            .any(|t| t.contains("aux") && t.contains("another getUpdates poller"))
+    });
+    // Once the other poller is gone, enable retries.
+    rig.stub.state.lock().unwrap().conflict.remove(AUX);
+    rig.ch_ok(&["set", "aux", "--enable"]);
+    rig.wait_state("aux", "active");
+    rig.stub.push(AUX, text_msg(1, OWNER, OWNER, "back"));
+    wait_for("back", 10, || {
+        rig.inbound("aux").contains(&"back".to_string())
+    });
+}
+
+#[test]
+fn lost_key_file_turns_channels_error_and_server_still_starts() {
+    let mut rig = Rig::new();
+    rig.add_bot("cos");
+    rig.ch_ok(&[
+        "connect",
+        "cos",
+        "--owner",
+        &OWNER.to_string(),
+        "--token-file",
+        rig.token_file(COS).to_str().unwrap(),
+    ]);
+    rig.wait_state("cos", "active");
+    let key = rig.dir.path().join("channel.key");
+    let mode =
+        std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&key).unwrap().permissions());
+    assert_eq!(mode & 0o777, 0o600);
+    rig.stop();
+    std::fs::remove_file(&key).unwrap();
+    rig.start();
+    let c = rig.wait_state("cos", "error");
+    assert!(
+        c["last_error"].as_str().unwrap().contains("replace token"),
+        "{c}"
+    );
+    assert_eq!(c["running"], false);
+    // The server serves; replacing the token recovers the channel.
+    rig.ch_ok(&[
+        "rotate",
+        "cos",
+        "--token-file",
+        rig.token_file(COS).to_str().unwrap(),
+    ]);
+    rig.wait_state("cos", "active");
+    rig.stub
+        .push(COS, text_msg(1, OWNER, OWNER, "after key loss"));
+    wait_for("message", 10, || {
+        rig.inbound("cos").contains(&"after key loss".to_string())
+    });
+    rig.stop();
+}
+
+/// `[telegram]` lines for bots cos (two chats), aux (the ops bot) and gone
+/// (no token file), with options on.
+fn telegram_config(dir: &Path, stub: &str) -> String {
+    let cos = dir.join("cos-token");
+    let aux = dir.join("aux-token");
+    std::fs::write(&cos, format!("{COS}\n")).unwrap();
+    std::fs::write(&aux, AUX).unwrap();
+    format!(
+        "{}\n[blobs]\npublic_url = \"http://axe.example/\"\n\n[telegram]\nowner_user_id = {OWNER}\napi_base = \"{stub}\"\npoll_timeout = 1\nops_bot = \"aux\"\nweb_login = true\nthinking_activity = true\n\
+         [[telegram.bot]]\nname = \"cos\"\ntoken_file = \"{}\"\nchats = [{OWNER}, {GROUP}]\n\
+         [[telegram.bot]]\nname = \"aux\"\ntoken_file = \"{}\"\nchats = [{OWNER}]\n\
+         [[telegram.bot]]\nname = \"gone\"\ntoken_file = \"{}\"\nchats = [{OWNER}]\n",
+        base_config(dir),
+        cos.display(),
+        aux.display(),
+        dir.join("missing-token").display(),
+    )
+}
+
+#[test]
+fn telegram_config_is_imported_once_at_startup() {
+    let mut rig = Rig::new();
+    for b in ["cos", "aux", "gone"] {
+        rig.add_bot(b);
+    }
+    rig.stop();
+    std::fs::write(&rig.cfg, telegram_config(rig.dir.path(), &rig.stub.url)).unwrap();
+
+    // The dry run reads a copy of the database and changes nothing.
+    let db = rig.dir.path().join("t.db");
+    let out = std::process::Command::new(common::BIN)
+        .args(["server", "import-channels", "--dry-run"])
+        .env("AXE_CONFIG", &rig.cfg)
+        .env("AXE_DB", &db)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    assert!(out.status.success(), "{out:?}");
+    no_token(&text, "dry run");
+    assert!(
+        text.contains(&format!("owner: telegram user {OWNER}")),
+        "{text}"
+    );
+    assert!(text.contains("bot cos: import; chats [111, -500]; ops no; web_links on; thinking_activity on; token readable yes"), "{text}");
+    assert!(
+        text.contains("bot aux: import; chats [111]; ops yes"),
+        "{text}"
+    );
+    assert!(
+        text.contains("bot gone: import as error") && text.contains("token readable no"),
+        "{text}"
+    );
+    assert!(text.contains("dry run: nothing changed"), "{text}");
+    let tables: i64 = rusqlite::Connection::open(&db)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM channel_events", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(tables, 0);
+
+    // Startup imports: same owner, chats, ops bot and options as the config.
+    rig.start();
+    let cos = rig.wait_state("cos", "active");
+    assert_eq!(cos["chats"], json!([OWNER, GROUP]));
+    assert_eq!(cos["ops"], false);
+    assert_eq!(
+        cos["options"],
+        json!({"web_links": true, "thinking_activity": true})
+    );
+    let aux = rig.wait_state("aux", "active");
+    assert_eq!(aux["ops"], true);
+    assert_eq!(aux["chats"], json!([OWNER]));
+    let gone = rig.wait_state("gone", "error");
+    assert_eq!(gone["last_error"], "token missing: replace token");
+    let owners = rig.get("/api/owner/identities");
+    assert_eq!(
+        owners["identities"][0]["external_user_id"],
+        OWNER.to_string()
+    );
+    // getMe fills in the handle; the bots answer as before.
+    wait_for("handle", 10, || {
+        rig.channel("cos").unwrap()["username"] == "cos_bot"
+    });
+    rig.stub
+        .push(COS, text_msg(1, OWNER, GROUP, "in the group"));
+    rig.stub.push(AUX, text_msg(1, OWNER, OWNER, "to aux"));
+    rig.stub
+        .push(COS, text_msg(2, STRANGER, STRANGER, "stranger"));
+    wait_for("cos inbound", 10, || {
+        rig.inbound("cos").contains(&"in the group".to_string())
+    });
+    wait_for("aux inbound", 10, || {
+        rig.inbound("aux").contains(&"to aux".to_string())
+    });
+    rig.stub.wait_confirmed(COS, 2);
+    assert!(!rig.inbound("cos").contains(&"stranger".to_string()));
+    let imports = rig.events().iter().filter(|e| e.0 == "import").count();
+    assert_eq!(imports, 3);
+
+    // Idempotent: a restart imports nothing again and warns to remove the
+    // section; a channel deleted since is not brought back.
+    rig.ch_ok(&["rm", "gone"]);
+    let log = rig.stop();
+    assert!(log.contains("imported [[telegram.bot]] cos"), "{log}");
+    rig.start();
+    rig.wait_state("cos", "active");
+    assert!(rig.channel("gone").is_none());
+    assert_eq!(rig.events().iter().filter(|e| e.0 == "import").count(), 3);
+    let log = rig.stop();
+    assert!(
+        log.contains("[telegram] was imported into the database on"),
+        "{log}"
+    );
+    assert!(log.contains("remove it from config.toml"), "{log}");
+}
+
+#[test]
+fn a_configured_bot_created_after_startup_is_imported_then() {
+    let mut rig = Rig::new();
+    rig.stop();
+    std::fs::write(&rig.cfg, telegram_config(rig.dir.path(), &rig.stub.url)).unwrap();
+    rig.start();
+    // No axe bots yet: nothing imported, the owner neither.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(rig.get("/api/channels")["channels"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    rig.add_bot("cos");
+    let cos = rig.wait_state("cos", "active");
+    assert_eq!(cos["chats"], json!([OWNER, GROUP]));
+    rig.stub.push(COS, text_msg(1, OWNER, OWNER, "hello"));
+    wait_for("hello", 10, || {
+        rig.inbound("cos").contains(&"hello".to_string())
+    });
+    rig.stop();
+}

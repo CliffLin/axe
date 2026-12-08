@@ -5,19 +5,15 @@ description: "One TOML file read at startup by the server and the node."
 
 One TOML file, `$AXE_CONFIG` (default `~/.config/axe/config.toml`; built-in
 defaults when missing), read once at startup by both `axe server` and
-`axe node`. The server uses `[server]`, `[tunnels]`, `[telegram]`, `[metrics]`,
+`axe node`. The server uses `[server]`, `[tunnels]`, `[metrics]`,
 `[blobs]`, `[docs]` and the agent names; every local command reads `[cli]`;
 the node uses the rest, so keep agent
-names aligned when they run on different machines. Unknown keys fail validation. Retired
-keys still load and are reported once at server start: `[telegram] web_url`
-(the board pin has no buttons or web links), `[telegram] thinking_status`
-(the status line is always on) and `[telegram.retro]` (set per bot).
-Opt-in `[telegram]` switches, all off by default: `web_login` (the `/web`
-command and every portal link in Telegram) and `thinking_activity` (a
-second, italic line in the always-on status line, with what the run is
-doing now, the activity the portal's bots list shows, cut to 60
-characters, and a turning braille spinner before the word); see
-[bots](../primitives/bot.md) for the status line.
+names aligned when they run on different machines. Unknown keys fail validation.
+Telegram is not configured here: each bot's channel (token, chats, ops bot,
+`web_links`, `thinking_activity`) is stored by the server and managed with
+`axe bot channel telegram` ([Telegram](../guides/telegram.md)). A
+`[telegram]` section from an earlier release is imported into the database
+once at server start and then ignored, with a warning to remove it.
 `crates/axe-core/src/config.rs` defines every table, default and check;
 `axe config` validates and prints the resolved file, including the built-in
 agents.
