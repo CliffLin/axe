@@ -927,8 +927,10 @@ impl Prompts {
     }
 }
 
-/// `[telegram]`: one long-poll gateway per bot token inside `axe server`.
-/// Tokens are read from files and never stored in the config or the database.
+/// `[telegram]` from releases before API-managed channels: the server
+/// imports it into the database once (`channels::import`) and then ignores
+/// it, with a warning to remove it. `api_base` and `poll_timeout` still
+/// apply while it is there. Channels are managed with `axe bot channel`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Telegram {

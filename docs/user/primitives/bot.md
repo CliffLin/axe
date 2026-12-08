@@ -81,15 +81,17 @@ removed from Telegram and only say so (`axe bot pause` / `resume` remain).
 A bot's page on the web portal has its board, profile (with its schedules
 and its open [tunnels](tunnel.md)), wakes, runs, events and stats, read-only.
 Links to the web portal in Telegram (command replies, goal and task links
-on the board pin, a form's task) appear only with `[telegram] web_login` on;
-off, the default, none do. Blob links and sealed form buttons are not portal
-links. One gate: `Gateway::new` in `crates/axe-telegram/src/telegram.rs`.
+on the board pin, a form's task) appear only with the channel option
+`web_links` on (`axe bot channel telegram set BOT --web-links on`, see
+[Telegram](../guides/telegram.md)); off, the default, none do. Blob links
+and sealed form buttons are not portal links. One gate:
+`Gateway::start_channel` in `crates/axe-telegram/src/telegram.rs`.
 While a bot works on an accepted owner message the chat shows Telegram's
 `typing` status, and the owner's private chat also shows a status line
 while the run that message woke is live, until the bot's next message
 there: one silent bot message, edited in place, with one word, "Thinking…"
-first, then another every few seconds. With `[telegram]
-thinking_activity = true` (off by default) it adds a second, italic line
+first, then another every few seconds. With the channel option
+`thinking_activity` on (off by default) it adds a second, italic line
 with what the run is doing now, as on the portal's bots list (for example
 "Bash: cargo test", cut to 60 characters with "…"), and a turning braille
 spinner before the word ("⠋ Thinking…", a frame every second; it stops

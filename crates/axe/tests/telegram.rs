@@ -377,14 +377,17 @@ fn api(st: &Mutex<StubState>, token: &str, method: &str, body: &[u8]) -> (u16, V
             }
             m
         }
+        // Like Telegram, each token is its own bot (axe binds one axe bot
+        // to one Telegram bot id): cos is 999.
         "getMe" => {
-            json!({"id":999,"is_bot":true,"first_name":"Cos","username":"cos_bot","can_join_groups":true})
+            let (id, user) = stub_bot(token);
+            json!({"id":id,"is_bot":true,"first_name":"Cos","username":user,"can_join_groups":true})
         }
         "sendMessage" | "sendPhoto" | "sendDocument" | "sendVoice" => {
             s.next_message += 1;
             let mut m = json!({"message_id": s.next_message, "date": 0,
                 "chat": {"id": params["chat_id"], "type": "private"},
-                "from": {"id": 999, "is_bot": true, "first_name": "Cos"},
+                "from": {"id": stub_bot(token).0, "is_bot": true, "first_name": "Cos"},
                 "text": params["text"]});
             if upload {
                 let kind = match method {
@@ -419,6 +422,15 @@ fn api(st: &Mutex<StubState>, token: &str, method: &str, body: &[u8]) -> (u16, V
         }
     }
     (200, json!({"ok": true, "result": result}))
+}
+
+/// The stub's bot user id and username for a token.
+fn stub_bot(token: &str) -> (i64, &'static str) {
+    match token {
+        AUX_TOKEN => (998, "aux_bot"),
+        GRP_TOKEN => (997, "grp_bot"),
+        _ => (999, "cos_bot"),
+    }
 }
 
 fn wait_for(what: &str, secs: u64, mut f: impl FnMut() -> bool) {
@@ -2703,14 +2715,23 @@ fn server_starts_without_the_token_secret() {
     std::fs::write(&f, json!({"name":"cos","project":"p"}).to_string()).unwrap();
     srv.ok(&["bot", "add", "--file", f.to_str().unwrap()]);
     let out = srv.run(&["bot", "tg", "--bot", "cos", "send", "hi"]);
-    assert!(String::from_utf8_lossy(&out.stderr).contains("telegram is not configured for bot cos"));
+    let err = String::from_utf8_lossy(&out.stderr).to_string();
+    assert!(
+        err.contains("telegram is not connected for bot cos"),
+        "{err}"
+    );
+    // The imported channel says why: its token file was missing.
+    let ch = srv.get("/api/bots/cos/channels");
+    assert_eq!(ch["channels"][0]["state"], "error");
+    assert_eq!(
+        ch["channels"][0]["last_error"],
+        "token missing: replace token"
+    );
     // No [telegram] at all: the routes say so.
     let plain_dir = tempfile::tempdir().unwrap();
     let plain = Server::start(plain_dir.path());
     let out = plain.run(&["bot", "tg", "--bot", "cos", "typing"]);
-    assert!(
-        String::from_utf8_lossy(&out.stderr).contains("telegram is not configured on this server")
-    );
+    assert!(String::from_utf8_lossy(&out.stderr).contains("telegram is not connected for bot cos"));
 }
 
 #[test]
@@ -5359,7 +5380,7 @@ fn form_ask_sends_its_prompt_only_from_the_named_bot() {
     let err = fails(&[]);
     assert!(err.contains("--bot"), "{err}");
     let err = fails(&["--bot", "nope"]);
-    assert!(err.contains("not configured for bot nope"), "{err}");
+    assert!(err.contains("not connected for bot nope"), "{err}");
     let err = fails(&["--bot", "grp"]);
     assert!(
         err.contains("bot grp cannot write to the owner's private chat"),
@@ -6608,10 +6629,7 @@ fn a_renamed_bot_keeps_its_telegram_bot_across_a_restart() {
     let out = rig
         .srv()
         .ok(&["bot", "rename", "cos", "chief", "--why", "clearer"]);
-    assert!(
-        out.contains("[[telegram.bot]] cos now talks for chief"),
-        "{out}"
-    );
+    assert!(out.contains("bot cos renamed to chief"), "{out}");
     let check = |rig: &Rig, update: i64, text: &str| {
         let sent = rig.srv().ok(&[
             "bot",
@@ -6645,7 +6663,7 @@ fn a_renamed_bot_keeps_its_telegram_bot_across_a_restart() {
         );
     };
     check(&rig, 70, "after rename");
-    // The config still names it cos: the restarted gateway binds it to chief.
+    // The channel belongs to the bot's row: after a restart it is chief's.
     rig.restart();
     check(&rig, 71, "after restart");
     let out = rig.srv().run(&["bot", "show", "cos"]);

@@ -13,6 +13,7 @@ pub mod blob_refs;
 pub mod board;
 pub mod bot;
 pub mod channel;
+pub mod channels;
 pub mod client;
 pub mod config;
 pub mod core;

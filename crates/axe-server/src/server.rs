@@ -39,6 +39,8 @@ use crate::tunnel;
 use crate::url::pct_decode;
 use crate::version::version;
 
+mod channel_api;
+
 /// Stands in for the Telegram gateway in a build without the `telegram`
 /// feature: it has no values, so `State::telegram` is always `None`.
 #[cfg(not(feature = "telegram"))]
@@ -539,10 +541,11 @@ pub fn run(opts: Options, cfg: Config, stop: Arc<AtomicBool>) -> Result<()> {
         admission: Mutex::new(None),
         pause: Mutex::new(None),
         #[cfg(feature = "telegram")]
-        telegram: cfg
-            .telegram
-            .as_ref()
-            .map(|t| Arc::new(Gateway::new(t, cfg.blobs.public_url.clone()))),
+        telegram: Some(Arc::new(Gateway::new(
+            &channel_api::api_base(&cfg),
+            channel_api::poll_timeout(&cfg),
+            cfg.blobs.public_url.clone(),
+        ))),
         #[cfg(not(feature = "telegram"))]
         telegram: None,
         blobs,
@@ -565,16 +568,7 @@ pub fn run(opts: Options, cfg: Config, stop: Arc<AtomicBool>) -> Result<()> {
         let st = Arc::clone(&state);
         std::thread::spawn(move || form_loop(&st));
     }
-    #[cfg(feature = "telegram")]
-    if let Some(gw) = &state.telegram {
-        gw.bind(state.as_ref());
-        eprintln!("axe server: telegram gateway for bots {:?}", gw.names());
-        gw.start(Arc::clone(&state) as Arc<dyn crate::core::Axe>);
-    }
-    #[cfg(not(feature = "telegram"))]
-    if cfg.telegram.is_some() {
-        eprintln!("axe server: [telegram] is configured but {NO_TELEGRAM}; ignoring it");
-    }
+    channel_api::startup(&state);
     state.metrics.refresh(&state.conn())?;
     listener.set_nonblocking(true)?;
     {
@@ -2550,6 +2544,9 @@ fn route(st: &State, req: &Request) -> Result<Response> {
     if let Some(r) = tunnel_route(st, req, &path)? {
         return Ok(r);
     }
+    if let Some(r) = channel_api::route(st, req, &path)? {
+        return Ok(r);
+    }
     if matches!(path.get(1), Some(&("bots" | "bot-runs" | "bot-wakes"))) && path[0] == "api" {
         if let Some(r) = bot_route(st, req, &path)? {
             return Ok(r);
@@ -2810,7 +2807,7 @@ fn route(st: &State, req: &Request) -> Result<Response> {
                 until,
                 step_days,
                 tz,
-                owner: st.cfg.telegram.as_ref().map(|t| t.owner_user_id),
+                owner: crate::channels::telegram_owner(&st.conn())?,
                 bot: req.query("bot").filter(|b| !b.is_empty()),
                 now,
                 heatmap_days: match req.query("heatmap_days") {
@@ -5006,6 +5003,7 @@ fn bot_route(st: &State, req: &Request, path: &[&str]) -> Result<Option<Response
                     .unwrap_or(crate::harness::DEFAULT_AGENT),
             )?;
             let created = bot::create(&mut st.conn(), &b.who.actor(), &b.bot, now)?;
+            channel_api::bot_created(st, &created.name);
             ok(201, &created)
         }
         ("PATCH", ["api", "bots", name]) => {

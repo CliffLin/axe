@@ -80,7 +80,8 @@ replies with the result (the bot protocol's "Routing (free text)",
 `crates/axe-core/src/bot_protocol.md`). Older `/runtimes` messages' Primary
 and Backup buttons only answer that they are retired.
 
-**Cards.** The ops bot (`[telegram] ops_bot`, default the first bot) sends
+**Cards.** The ops bot (`axe bot channel telegram set BOT --ops`, default
+the oldest connected channel; see [Telegram](telegram.md)) sends
 you one card when a runtime needs a login or is out of quota (the result
 of a login you started goes to that chat instead; see below), saying what
 moved and what waits meanwhile, with *Log in*, *Routing →* (when something
