@@ -46,7 +46,8 @@ response carries what the owner opens:
 Without `"via"`, the login is sent through Telegram from `bot` as before
 (`axe runtimes login <runtime> --method <m> --bot <b>`).
 
-**Portal writes.** The portal signs in with a read session (`axe web
+**Portal writes.** `axe mono` on loopback has no sign-in: every request may
+read and write. Elsewhere the portal signs in with a read session (`axe web
 login-link`) and keeps no token. A read session may make only the
 control-plane owner writes on the server's allowlist (`portal_write`: the
 runtime routes above, the sealed reply to a form, the board presses, and
