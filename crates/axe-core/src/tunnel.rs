@@ -1066,7 +1066,6 @@ mod tests {
             &Actor::new("human"),
             &db::NewTask {
                 agent: None,
-                project: "p",
                 title: "t",
                 detail: "",
                 state: "pending",
