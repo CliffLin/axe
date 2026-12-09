@@ -26,7 +26,7 @@ code gains no branches for them.
   a run is live, as soon as the message arrives so the run's hooks can take
   it mid-run like text (hooks skip it until then), with no API or key, and
   keeps the audio as the message's attachment
-  (`transcribe.rs`; off with `[defaults] transcribe_voice = false`). The
+  (`transcribe.rs`; always on). The
   server replies "Transcribing…" to the voice message at once and edits that
   reply into the transcript, or a failure line, when the node stores it
   (`telegram.rs` `voice_acks`).
@@ -41,7 +41,7 @@ code gains no branches for them.
   [--env K=V] [--restart P] [--tunnel PORT]`, `list [--owner O] [--kind
   daemon|cron] [--label L]`, `show`, `start`, `stop`, `log [-n N]` and `rm`,
   each by name. The server stores the
-  declarations; a long-running `axe node` runs every enabled one as its own
+  declarations; a long-running `axe node` always runs every enabled one as its own
   child process group (`sh -c`, with `AXE_SERVICE`, `AXE_SERVER`,
   `AXE_TUNNEL_URL` for a service with a tunnel, and for a bot's service
   `AXE_BOT` and the bot's sealed values; any other has `AXE_ACTOR`
