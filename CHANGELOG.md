@@ -4,6 +4,10 @@ User-facing changes per release, newest first. Each `## vX.Y.Z` section is
 written in the release's version-bump pull request and opens that release's
 GitHub release notes as "What's new" (`scripts/release_notes.py`).
 
+## Unreleased
+
+- Every task has an owner. `axe task add` without `--owner` gives the task its creator: the routine's owner, `bot:<name>` from a bot, the creating task's owner from a task session, else the person (`human`). The server applies the default, so older CLIs keep creating tasks and get an owner too. `axe task set --owner none` (and `PATCH /api/tasks/N` with `owner` `none`) is refused. On upgrade the server backfills every task without an owner by the same rules from its `created` event (schema v36, data only).
+
 ## v0.10.0
 
 - Breaking: projects are retired for labels. Tasks, bots, goals, routines and services carry an `owner`, `labels` and `repos`; `axe label rename OLD NEW` replaces `axe project rename`, `--project` is an alias of `--label`, `axe bot set --project` and `axe goal set --project` are gone, and task, run, bot, goal and subscription JSON no longer has `project`. Bots, goals and services take labels, `axe bot subscribe --label` follows a label, and services get an owner and server-unique names.
