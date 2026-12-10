@@ -12,8 +12,8 @@ names aligned when they run on different machines. Unknown keys fail validation.
 Telegram is not configured here: each bot's channel (token, chats, ops bot,
 `thinking_activity`) is stored by the server and managed with
 `axe bot channel telegram` ([Telegram](../guides/telegram.md)). A
-`[telegram]` section from an earlier release is imported into the database
-once at server start and then ignored, with a warning to remove it.
+`[telegram]` section from an earlier release is an error: import it with
+the previous release first ([Telegram](../guides/telegram.md)).
 Removed switches whose behaviour is now always on (`[defaults]
 transcribe_voice`, `[services] enabled`, `[dispatcher]`/`[node] housekeep`
 and the whole `[cli]` section) still load for one release: `axe server` and

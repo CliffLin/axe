@@ -445,6 +445,8 @@ struct Rig {
     stub: Stub,
     srv: Option<Server>,
     cfg: PathBuf,
+    /// The Bot API base the server uses (`AXE_TELEGRAM_API_BASE`): the stub.
+    api: String,
 }
 
 /// The portal of a rig with the control plane on ([`Rig::with_domain`]).
@@ -452,56 +454,34 @@ const WEB: &str = "http://axe.example";
 /// The `[server]` table of a rig with the control plane on.
 const DOMAIN: &str = "[server]\ndomain = \"axe.example\"\n";
 
-fn write_config(dir: &Path, api: &str, token_file: &Path) -> PathBuf {
-    write_config_with(dir, api, token_file, "", "")
-}
-
-/// `server` goes before the `[telegram]` table, `extra` into it.
-fn write_config_with(
-    dir: &Path,
-    api: &str,
-    token_file: &Path,
-    server: &str,
-    extra: &str,
-) -> PathBuf {
+/// The rig's config: `server` (a `[server]` table) and then `extra` (TOML).
+fn write_config(dir: &Path, server: &str, extra: &str) -> PathBuf {
     let cfg = format!(
         r#"
 workspace_root = "{ws}"
 log_dir = "{logs}"
 
 {server}
-[telegram]
-owner_user_id = {OWNER}
-api_base = "{api}"
-poll_timeout = 1
 {extra}
-[[telegram.bot]]
-name = "cos"
-token_file = "{token}"
-chats = [{OWNER}, {GROUP}]
 "#,
         ws = dir.join("ws").display(),
         logs = dir.join("logs").display(),
-        token = token_file.display(),
     );
     let path = dir.join("config.toml");
     std::fs::write(&path, cfg).unwrap();
     path
 }
 
-/// `[telegram]` lines that add bot `aux` (may write to the owner's private
-/// chat) and bot `grp` (a group only), with their token files in `dir`, and
-/// keep `cos` the ops bot.
-fn extra_bots(dir: &Path) -> String {
-    let aux = dir.join("aux-token");
-    let grp = dir.join("grp-token");
-    std::fs::write(&aux, AUX_TOKEN).unwrap();
-    std::fs::write(&grp, GRP_TOKEN).unwrap();
-    format!(
-        "ops_bot = \"cos\"\n[[telegram.bot]]\nname = \"aux\"\ntoken_file = \"{}\"\nchats = [{OWNER}]\n[[telegram.bot]]\nname = \"grp\"\ntoken_file = \"{}\"\nchats = [{GROUP}]\n",
-        aux.display(),
-        grp.display()
-    )
+/// Each rig bot's token and allowlisted chats: `cos` (the ops bot, the
+/// owner's private chat and a group), `aux` (may write to the owner's
+/// private chat) and `grp` (a group only).
+fn rig_bot(name: &str) -> (&'static str, Vec<i64>) {
+    match name {
+        "cos" => (TG_TOKEN, vec![OWNER, GROUP]),
+        "aux" => (AUX_TOKEN, vec![OWNER]),
+        "grp" => (GRP_TOKEN, vec![GROUP]),
+        _ => panic!("no rig bot {name}"),
+    }
 }
 
 impl Rig {
@@ -509,36 +489,71 @@ impl Rig {
         Rig::with("")
     }
 
-    /// A rig whose `[telegram]` table also has `extra`.
+    /// A rig whose config also has `extra` (TOML).
     fn with(extra: &str) -> Rig {
-        Rig::with_parts("", extra)
+        Rig::with_channel(extra, &[])
     }
 
     /// A rig with the control plane on: `[server] domain` makes [`WEB`] the
     /// portal, so Telegram sends portal links and answers `/web`.
     fn with_domain() -> Rig {
-        Rig::with_parts(DOMAIN, "")
+        Rig::with_parts(DOMAIN, "", &[])
     }
 
-    fn with_parts(server: &str, extra: &str) -> Rig {
+    /// A rig whose config also has `extra` (TOML) and whose `cos` channel
+    /// is connected with `flags` too (`--thinking-activity on`).
+    fn with_channel(extra: &str, flags: &[&str]) -> Rig {
+        Rig::with_parts("", extra, flags)
+    }
+
+    fn with_parts(server: &str, extra: &str, flags: &[&str]) -> Rig {
         let dir = tempfile::tempdir().unwrap();
         let stub = Stub::start();
-        let token = dir.path().join("tg-token");
-        std::fs::write(&token, format!("{TG_TOKEN}\n")).unwrap();
-        let cfg = write_config_with(dir.path(), &stub.url, &token, server, extra);
+        let cfg = write_config(dir.path(), server, extra);
+        let api = stub.url.clone();
         let mut rig = Rig {
             dir,
             stub,
             srv: None,
             cfg,
+            api,
         };
         rig.start();
         let f = rig.dir.path().join("bot.json");
         std::fs::write(&f, json!({"name":"cos","project":"p"}).to_string()).unwrap();
         rig.srv().ok(&["bot", "add", "--file", f.to_str().unwrap()]);
+        let mut flags = flags.to_vec();
+        flags.push("--ops");
+        rig.connect("cos", &flags);
         rig.retro_off("cos");
         rig.board_pin("cos", OWNER, "off");
         rig
+    }
+
+    /// Connects rig bot `name`'s Telegram channel (`rig_bot`) with the
+    /// owner set and its chats allowlisted, as a scripted install does.
+    fn connect(&self, name: &str, flags: &[&str]) {
+        let (token, chats) = rig_bot(name);
+        let file = self.dir.path().join(format!("{name}-token"));
+        std::fs::write(&file, format!("{token}\n")).unwrap();
+        let owner = OWNER.to_string();
+        let chats: Vec<String> = chats.iter().map(i64::to_string).collect();
+        let mut args = vec![
+            "bot",
+            "channel",
+            "telegram",
+            "connect",
+            name,
+            "--token-file",
+            file.to_str().unwrap(),
+            "--owner",
+            &owner,
+        ];
+        for c in &chats {
+            args.extend_from_slice(&["--chat", c]);
+        }
+        args.extend_from_slice(flags);
+        self.srv().ok(&args);
     }
 
     /// Turns bot `name`'s board pin in `chat` on or off. A rig's bots start
@@ -588,13 +603,14 @@ impl Rig {
             .unwrap()
     }
 
-    /// Creates axe bot `name` for a `[[telegram.bot]]` from `extra_bots`,
-    /// paused so that no session runs.
+    /// Creates axe bot `name` (`aux` or `grp`, see `rig_bot`) with its
+    /// Telegram channel, paused so that no session runs.
     fn add_bot(&self, name: &str) {
         let f = self.dir.path().join(format!("bot-{name}.json"));
         std::fs::write(&f, json!({"name": name, "project": "p"}).to_string()).unwrap();
         self.srv()
             .ok(&["bot", "add", "--file", f.to_str().unwrap()]);
+        self.connect(name, &[]);
         self.retro_off(name);
         self.board_pin(name, OWNER, "off");
         self.srv().ok(&["bot", "pause", name]);
@@ -606,7 +622,10 @@ impl Rig {
             &self.cfg,
             Some(TOKEN),
             &[],
-            &[],
+            &[
+                ("AXE_TELEGRAM_API_BASE", &self.api),
+                ("AXE_TELEGRAM_POLL_TIMEOUT", "1"),
+            ],
         ));
     }
 
@@ -1401,7 +1420,7 @@ fn thinking_line_run_that_replied_leaves_no_last_frame() {
 
 #[test]
 fn thinking_activity_adds_the_runs_activity_in_italic_on_a_second_line() {
-    let rig = Rig::with("thinking_activity = true");
+    let rig = Rig::with_channel("", &["--thinking-activity", "on"]);
     rig.stub.push(text_msg(30, 50, OWNER, OWNER, "hello"));
     rig.stub.wait_confirmed(30);
     // The spinner and the word (owner msg #6961).
@@ -1443,7 +1462,7 @@ fn thinking_activity_adds_the_runs_activity_in_italic_on_a_second_line() {
 
 #[test]
 fn thinking_activity_spinner_turns_every_second_and_holds_after_a_429() {
-    let rig = Rig::with("thinking_activity = true");
+    let rig = Rig::with_channel("", &["--thinking-activity", "on"]);
     let frame = |l: &str| {
         SPINNER
             .iter()
@@ -1584,24 +1603,19 @@ fn outbound_is_limited_to_allowlisted_chats_and_hides_the_token() {
     assert_eq!(rig.sent_to(GROUP).len(), 1);
 
     // A transport error never echoes the token.
-    let dir = tempfile::tempdir().unwrap();
-    let token = dir.path().join("tg-token");
-    std::fs::write(&token, TG_TOKEN).unwrap();
-    let cfg = write_config(dir.path(), "http://127.0.0.1:9", &token);
-    let srv = Server::start_with(dir.path(), &cfg, Some(TOKEN), &[], &[]);
-    let f = dir.path().join("bot.json");
-    std::fs::write(&f, json!({"name":"cos","project":"p"}).to_string()).unwrap();
-    srv.ok(&["bot", "add", "--file", f.to_str().unwrap()]);
-    let out = srv.run(&["bot", "tg", "--bot", "cos", "send", "hi"]);
+    let mut rig = rig;
+    rig.api = "http://127.0.0.1:9".into();
+    rig.restart();
+    let out = rig.tg(&["send", "hi"]);
     assert!(!out.status.success());
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         err.contains("telegram sendMessage") && !err.contains("SECRET"),
         "{err}"
     );
-    // /api/config does not publish Telegram ids or token paths.
+    // /api/config has no Telegram section: channels live in the database.
     let config = rig.srv().get("/api/config");
-    assert_eq!(config["config"]["telegram"], json!({"bots": ["cos"]}));
+    assert!(config["config"].get("telegram").is_none(), "{config}");
 }
 
 #[test]
@@ -2725,100 +2739,49 @@ fn message_content_needs_the_token_and_metadata_stays_public() {
 }
 
 #[test]
-fn server_starts_without_the_token_secret() {
+fn routes_say_when_a_bot_has_no_channel() {
     let dir = tempfile::tempdir().unwrap();
-    let cfg = write_config(
-        dir.path(),
-        "http://127.0.0.1:9",
-        &dir.path().join("missing"),
-    );
-    let srv = Server::start_with(dir.path(), &cfg, Some(TOKEN), &[], &[]);
-    assert_eq!(srv.get("/healthz")["ok"], true);
+    let srv = Server::start(dir.path());
     let f = dir.path().join("bot.json");
     std::fs::write(&f, json!({"name":"cos","project":"p"}).to_string()).unwrap();
     srv.ok(&["bot", "add", "--file", f.to_str().unwrap()]);
-    let out = srv.run(&["bot", "tg", "--bot", "cos", "send", "hi"]);
-    let err = String::from_utf8_lossy(&out.stderr).to_string();
-    assert!(
-        err.contains("telegram is not connected for bot cos"),
-        "{err}"
-    );
-    // The imported channel says why: its token file was missing.
-    let ch = srv.get("/api/bots/cos/channels");
-    assert_eq!(ch["channels"][0]["state"], "error");
-    assert_eq!(
-        ch["channels"][0]["last_error"],
-        "token missing: replace token"
-    );
-    // No [telegram] at all: the routes say so.
-    let plain_dir = tempfile::tempdir().unwrap();
-    let plain = Server::start(plain_dir.path());
-    let out = plain.run(&["bot", "tg", "--bot", "cos", "typing"]);
-    assert!(String::from_utf8_lossy(&out.stderr).contains("telegram is not connected for bot cos"));
+    for args in [&["send", "hi"][..], &["typing"]] {
+        let mut a = vec!["bot", "tg", "--bot", "cos"];
+        a.extend_from_slice(args);
+        let out = srv.run(&a);
+        assert!(!out.status.success());
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("telegram is not connected for bot cos"),
+            "{out:?}"
+        );
+    }
 }
 
+/// `[telegram]` left in a config from before API-managed channels, in any
+/// shape (even its retired tables), does not load: the error says where
+/// channels live now and how to import it.
 #[test]
-fn telegram_config_is_validated() {
-    use axe::config::Config;
-    let base = |extra: &str| format!("[telegram]\nowner_user_id = 1\n{extra}");
-    assert!(Config::parse(&base("")).unwrap().telegram.is_some());
-    // The retired [telegram.retro] table (retro settings are per bot now):
-    // still loads, including its old keys and values, and is reported.
-    let t = Config::parse(&base("")).unwrap().telegram.unwrap();
-    assert!(t.retro.is_none() && t.warnings().is_empty());
+fn telegram_config_is_refused() {
+    use axe::config::{Config, TELEGRAM_REMOVED};
     for old in [
-        "[telegram.retro]\nat = \"fri 17:30\"\nbot = \"a\"\nenabled = false\n",
-        "[telegram.retro]\nat = \"monday\"\n",
-        "[telegram.retro]\nbot = \"nope\"\n",
+        "[telegram]\nowner_user_id = 1\n",
+        "[telegram]\nowner_user_id = 1\n[[telegram.bot]]\nname = \"a\"\ntoken_file = \"t\"\nchats = [1]\n",
+        "[telegram.retro]\nat = \"fri 17:30\"\n",
+        "[telegram]\n",
     ] {
-        let t = Config::parse(&base(old)).unwrap().telegram.unwrap();
-        let w = t.warnings();
-        assert_eq!(w.len(), 1, "{old}");
-        assert!(w[0].contains("[telegram.retro] is ignored"), "{}", w[0]);
+        let e = format!("{:#}", Config::parse(old).unwrap_err());
+        assert_eq!(e, TELEGRAM_REMOVED, "{old}");
     }
-    // The retired web_url (the board pin's Web board button) still loads,
-    // with a warning.
-    let t = Config::parse(&base("web_url = \"http://portal.example/\"\n"))
-        .unwrap()
-        .telegram
-        .unwrap();
-    let w = t.warnings();
-    assert_eq!(w.len(), 1, "{w:?}");
-    assert!(w[0].contains("web_url is ignored"), "{}", w[0]);
-    // The retired thinking_status (the status line is always on) still
-    // loads, either value, with a warning.
-    for v in ["true", "false"] {
-        let t = Config::parse(&base(&format!("thinking_status = {v}\n")))
-            .unwrap()
-            .telegram
-            .unwrap();
-        let w = t.warnings();
-        assert_eq!(w.len(), 1, "{w:?}");
-        assert!(w[0].contains("thinking_status is ignored"), "{}", w[0]);
-    }
-    assert!(
-        Config::parse("").unwrap().telegram.is_none(),
-        "disabled when absent"
-    );
-    for (bad, msg) in [
-        ("[telegram]\nowner_user_id = 0\n".to_string(), "owner_user_id"),
-        (base("poll_timeout = 0\n"), "poll_timeout"),
-        (base("[[telegram.bot]]\nname = \"a\"\ntoken_file = \"t\"\nchats = []\n"), "chats allowlist is empty"),
-        (base("[[telegram.bot]]\nname = \"a\"\ntoken_file = \"t\"\nchats = [1]\n[[telegram.bot]]\nname = \"a\"\ntoken_file = \"u\"\nchats = [1]\n"), "configured twice"),
-        (base("token = \"x\"\n"), "unknown field"),
-        (base("[telegram.retro]\nhome = \"a\"\n"), "unknown field"),
-    ] {
-        let e = format!("{:#}", Config::parse(&bad).unwrap_err());
-        assert!(e.contains(msg), "{bad}: {e}");
-    }
+    assert!(TELEGRAM_REMOVED.contains("axe server import-channels"));
+    assert!(TELEGRAM_REMOVED.contains("axe bot channel telegram connect"));
+    assert!(Config::parse("[blobs]\npublic_url = \"http://x/\"\n").is_ok());
 }
 
 #[test]
 fn polling_recovers_after_502s_and_timeouts_without_loss_or_duplicates() {
     // Task 1298: Telegram answered one bot's getUpdates with 502s and read
     // timeouts for minutes while the other bots polled normally.
-    let tokens = tempfile::tempdir().unwrap();
-    let rig = Rig::with(&extra_bots(tokens.path()));
+    let rig = Rig::new();
     rig.add_bot("aux");
     wait_for("both pollers", 20, || {
         let calls = rig.stub.calls("getUpdates");
@@ -3349,15 +3312,12 @@ fn escalate(rig: &Rig, id: &str) {
     ]);
 }
 
-/// The board pin has no buttons (task 2234), with or without the retired
-/// `[telegram] web_url`, which still loads. A pin sent with buttons loses
+/// The board pin has no buttons (task 2234). A pin sent with buttons loses
 /// them on its next edit.
 #[test]
 fn the_board_pin_has_no_buttons() {
-    for rig in [
-        Rig::new(),
-        Rig::with("web_url = \"http://portal.example/\"\n"),
-    ] {
+    {
+        let rig = Rig::new();
         let (pin, pin_tg) = make_board(&rig);
         // As a pin sent before the buttons went: its key held a keyboard.
         rig.db()
@@ -3894,8 +3854,7 @@ fn escalated_tasks_wake_the_bot_for_a_card_and_no_server_card_follows() {
 fn an_escalated_task_gets_its_card_only_from_its_owner_bot() {
     // Task 1916: a task owned by one bot got a card wake in every subscribed
     // bot's chat as well. Task 2121: no server-posted card in any chat.
-    let tokens = tempfile::tempdir().unwrap();
-    let rig = Rig::with(&extra_bots(tokens.path()));
+    let rig = Rig::new();
     rig.add_bot("aux");
     // cos watches every project; aux, the owner, watches none.
     rig.srv()
@@ -4328,8 +4287,7 @@ fn the_retro_card_is_never_pinned_and_dismiss_closes_it_unrated() {
 
 #[test]
 fn each_bot_retro_holds_only_its_own_asks_paged() {
-    let tokens = tempfile::tempdir().unwrap();
-    let rig = Rig::with(&extra_bots(tokens.path()));
+    let rig = Rig::new();
     rig.srv().ok(&["bot", "pause", "cos"]);
     rig.add_bot("aux");
     rig.add_bot("grp");
@@ -4504,8 +4462,7 @@ fn retro_sends(rig: &Rig) -> usize {
 
 #[test]
 fn each_bot_retro_goes_out_at_its_own_slot_once_with_its_size_and_only_when_on() {
-    let tokens = tempfile::tempdir().unwrap();
-    let mut rig = Rig::with(&extra_bots(tokens.path()));
+    let mut rig = Rig::new();
     rig.add_bot("aux");
     rig.add_bot("grp");
     // The retired [telegram.retro] table is not needed: each bot's slot is
@@ -5475,8 +5432,7 @@ fn sealed_forms_go_out_as_a_mini_app_button_and_come_back_as_ciphertext() {
 
 #[test]
 fn form_ask_sends_its_prompt_only_from_the_named_bot() {
-    let tokens = tempfile::tempdir().unwrap();
-    let rig = Rig::with(&extra_bots(tokens.path()));
+    let rig = Rig::new();
     rig.srv().ok(&["bot", "pause", "cos"]);
     rig.add_bot("aux");
     rig.add_bot("grp");
@@ -5743,11 +5699,7 @@ fn opencode_sets_up_from_telegram_with_a_provider_key() {
     let dir = tempfile::tempdir().unwrap();
     let reg = dir.path().join("runtimes");
     std::fs::create_dir_all(&reg).unwrap();
-    let rig = Rig::with(&format!(
-        "{}[runtimes]\ndir = \"{}\"\n",
-        extra_bots(dir.path()),
-        reg.display()
-    ));
+    let rig = Rig::with(&format!("[runtimes]\ndir = \"{}\"\n", reg.display()));
     rig.srv().ok(&["bot", "pause", "cos"]);
     rig.add_bot("aux");
     let base = key_mock_of(&[GOOD, or_good]);
@@ -6068,11 +6020,7 @@ fn claude_logs_in_to_another_provider_from_telegram() {
     let dir = tempfile::tempdir().unwrap();
     let reg = dir.path().join("runtimes");
     std::fs::create_dir_all(&reg).unwrap();
-    let rig = Rig::with(&format!(
-        "{}[runtimes]\ndir = \"{}\"\n",
-        extra_bots(dir.path()),
-        reg.display()
-    ));
+    let rig = Rig::with(&format!("[runtimes]\ndir = \"{}\"\n", reg.display()));
     rig.srv().ok(&["bot", "pause", "cos"]);
     rig.add_bot("aux");
     let base = key_mock(GOOD);
@@ -6214,8 +6162,7 @@ fn runtimes_log_in_from_telegram_through_a_sealed_form() {
     .unwrap();
     // The owner types /runtimes in bot aux, not the ops bot cos.
     let rig = Rig::with(&format!(
-        "{}[runtimes]\ndir = \"{}\"\n[agents.claude]\ncmd = [\"true\"]\nharness = \"claude-code\"\nbot_args = []\n",
-        extra_bots(dir.path()),
+        "[runtimes]\ndir = \"{}\"\n[agents.claude]\ncmd = [\"true\"]\nharness = \"claude-code\"\nbot_args = []\n",
         reg.display()
     ));
     rig.srv().ok(&["bot", "pause", "cos"]);
@@ -6780,10 +6727,6 @@ fn a_renamed_bot_keeps_its_telegram_bot_across_a_restart() {
             .srv()
             .ok(&["bot", "tg", "--bot", "chief", "log", "--limit", "10"]);
         assert!(history.contains(&format!("in {text}")), "{history}");
-        assert_eq!(
-            rig.srv().get("/api/config")["config"]["telegram"],
-            json!({"bots": ["chief"]})
-        );
     };
     check(&rig, 70, "after rename");
     // The channel belongs to the bot's row: after a restart it is chief's.
@@ -6912,7 +6855,7 @@ fn no_portal_links_without_a_domain() {
 /// `/cost` replies with the total and daily bars and a button per
 /// breakdown; a press edits that reply in place to the breakdown (with
 /// ‹ Total back), answered by the server with no bot wake. No web button
-/// or link, with or without `[telegram] web_url` (owner msg #5756).
+/// or link (owner msg #5756).
 #[test]
 fn cost_buttons_edit_the_reply_in_place_with_no_web_button() {
     let cb = |label: &str, data: &str| json!({"text": label, "callback_data": data});
@@ -6933,7 +6876,7 @@ fn cost_buttons_edit_the_reply_in_place_with_no_web_button() {
             .unwrap()
     };
 
-    // No web_url: breakdown buttons only.
+    // Breakdown buttons only.
     let rig = Rig::new();
     rig.stub.push(text_msg(500, 600, OWNER, OWNER, "/cost"));
     wait_for("/cost reply", 20, || rig.sent_to(OWNER).len() == 1);
@@ -6998,9 +6941,8 @@ fn cost_buttons_edit_the_reply_in_place_with_no_web_button() {
          <b>By runtime</b>\n<code>claude  ?  1 run, 1 unknown</code>"
     );
 
-    // Even with the retired web_url: no web button, and `/cost BOT` has no
-    // Bot breakdown.
-    let rig = Rig::with(&format!("web_url = \"{WEB}/\"\n"));
+    // `/cost BOT` has no Bot breakdown, and no web button either.
+    let rig = Rig::new();
     rig.stub.push(text_msg(500, 600, OWNER, OWNER, "/cost cos"));
     wait_for("/cost cos reply", 20, || rig.sent_to(OWNER).len() == 1);
     let sent = rig.sent_to(OWNER).remove(0);
@@ -7270,9 +7212,8 @@ fn runtimes_log_in_first_and_routing_is_view_only() {
     let reg = dir.path().join("runtimes");
     std::fs::create_dir_all(&reg).unwrap();
     let rig = Rig::with(&format!(
-        "{}[runtimes]\ndir = \"{}\"\n[agents.claude]\ncmd = [\"claude\"]\nharness = \"claude-code\"\nbot_args = []\n\
+        "[runtimes]\ndir = \"{}\"\n[agents.claude]\ncmd = [\"claude\"]\nharness = \"claude-code\"\nbot_args = []\n\
          [agents.codex]\ncmd = [\"codex\"]\nharness = \"codex\"\nsession = \"none\"\nbot_args = []\n",
-        extra_bots(dir.path()),
         reg.display()
     ));
     rig.srv().ok(&["bot", "pause", "cos"]);
@@ -7972,8 +7913,7 @@ fn a_cli_device_login_sends_the_owner_the_link_and_one_form() {
     let reg = dir.path().join("runtimes");
     std::fs::create_dir_all(&reg).unwrap();
     let rig = Rig::with(&format!(
-        "{}[runtimes]\ndir = \"{}\"\n[agents.claude]\ncmd = [\"claude\"]\nharness = \"claude-code\"\nbot_args = []\n",
-        extra_bots(dir.path()),
+        "[runtimes]\ndir = \"{}\"\n[agents.claude]\ncmd = [\"claude\"]\nharness = \"claude-code\"\nbot_args = []\n",
         reg.display()
     ));
     rig.srv().ok(&["bot", "pause", "cos"]);
