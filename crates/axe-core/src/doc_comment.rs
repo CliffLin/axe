@@ -656,7 +656,7 @@ fn markdown_text(content: &str) -> DocText {
             || hashes > 0 && t.len() == hashes
         {
             let text = inline_text(t[hashes..].trim().trim_end_matches('#').trim());
-            if hashes <= 3 {
+            if hashes <= 6 {
                 b.heading(&text, None);
             } else {
                 b.push(&text);
@@ -816,7 +816,7 @@ fn html_text(content: &str) -> DocText {
     let mut b = Builder::default();
     let lower = content.to_ascii_lowercase();
     let mut text = String::new();
-    // The open h1-h3: its id and collected text.
+    // The open heading: its id and collected text.
     let mut heading: Option<(Option<String>, String)> = None;
     let mut i = 0;
     let flush = |b: &mut Builder, text: &mut String| {
@@ -861,7 +861,7 @@ fn html_text(content: &str) -> DocText {
                 .map_or(content.len(), |e| i + e);
             continue;
         }
-        if matches!(name.as_str(), "h1" | "h2" | "h3") {
+        if matches!(name.as_str(), "h1" | "h2" | "h3" | "h4" | "h5" | "h6") {
             if closing {
                 if let Some((id, h)) = heading.take() {
                     flush(&mut b, &mut text);
@@ -894,7 +894,12 @@ fn find_section<'a>(doc: &'a DocText, s: &Section) -> Option<&'a Heading> {
     let k = key(&s.text);
     doc.headings
         .iter()
-        .find(|h| !k.is_empty() && h.text == k)
+        .find(|heading| !s.id.is_empty() && heading.id == s.id && heading.text == k)
+        .or_else(|| {
+            doc.headings
+                .iter()
+                .find(|heading| !k.is_empty() && heading.text == k)
+        })
         .or_else(|| {
             doc.headings
                 .iter()
@@ -1086,6 +1091,23 @@ mod tests {
         assert_eq!(ids, ["title", "plan", "risks"]);
         let h = &d.headings[1];
         assert!(d.text[h.at..].starts_with("Plan"));
+    }
+
+    #[test]
+    fn repeated_subheadings_keep_their_ids() {
+        let anchor = Anchor {
+            section: Some(Section {
+                id: "plan-1".into(),
+                text: "Plan".into(),
+            }),
+            ..Anchor::default()
+        };
+        for doc in [
+            doc_text("a.md", "#### Plan\n\n#### Plan\n"),
+            doc_text("a.html", "<h4>Plan</h4><h4>Plan</h4>"),
+        ] {
+            assert_eq!(locate(Kind::Section, &anchor, &doc).section, anchor.section);
+        }
     }
 
     #[test]

@@ -43,7 +43,7 @@ export function frameColors(): FrameColors {
 
 const BODY = String.raw`
   const BLOCKS = "p, li, pre, blockquote, td, th, h1, h2, h3, h4, h5, h6, dt, dd, figcaption";
-  const HEADS = "h1, h2, h3";
+  const HEADS = "h1, h2, h3, h4, h5, h6";
   let items = [], selected = null, hover = null, box = null, pickRange = null;
   const spotOf = new Map();
   const ui = document.createElement("div");
@@ -72,7 +72,8 @@ const BODY = String.raw`
   const findSection = (hs, s) => {
     if (!s) return null;
     const k = commentKey(s.text || "");
-    return hs.find((h) => k && commentKey(h.text) === k) || hs.find((h) => s.id && h.id === s.id) || null;
+    return hs.find((heading) => s.id && heading.id === s.id && commentKey(heading.text) === k) ||
+      hs.find((h) => k && commentKey(h.text) === k) || hs.find((h) => s.id && h.id === s.id) || null;
   };
   const textIndex = () => {
     const nodes = [];

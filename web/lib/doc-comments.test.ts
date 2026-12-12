@@ -84,6 +84,8 @@ describe("doc comment anchoring", () => {
     expect(findSection(hs, { id: "plan", text: "Renamed" })?.id).toBe("plan");
     expect(findSection(hs, { id: "gone", text: "Gone" })).toBeUndefined();
     expect(findSection(hs, undefined)).toBeUndefined();
+    const repeated = { id: "plan-1", text: "Plan", at: 20 };
+    expect(findSection([...hs, repeated], repeated)).toBe(repeated);
     expect(sectionAt(hs, 5)?.id).toBe("plan");
     expect(sectionAt(hs, 10)?.id).toBe("risks-1");
     expect(sectionAt([{ at: 3 }], 1)).toBeUndefined();

@@ -373,7 +373,7 @@ export function safeHtml(html: string): string {
 
 // The cleaned document and, when `toc` is asked for and the doc is long
 // enough, its contents with the scroll spy added. With `comments`, every
-// h1-h3 gets an id and the frame's comment script is added (the same nonce:
+// heading gets an id and the frame's comment script is added (the same nonce:
 // still no script of the doc's own, no same-origin access).
 export function prepareHtml(
   html: string,
@@ -414,7 +414,7 @@ export function prepareHtml(
       el.setAttribute("title", `${href} (not available here)`);
     } else if (href.startsWith("#")) el.setAttribute("target", "_self");
   });
-  const entries = toc || comments ? tocEntries(markHtmlHeadings(d)) : [];
+  const entries = toc || comments ? tocEntries(markHtmlHeadings(d, comments)) : [];
   if (!toc) entries.length = 0;
   const head = d.head;
   const meta = d.createElement("meta");

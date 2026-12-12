@@ -220,6 +220,7 @@ export function findSection<T extends CommentSection>(
   if (!s) return undefined;
   const k = commentKey(s.text);
   return (
+    headings.find((heading) => s.id && heading.id === s.id && commentKey(heading.text) === k) ||
     headings.find((h) => k && commentKey(h.text) === k) ||
     headings.find((h) => s.id && h.id === s.id)
   );

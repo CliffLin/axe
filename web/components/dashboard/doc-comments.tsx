@@ -504,7 +504,7 @@ export function AskBot({
 
 // The blocks a line comment attaches to, and the headings a section one does.
 const BLOCKS = "p, li, pre, blockquote, td, th, h1, h2, h3, h4, h5, h6, dt, dd, figcaption";
-const SECTIONS = "h1[id], h2[id], h3[id]";
+const SECTIONS = "h1[id], h2[id], h3[id], h4[id], h5[id], h6[id]";
 
 type Heading = { id: string; text: string; el: HTMLElement };
 
