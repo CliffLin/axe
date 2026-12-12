@@ -1,6 +1,8 @@
 "use client";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { ApiToken } from "../../lib/api";
+import { copyText, selectText } from "../../lib/clipboard";
+import { tokenRole, type Binding } from "../../lib/iam";
 import { useLive } from "../../lib/live-load";
 import { localDateTime } from "../../lib/local-time";
 import { errorText, portalWrite } from "../../lib/portal-write";
@@ -17,23 +19,24 @@ export const shownKinds = ["api_key", "session"];
 const kindName = (k: string) => (k === "api_key" ? "API key" : k === "session" ? "Browser session" : k);
 const when = (t: string | null) => (t ? localDateTime(Date.parse(t)) : "–");
 
-async function copy(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /**
- * Settings → API Keys & Sessions (store doc
- * harvis/docs/decisions/axe-chat-channel.md §3.1, task 3275): the owner's
- * live CLI API keys and browser sessions with when each was last used, a
- * new CLI key whose secret is shown once, and one-click revoke. The same
- * as `axe token list|create|revoke` (`GET/POST/DELETE /api/tokens`).
+ * Access → API Keys & Sessions (store doc
+ * harvis/docs/decisions/axe-chat-channel.md §3.1, task 3275; in Settings
+ * until task 3354): the live CLI API keys and browser sessions with when
+ * each was last used and the role it acts with (`bindings`: the Access
+ * view's, null until loaded), a new CLI key whose secret is shown once, and
+ * one-click revoke. The same as `axe token list|create|revoke`
+ * (`GET/POST/DELETE /api/tokens`).
  */
-export function ApiKeys({ base, revision }: { base: string; revision: number }) {
+export function ApiKeys({
+  base,
+  revision,
+  bindings,
+}: {
+  base: string;
+  revision: number;
+  bindings: Binding[] | null;
+}) {
   const [tick, setTick] = useState(0);
   const live = useLive<Listing>(
     async (signal) => {
@@ -45,7 +48,16 @@ export function ApiKeys({ base, revision }: { base: string; revision: number }) 
   );
   const [label, setLabel] = useState("");
   const [busy, setBusy] = useState(false);
-  const [secret, setSecret] = useState<{ id: number; value: string } | null>(null);
+  const [secret, setSecret] = useState<{ id: number; value: string; uncopied?: boolean } | null>(null);
+  const secretText = useRef<HTMLElement>(null);
+  // Copy works on plain http too (lib/clipboard.ts); when nothing could
+  // copy, the key is selected for Ctrl/Cmd+C (owner #9352).
+  const copy = async (text: string) => {
+    const ok = await copyText(text);
+    setSecret((s) => s && { ...s, uncopied: !ok });
+    if (!ok) selectText(secretText.current);
+    return ok;
+  };
   const [revoking, setRevoking] = useState<number | null>(null);
   const [note, setNote] = useState<{ text: string; error?: boolean } | null>(null);
   const act = async (f: () => Promise<string | null>) => {
@@ -73,7 +85,7 @@ export function ApiKeys({ base, revision }: { base: string; revision: number }) 
   const revoke = (t: ApiToken) =>
     act(async () => {
       setRevoking(null);
-      await portalWrite(base, "DELETE", `/api/tokens/${t.id}`, { why: "revoked in Settings" });
+      await portalWrite(base, "DELETE", `/api/tokens/${t.id}`, { why: "revoked in Access" });
       return t.id === live.value?.current
         ? "Revoked this browser's session: its next request signs it out."
         : `Revoked ${kindName(t.kind).toLowerCase()} ${t.label ?? t.id}.`;
@@ -82,7 +94,7 @@ export function ApiKeys({ base, revision }: { base: string; revision: number }) 
   return (
     <Panel aria-label="API Keys & Sessions" className={styles.card}>
       <div>
-        <h2 id="settings-keys" tabIndex={-1}>
+        <h2 id="access-keys" tabIndex={-1}>
           API Keys &amp; Sessions
         </h2>
         <p className={stats.lede}>
@@ -117,10 +129,17 @@ export function ApiKeys({ base, revision }: { base: string; revision: number }) 
             <code>~/.config/axe/token</code>.
           </p>
           <div className={styles.actions}>
-            <code data-secret>{secret.value}</code>
+            <code ref={secretText} data-secret>
+              {secret.value}
+            </code>
             <CopyButton text={secret.value} label="Copy the new API key" onCopy={copy} />
             <Button onClick={() => setSecret(null)}>Done</Button>
           </div>
+          {secret.uncopied && (
+            <p role="status" className={styles.note}>
+              Select and copy: this browser blocked copying, so the key is selected. Press Ctrl+C (⌘C on a Mac).
+            </p>
+          )}
         </div>
       )}
       {live.error && !live.value ? (
@@ -154,7 +173,7 @@ export function ApiKeys({ base, revision }: { base: string; revision: number }) 
                     {mine && " (this browser)"}
                   </Td>
                   <Td>{t.principal}</Td>
-                  <Td>{t.role_override ?? "roles/owner"}</Td>
+                  <Td>{tokenRole(t, bindings)}</Td>
                   <Td>{when(t.created_at)}</Td>
                   <Td>{when(t.last_used_at)}</Td>
                   <Td>{t.expires_at ? when(t.expires_at) : "never"}</Td>
