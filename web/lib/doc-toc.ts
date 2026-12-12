@@ -35,11 +35,12 @@ const HEADING_LEVELS = [...TOC_LEVELS, "h4", "h5", "h6"];
 // A rehype plugin that gives every heading a unique id from its text, with
 // `prefix` before it (a folder doc's files share one page). It runs after
 // rehype-sanitize, so the ids are not renamed.
-export function rehypeHeadingIds({ prefix = "" }: { prefix?: string } = {}) {
+export function rehypeHeadingIds({ prefix = "", document = false }: { prefix?: string; document?: boolean } = {}) {
+  const levels = document ? HEADING_LEVELS : TOC_LEVELS;
   return (tree: HastNode) => {
     const seen = new Map<string, number>();
     const walk = (n: HastNode) => {
-      if (n.type === "element" && n.tagName && HEADING_LEVELS.includes(n.tagName)) {
+      if (n.type === "element" && n.tagName && levels.includes(n.tagName)) {
         const base = prefix + slugify(textOf(n));
         const count = seen.get(base) || 0;
         seen.set(base, count + 1);

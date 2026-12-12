@@ -18,6 +18,9 @@ describe("doc contents", () => {
     expect(html).toContain('<h2 id="plan-1">');
     expect(html).toContain('<h3 id="step-one">');
     expect(html).toContain("<h4>Deep</h4>");
+    expect(renderToStaticMarkup(<Markdown body={body} headingIds="" document />)).toContain(
+      '<h4 id="deep">Deep</h4>',
+    );
     // In-page anchors stay in the page.
     expect(html).toContain('<a href="#plan">jump</a>');
     expect(renderToStaticMarkup(<Markdown body={body} headingIds="f1-" />)).toContain(
