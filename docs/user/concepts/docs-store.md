@@ -5,7 +5,7 @@ description: "Versioned text documents on the server: skills, docs, memory, cond
 
 Paths in `crates/axe-core/src/`, `crates/axe-telegram/src/`, `crates/axe-node/src/`, `crates/axe-server/src/` or `crates/axe/src/` (a file is in one) unless noted.
 
-`axe doc set/show/list/log/diff/attach/detach/rm` (`doc.rs`) keeps versioned text
+`axe doc set/show/list/log/diff/attach/detach/rm/comments` (`doc.rs`) keeps versioned text
 documents on the server: skills, docs, memory, conduct and bundles. A doc is a
 path (`notes/plan.md`); a folder of docs is a path too, so a skill is a folder
 with `SKILL.md` and its files, and a bundle is any folder. Every change is a
@@ -66,6 +66,30 @@ Only a whole `blob:<sha256>` image source passes the sanitizer; HTML in a
 doc never becomes an element (`web/app/markdown.tsx`).
 Back the repository up with git (`git clone --mirror`); `axe backup` covers
 the database only.
+
+**Comments.** A doc's page takes comments (`doc_comment.rs`): on a line or
+block (hover it and press the speech bubble, or select text), on a section
+(the bubble beside its heading) or on the whole doc (the box at its end).
+They show in a rail beside the doc with Open, Resolved and All tabs, each
+with its thread. A comment keeps the version it was left on and is never
+deleted; on a newer version it is placed again: its quote found (even
+moved) stays where it is now; a quote gone while its section's heading is
+still there sits on that section, marked "original text changed" with a link
+to the old version; a section gone makes it stale (the write marks it
+`stale`, and it opens its own version). General comments never go stale.
+HTML docs work the same, inside their sandboxed frame. People start
+comments; bots (`bot:<name>`) reply and resolve them:
+`axe doc comments <path>` (open and stale; `--state all`, `--json`) prints
+each with its anchor, quote and context, section, version and thread;
+`axe doc comment reply <id> --body <text>` (or `--file`),
+`axe doc comment resolve <id> --note <text>`, `axe doc comment reopen <id>`
+and `axe doc comment show <id>`. The page's "Ask bot to handle (N)" button
+wakes a bot (by default the bot that last wrote the doc) with the doc path
+and the open comment ids (`POST /api/docs/comments/ask`). The comments live
+in two tables of their own, `doc_comments` and `doc_comment_replies`,
+created at server start with `CREATE TABLE IF NOT EXISTS` outside the
+numbered schema migrations; `DROP TABLE doc_comment_replies; DROP TABLE
+doc_comments;` removes them.
 
 **Run context.** When the node builds a run workspace it collects the
 docs attached to the task's scopes: each repo, the owner, each label (in

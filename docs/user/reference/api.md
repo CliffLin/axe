@@ -11,8 +11,10 @@ cookie that makes reads for 30 days, except Telegram message content, asks
 and forms, which stay token-only (`private_read`); it also reads the store
 (blobs, docs) and service logs (`store_read`). Its only writes are the owner's
 control-plane writes in `portal_write` (board presses, runtime management,
-bots and their channels, the owner reset, and the setup dismissals
-`POST /api/setup/dismissals` and `DELETE /api/setup/dismissals/<id>`), from
+bots and their channels, the owner reset, the setup dismissals
+`POST /api/setup/dismissals` and `DELETE /api/setup/dismissals/<id>`, and doc
+comments: `POST /api/docs/comments`, `/api/docs/comments/<id>/reply`,
+`/resolve`, `/reopen` and `/api/docs/comments/ask`), from
 the server's own pages (`Origin` must match), recorded as the owner.
 `GET /api/setup` is the progressive-setup checklist
 ([What to set up next](../guides/progressive-setup.md)). A browser gets one from `axe web login-link` (a one-time code,
