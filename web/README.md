@@ -6,7 +6,7 @@ tabs) and Settings (get-started checklist, Runtimes, Owner) views; on a phone
 the views are one menu
 over the server's GET API. All data stays in the server and the browser keeps
 no token; its only writes are the Runtimes section's actions, New bot, a bot's
-Settings tab (basics and Telegram channel) and Settings → Owner, sent as the
+Settings tab (basics and Telegram channel), Settings → Owner and doc comments, sent as the
 server's portal writes (`portal_write` in `crates/axe-server/src/server.rs`). The
 Store view and store previews read private blobs and docs through a
 read-session cookie the owner unlocks with the token (same origin only, so
@@ -69,6 +69,7 @@ regenerate it from the repository root with
 | Stats, bot stats, cost and goal calculations | `lib/stats.ts`, `lib/bot-stats.ts`, `lib/cost.ts`, `lib/goals.ts` |
 | Store view, store previews and the read session | `components/dashboard/store.tsx`, `store-viewer.tsx`, `lib/store.ts` |
 | A doc's full page (`/d/<path>`): metadata and contents rails | `app/d/page.tsx`, `lib/doc-link.ts`, `components/dashboard/doc-page.tsx`, `lib/doc-toc.ts` |
+| Doc comments on that page: the rail, bubbles, inline box, general box, Ask bot, and their anchoring (an HTML doc's in its frame) | `components/dashboard/doc-comments.tsx`, `lib/doc-comments.ts`, `lib/doc-comment-frame.ts` |
 | Theme and tokens | `app/styles/`, `lib/theme-script.ts` |
 
 The URL is the state, so a link reproduces what you see: each view has its

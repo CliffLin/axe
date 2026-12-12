@@ -159,7 +159,7 @@ fn comments_follow_the_doc_across_versions() {
         "{out}"
     );
     assert!(
-        out.contains(&format!("stale: its anchor is gone in version")),
+        out.contains("stale: its anchor is gone in version"),
         "{out}"
     );
     assert!(

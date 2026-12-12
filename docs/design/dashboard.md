@@ -96,6 +96,12 @@ check, retry, remove; store doc
 the Bots view creates bots and a bot's Settings tab edits its basics and
 manages its Telegram channel, and Settings resets the owner (§3.4.1,
 §3.4.8, task 2995).
+The doc page (`/d/<path>`) takes doc comments (private build on 0.11.0):
+create, reply, resolve, reopen and "Ask bot to handle (N)", a wake for the
+bot that last wrote the doc or a picked one (`components/dashboard/doc-comments.tsx`,
+`crates/axe-core/src/doc_comment.rs`). An HTML doc's comments run inside its
+frame through a script pinned by the frame's CSP nonce, as the contents' scroll
+spy does; the frame keeps its opaque origin and none of the doc's own scripts.
 Progressive setup (§3.6, task 2996) adds no wizard: a start panel by goal
 on the first visit (its dismissal is the one write), reopened from the nav,
 and prompts where something is missing (a pending task or a routine with
@@ -115,7 +121,8 @@ Panes follow server changes without restarting a read in flight
 (`web/lib/live-load.ts`): changes come a second or more apart while runs are
 live, and a restart on each never finished on a slow phone link.
 Store previews never run content on the dashboard's origin: HTML renders in
-a frame sandboxed without scripts or same-origin access, and the server
+a frame sandboxed without same-origin access, running none of the doc's own
+scripts (only the page's nonce-pinned contents and comment helpers), and the server
 serves every blob with `Content-Security-Policy: sandbox`.
 Anyone with a session can read full agent logs, so public screenshots use
 synthetic fixtures only.

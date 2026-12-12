@@ -621,7 +621,7 @@ fn inline_text(line: &str) -> String {
         }
     }
     out.push_str(rest);
-    out.replace("![", "").replace('[', "").replace(']', "")
+    out.replace("![", "").replace(['[', ']'], "")
 }
 
 fn markdown_text(content: &str) -> DocText {
