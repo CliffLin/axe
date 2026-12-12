@@ -1,0 +1,357 @@
+@value bp-phone, bp-doc-rails from "../../app/styles/breakpoints.module.css";
+
+/* Doc comments (doc-comments.tsx): the rail beside the doc, the overlay
+   over a markdown doc (bubbles in a right gutter, the inline box), the
+   general box at the end and the Ask bot control in the doc header. */
+.icon {
+  width: var(--space-2);
+  height: var(--space-2);
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+/* The rail */
+.rail {
+  display: grid;
+  gap: var(--space-1);
+  align-content: start;
+  min-width: 0;
+}
+.railLabel {
+  margin: 0;
+  font-size: var(--text-caption);
+  line-height: var(--lh-caption);
+  font-weight: var(--weight-medium);
+  color: var(--text-tertiary);
+}
+.tabs {
+  margin-bottom: var(--space-half);
+}
+.empty {
+  margin: 0;
+  font-size: var(--text-caption);
+  line-height: var(--lh-caption);
+  color: var(--text-tertiary);
+}
+.cards {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.card {
+  display: grid;
+  gap: var(--space-half);
+  min-width: 0;
+  padding: var(--space-1) var(--space-snug);
+  border: var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-1);
+  font-size: var(--text-label);
+  line-height: var(--lh-label);
+  scroll-margin: var(--space-3);
+}
+.selected {
+  border-color: var(--comment-accent);
+}
+.where {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-half) var(--space-1);
+  font-size: var(--text-caption);
+  line-height: var(--lh-caption);
+  color: var(--comment-accent);
+}
+.whereLink {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 0.18em;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.whereLink:hover {
+  text-decoration-color: currentcolor;
+}
+.state {
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-caption);
+  line-height: var(--lh-caption);
+}
+.open {
+  color: var(--state-in-progress-fg);
+  background: var(--state-in-progress-bg);
+}
+.resolved {
+  color: var(--state-done-fg);
+  background: var(--state-done-bg);
+}
+.stale {
+  color: var(--state-blocked-fg);
+  background: var(--state-blocked-bg);
+}
+.changed {
+  margin: 0;
+  font-size: var(--text-caption);
+  line-height: var(--lh-caption);
+  color: var(--warn);
+}
+.changed a {
+  color: inherit;
+}
+.quote {
+  margin: 0;
+  padding-left: var(--space-1);
+  border-left: var(--space-2px) solid var(--comment-mark-line);
+  font-size: var(--text-caption);
+  line-height: var(--lh-caption);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  max-height: calc(var(--space-8) - var(--space-2));
+  overflow: hidden;
+}
+.body {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.who {
+  margin: 0;
+  font-size: var(--text-caption);
+  line-height: var(--lh-caption);
+  color: var(--text-tertiary);
+}
+.thread {
+  display: grid;
+  gap: var(--space-half);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.reply {
+  display: grid;
+  gap: var(--space-half);
+  padding: var(--space-half) var(--space-1);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+.event {
+  background: none;
+  padding-block: 0;
+}
+.replyBody {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-half);
+}
+.error {
+  font-size: var(--text-caption);
+  line-height: var(--lh-caption);
+  color: var(--state-blocked-fg);
+}
+.done {
+  font-size: var(--text-caption);
+  line-height: var(--lh-caption);
+  color: var(--state-done-fg);
+}
+
+/* A comment box: a text box and send. */
+.composer {
+  display: grid;
+  gap: var(--space-half);
+  min-width: 0;
+}
+.textarea {
+  width: 100%;
+  min-height: var(--space-7);
+  padding: var(--space-1);
+  border: var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: var(--text-label);
+  line-height: var(--lh-label);
+  resize: vertical;
+}
+.textarea:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+.composerActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-half);
+}
+
+/* The end of the doc */
+/* On the doc's reading measure (prose.module.css .document). */
+.general {
+  width: 100%;
+  max-width: clamp(76ch, 76ch + (100vw - var(--space-8) * 10) / 10, 83ch);
+  margin-inline: auto;
+  display: grid;
+  gap: var(--space-1);
+  margin-top: var(--space-3);
+  padding-top: var(--space-2);
+  border-top: var(--border-subtle);
+}
+.generalTitle {
+  margin: 0;
+  font-size: var(--text-label);
+  line-height: var(--lh-label);
+  font-weight: var(--weight-semibold);
+}
+
+/* Ask bot, in the doc header */
+.ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-half) var(--space-1);
+}
+.other {
+  font-size: var(--text-caption);
+}
+.picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-half);
+  width: 100%;
+}
+
+/* The overlay over a markdown doc: the doc keeps a right gutter for the
+   bubbles; each control sits at --y (from the host's top) in it. */
+.host {
+  position: relative;
+  padding-right: var(--comment-gutter);
+}
+.doc {
+  min-width: 0;
+}
+.host ::highlight(axe-comment) {
+  background-color: var(--comment-mark-bg);
+  text-decoration: underline var(--space-2px) var(--comment-mark-line);
+}
+.host ::highlight(axe-comment-focus) {
+  background-color: var(--comment-focus-bg);
+}
+.add,
+.marker,
+.pick {
+  position: absolute;
+  z-index: var(--z-sticky);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2px);
+  min-width: var(--control-height-compact);
+  height: var(--control-height-compact);
+  padding: 0 var(--space-half);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--comment-accent);
+  font-size: var(--text-caption);
+  line-height: var(--lh-caption);
+  cursor: pointer;
+}
+/* Just right of the block's text (its measure is narrower than the page),
+   kept inside the host: in its gutter when the text fills the width. */
+.add,
+.marker {
+  top: var(--y, 0);
+  left: min(
+    calc(var(--x, 100%) + var(--space-half)),
+    calc(100% - var(--control-height-compact))
+  );
+  justify-content: center;
+}
+.add:hover,
+.marker:hover,
+.pick:hover,
+.markerOn {
+  background: var(--comment-focus-bg);
+}
+.add:focus-visible,
+.marker:focus-visible,
+.pick:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+/* A block with a count shows the add bubble below it. */
+.addShifted {
+  margin-top: var(--control-height-compact);
+}
+.pick {
+  top: var(--y, 0);
+  left: min(var(--x, 0), calc(100% - var(--control-height-compact)));
+  background: var(--surface-overlay);
+  border: var(--border-subtle);
+  box-shadow: var(--shadow-overlay);
+}
+.inline {
+  position: absolute;
+  z-index: var(--z-toast);
+  top: var(--y, 0);
+  right: var(--comment-gutter);
+  left: 0;
+  margin-top: var(--space-half);
+  padding: var(--space-1);
+  border: 1px solid var(--comment-accent);
+  border-radius: var(--radius-md);
+  background: var(--surface-overlay);
+  box-shadow: var(--shadow-overlay);
+}
+@media bp-phone {
+  /* A phone keeps the doc's gutters even: the bubbles sit over the block's
+     corner, on the overlay surface, instead of in a gutter. */
+  .host {
+    padding-right: 0;
+  }
+  .add,
+  .marker {
+    background: var(--surface-overlay);
+  }
+  .inline {
+    right: 0;
+  }
+}
+@media bp-doc-rails {
+  /* Beside the rails the doc stays centred: the bubbles hang in the column
+     gap to its right (doc-page.module.css) instead of a gutter of its own. */
+  .host {
+    padding-right: 0;
+  }
+  .add,
+  .marker {
+    left: min(calc(var(--x, 100%) + var(--space-half)), 100%);
+  }
+  .inline {
+    right: 0;
+  }
+}
+@media (pointer: coarse) {
+  /* No hover on touch: the bubbles stay visible at a full touch target. */
+  .add,
+  .marker {
+    min-width: var(--control-height-touch);
+    height: var(--control-height-touch);
+  }
+}

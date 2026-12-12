@@ -1,0 +1,363 @@
+// Doc comments on the doc page (components/dashboard/doc-comments.tsx):
+// the rail and its tabs, the bubbles beside blocks and headings, a comment
+// from a selection, the general box, Resolve, Ask bot, the narrow layout and
+// an HTML doc's frame. A synthetic server in the test keeps the comments.
+import { expect, test, type Page, type Route } from "@playwright/test";
+
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, content-type",
+  "Access-Control-Allow-Methods": "GET, POST",
+};
+const V1 = "1".repeat(40);
+const V2 = "2".repeat(40);
+const MD = [
+  "# Rollout",
+  "",
+  "## Plan",
+  "",
+  "Then we test it twice before the release.",
+  "",
+  "## Risks",
+  "",
+  "The `db_path` may move. We ship the first cut on Monday.",
+  "",
+  "A second paragraph to select from, with some words.",
+  "",
+].join("\n");
+const HTML =
+  "<!doctype html><html><body><h1>Report</h1><h2 id='goals'>Goals</h2><p>Ship the catalog by Q3.</p>" +
+  "<h2>Questions</h2><p>Who owns the imports?</p></body></html>";
+
+type Comment = Record<string, unknown> & { id: number; state: string; replies: unknown[] };
+
+const base = (over: Partial<Comment>): Comment => ({
+  id: 0,
+  path: "notes/plan.md",
+  version: V1,
+  kind: "line",
+  anchor: {},
+  body: "",
+  author: "owner",
+  created_at: "2026-12-11T10:00:00Z",
+  state: "open",
+  updated_at: "2026-12-11T10:00:00Z",
+  replies: [],
+  ...over,
+});
+
+function fixtures(): Comment[] {
+  return [
+    base({
+      id: 1,
+      anchor: { quote: "first cut on Monday", prefix: "We ship the ", section: { id: "plan", text: "Plan" } },
+      body: "Why Monday?",
+      placement: { status: "anchored", version: V2, section: { id: "risks", text: "Risks" } },
+    }),
+    base({
+      id: 2,
+      anchor: { quote: "Then we test it.", section: { id: "plan", text: "Plan" } },
+      body: "Test what?",
+      placement: { status: "changed", version: V2, section: { id: "plan", text: "Plan" } },
+    }),
+    base({
+      id: 3,
+      kind: "section",
+      state: "stale",
+      anchor: { section: { id: "old", text: "Old section" } },
+      body: "Gone now",
+      placement: { status: "stale", version: V2 },
+    }),
+    base({ id: 4, kind: "general", body: "Add a diagram.", placement: { status: "anchored", version: V2 } }),
+    base({
+      id: 5,
+      kind: "section",
+      state: "resolved",
+      anchor: { section: { id: "risks", text: "Risks" } },
+      body: "More risks?",
+      replies: [
+        { id: 1, kind: "reply", author: "bot:ops", body: "Added two.", created_at: "2026-12-11T11:00:00Z" },
+        { id: 2, kind: "resolve", author: "bot:ops", body: "", created_at: "2026-12-11T11:01:00Z" },
+      ],
+      placement: { status: "anchored", version: V2, section: { id: "risks", text: "Risks" } },
+    }),
+  ];
+}
+
+type Server = { comments: Comment[]; posts: { path: string; body: Record<string, unknown> }[] };
+
+async function mock(page: Page, lastAuthor = "bot:ops"): Promise<Server> {
+  const srv: Server = { comments: fixtures(), posts: [] };
+  await page.route("http://axe.test/**", async (route: Route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+    const json = (body: unknown, status = 200) => route.fulfill({ status, json: body, headers: cors });
+    const p = url.pathname;
+    const path = url.searchParams.get("path") || "";
+    if (p === "/api/session") return json({ read: true, expires_at: "2099-01-01T00:00:00Z" });
+    if (p === "/api/docs/file") {
+      const html = path.endsWith(".html");
+      return json({ path, version: V2, kind: "doc", content: html ? HTML : MD });
+    }
+    if (p === "/api/docs/log")
+      return json([
+        { version: V2, at: "2026-12-11T09:00:00Z", author: lastAuthor, message: "second" },
+        { version: V1, at: "2026-12-10T09:00:00Z", author: "owner", message: "first" },
+      ]);
+    if (p === "/api/docs") return json([{ path, size: MD.length, version: V2, updated_at: "2026-12-11T09:00:00Z" }]);
+    if (p === "/api/docs/attachments") return json([]);
+    if (p === "/api/bots") return json([{ name: "ops" }, { name: "writer" }]);
+    if (p === "/api/docs/comments" && req.method() === "GET")
+      return json({ path, version: V2, comments: srv.comments.filter((c) => c.path === path) });
+    if (req.method() === "POST" && p.startsWith("/api/docs/comments")) {
+      const body = req.postDataJSON() as Record<string, unknown>;
+      srv.posts.push({ path: p, body });
+      if (p === "/api/docs/comments") {
+        const c = base({
+          id: srv.comments.length + 10,
+          path: body.path as string,
+          version: V2,
+          kind: body.kind as string,
+          anchor: body.anchor as object,
+          body: body.body as string,
+          placement: { status: "anchored", version: V2, section: (body.anchor as { section?: unknown }).section },
+        });
+        srv.comments.push(c);
+        return json(c, 201);
+      }
+      if (p === "/api/docs/comments/ask")
+        return json({ bot: (body.bot as string) || "ops", wake: 9, comments: [1, 2, 3, 4] }, 201);
+      const m = p.match(/^\/api\/docs\/comments\/(\d+)\/(reply|resolve|reopen)$/);
+      const c = m && srv.comments.find((x) => x.id === Number(m[1]));
+      if (c && m) {
+        if (m[2] === "resolve") c.state = "resolved";
+        if (m[2] === "reopen") c.state = "open";
+        c.replies = [...c.replies, { id: 99, kind: m[2], author: "owner", body: body.body || body.note || "", created_at: "2026-12-12T00:00:00Z" }];
+        return json(c);
+      }
+    }
+    return json({ error: "not found" }, 404);
+  });
+  return srv;
+}
+
+const open = (page: Page, path = "notes/plan.md") => page.goto(`/d/${path}?server=http://axe.test`);
+
+test("the rail lists comments by state, with where each is in this version", async ({ page }) => {
+  await mock(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page);
+  const rail = page.getByRole("region", { name: "Comments" });
+  const tabs = rail.getByRole("tablist", { name: "Comment states" });
+  await expect(tabs.getByRole("tab")).toHaveText(["Open 4", "Resolved 1", "All 5"]);
+  const cards = rail.locator("[data-comment-id]");
+  await expect(cards).toHaveCount(4);
+  // A moved quote shows where it is now.
+  await expect(cards.nth(0)).toContainText("Line · Risks");
+  await expect(cards.nth(0)).toContainText("first cut on Monday");
+  await expect(cards.nth(0)).toContainText("Why Monday?");
+  // An edited quote sits on its section, with the old version linked.
+  await expect(cards.nth(1)).toContainText("Original text changed");
+  await expect(cards.nth(1).getByRole("link", { name: "version 11111111" })).toHaveAttribute(
+    "href",
+    `/d/notes/plan.md?server=http%3A%2F%2Faxe.test&version=${V1}`,
+  );
+  // A stale comment opens the version it was left on.
+  await expect(cards.nth(2)).toContainText("Stale");
+  await expect(cards.nth(2).getByRole("link", { name: "Section · Old section" })).toHaveAttribute(
+    "href",
+    new RegExp(`version=${V1}$`),
+  );
+  await expect(cards.nth(3)).toContainText("General");
+  await tabs.getByRole("tab", { name: "Resolved 1" }).click();
+  await expect(cards).toHaveCount(1);
+  await expect(cards.first()).toContainText("bot:ops resolved");
+  await expect(cards.first()).toContainText("Added two.");
+  await expect(cards.first().getByRole("button", { name: "Reopen" })).toBeVisible();
+  // Beside the doc, in the right rail.
+  const article = (await page.locator("article").boundingBox())!;
+  expect((await rail.boundingBox())!.x).toBeGreaterThan(article.x + article.width);
+});
+
+test("a quote is marked in the doc and a count sits beside its block", async ({ page }) => {
+  await mock(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page);
+  const para = page.locator("article p", { hasText: "We ship the first cut" });
+  await expect(para).toBeVisible();
+  // One count beside the quote's block, one beside the Plan heading (the
+  // changed comment); none for the stale or general ones.
+  const markers = page.getByRole("button", { name: /^\d+ comments?$/ });
+  await expect(markers).toHaveCount(2);
+  const m = page.getByRole("button", { name: "1 comment" }).first();
+  const [pb, mb] = [(await para.boundingBox())!, (await m.boundingBox())!];
+  expect(Math.abs(mb.y - pb.y)).toBeLessThan(4);
+  expect(mb.x).toBeGreaterThanOrEqual(pb.x + pb.width - 1);
+  // The quote is highlighted (CSS highlight over the text).
+  const highlighted = await page.evaluate(() => {
+    const h = (CSS as unknown as { highlights?: Map<string, Set<Range>> }).highlights?.get("axe-comment");
+    return h ? Array.from(h).map((r) => r.toString()) : null;
+  });
+  expect(highlighted).toEqual(["first cut on Monday"]);
+  // Pressing the count selects the comment in the rail.
+  await m.click();
+  await expect(page.locator("[data-comment-id='1']")).toHaveClass(/selected/);
+  await page.screenshot({ path: test.info().outputPath("doc-comments.png") });
+});
+
+test("hover a line or heading, or select text, to comment; the box is just a text box", async ({ page }) => {
+  const srv = await mock(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page);
+  const para = page.locator("article p", { hasText: "Then we test it twice" });
+  await para.hover();
+  const add = page.getByRole("button", { name: "Comment on this line" });
+  await expect(add).toBeVisible();
+  await add.click();
+  const box = page.getByRole("form", { name: "Comment on this line" });
+  await expect(box).toContainText("Then we test it twice before the release.");
+  // No categories: a text box and send.
+  await expect(box.getByRole("button")).toHaveText(["Cancel", "Comment"]);
+  await box.getByRole("textbox").fill("Twice is a lot.");
+  await box.getByRole("button", { name: "Comment" }).click();
+  await expect(box).toHaveCount(0);
+  const line = srv.posts.find((p) => p.path === "/api/docs/comments")!.body;
+  expect(line).toMatchObject({
+    path: "notes/plan.md",
+    version: V2,
+    kind: "line",
+    body: "Twice is a lot.",
+    anchor: { quote: "Then we test it twice before the release.", section: { id: "plan", text: "Plan" } },
+  });
+  await expect(page.locator("[data-comment-id]")).toHaveCount(5);
+
+  // A heading takes a section comment.
+  await page.getByRole("heading", { name: "Risks" }).hover();
+  await page.getByRole("button", { name: "Comment on this section" }).click();
+  const sec = page.getByRole("form", { name: "Comment on this section" });
+  await sec.getByRole("textbox").fill("Order by impact.");
+  await sec.getByRole("textbox").press("Control+Enter");
+  await expect(sec).toHaveCount(0);
+  expect(srv.posts.at(-1)!.body).toMatchObject({ kind: "section", anchor: { section: { id: "risks", text: "Risks" } } });
+
+  // A selection takes its quote with context.
+  const target = page.locator("article p", { hasText: "A second paragraph" });
+  const tb = (await target.boundingBox())!;
+  await target.evaluate((p) => {
+    const t = p.firstChild as Text;
+    const r = document.createRange();
+    r.setStart(t, t.data.indexOf("select from"));
+    r.setEnd(t, t.data.indexOf("select from") + "select from".length);
+    getSelection()!.removeAllRanges();
+    getSelection()!.addRange(r);
+  });
+  await page.mouse.move(tb.x + 20, tb.y + 5);
+  await page.mouse.up();
+  await page.getByRole("button", { name: "Comment on the selection" }).click();
+  const sel = page.getByRole("form", { name: "Comment on this line" });
+  await expect(sel.locator("blockquote")).toHaveText("select from");
+  await sel.getByRole("textbox").fill("Which words?");
+  await sel.getByRole("button", { name: "Comment" }).click();
+  expect(srv.posts.at(-1)!.body).toMatchObject({
+    kind: "line",
+    anchor: { quote: "select from", prefix: "A second paragraph to ", suffix: ", with some words." },
+  });
+
+  // The general box at the end of the doc.
+  const general = page.getByRole("region", { name: "Comment on this doc" });
+  await general.getByRole("textbox").fill("Looks good overall.");
+  await general.getByRole("button", { name: "Comment" }).click();
+  expect(srv.posts.at(-1)!.body).toMatchObject({ kind: "general", body: "Looks good overall." });
+});
+
+test("Resolve, reply and ask the bot that last wrote the doc", async ({ page }) => {
+  const srv = await mock(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page);
+  const card = page.locator("[data-comment-id='1']");
+  await card.getByRole("button", { name: "Reply" }).click();
+  await card.getByRole("textbox").fill("Because of the train.");
+  await card.getByRole("button", { name: "Reply" }).click();
+  await expect(card).toContainText("Because of the train.");
+  await card.getByRole("button", { name: "Resolve" }).click();
+  await expect(page.locator("[data-comment-id='1']")).toHaveCount(0);
+  expect(srv.posts.map((p) => p.path)).toEqual(["/api/docs/comments/1/reply", "/api/docs/comments/1/resolve"]);
+  const ask = page.getByRole("button", { name: "Ask bot to handle (3)" });
+  await expect(ask).toBeVisible();
+  await ask.click();
+  await expect(page.getByRole("status")).toHaveText("Asked ops to handle 4.");
+  expect(srv.posts.at(-1)).toEqual({ path: "/api/docs/comments/ask", body: { path: "notes/plan.md" } });
+});
+
+test("a doc a person wrote last asks which bot", async ({ page }) => {
+  const srv = await mock(page, "owner");
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page);
+  await page.getByRole("button", { name: "Ask bot to handle (4)" }).click();
+  await page.getByRole("combobox", { name: "Bot to ask" }).click();
+  await page.getByRole("option", { name: "writer" }).click();
+  await page.getByRole("button", { name: "Ask", exact: true }).click();
+  await expect(page.getByRole("status")).toHaveText("Asked writer to handle 4.");
+  expect(srv.posts.at(-1)!.body).toEqual({ path: "notes/plan.md", bot: "writer" });
+});
+
+test("on a phone the rail stacks below the doc, in both themes", async ({ page }) => {
+  await mock(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await open(page);
+  const rail = page.getByRole("region", { name: "Comments" });
+  await expect(rail.locator("[data-comment-id]")).toHaveCount(4);
+  const general = (await page.getByRole("region", { name: "Comment on this doc" }).boundingBox())!;
+  const last = (await page.locator("article p", { hasText: "A second paragraph" }).boundingBox())!;
+  const r = (await rail.boundingBox())!;
+  expect(r.y).toBeGreaterThan(last.y + last.height);
+  expect(r.y).toBeGreaterThan(general.y);
+  const sizes = await page.evaluate(() => ({ sw: document.scrollingElement!.scrollWidth, w: innerWidth }));
+  expect(sizes.sw).toBeLessThanOrEqual(sizes.w);
+  await page.screenshot({ path: test.info().outputPath("doc-comments-phone-dark.png"), fullPage: true });
+  await page.getByRole("button", { name: "Light theme" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await page.screenshot({ path: test.info().outputPath("doc-comments-phone-light.png"), fullPage: true });
+});
+
+test("an HTML doc takes comments inside its sandboxed frame", async ({ page }) => {
+  const srv = await mock(page);
+  srv.comments = [
+    base({
+      id: 7,
+      path: "research/r.html",
+      anchor: { quote: "catalog by Q3", section: { id: "goals", text: "Goals" } },
+      body: "Q3 is tight",
+      placement: { status: "anchored", version: V2, section: { id: "goals", text: "Goals" } },
+    }),
+  ];
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page, "research/r.html");
+  const frameEl = page.locator("iframe[title='Rendered research/r.html']");
+  await expect(frameEl).toBeVisible();
+  expect(await frameEl.getAttribute("sandbox")).not.toContain("allow-same-origin");
+  const frame = page.frameLocator("iframe[title='Rendered research/r.html']");
+  // The existing comment's count sits beside its paragraph in the frame.
+  const marker = frame.getByRole("button", { name: "1 comment" });
+  await expect(marker).toBeVisible();
+  await marker.click();
+  await expect(page.locator("[data-comment-id='7']")).toHaveClass(/selected/);
+  // Hover a line in the frame, write the comment in its box.
+  await frame.getByText("Who owns the imports?").hover();
+  await frame.getByRole("button", { name: "Comment on this line" }).click();
+  const box = frame.getByRole("group", { name: "Comment on this line" });
+  await box.getByRole("textbox").fill("Ask platform.");
+  await box.getByRole("button", { name: "Comment" }).click();
+  await expect(box).toHaveCount(0);
+  expect(srv.posts.at(-1)!.body).toMatchObject({
+    path: "research/r.html",
+    kind: "line",
+    body: "Ask platform.",
+    anchor: { quote: "Who owns the imports?", section: { id: "questions", text: "Questions" } },
+  });
+  await expect(page.locator("[data-comment-id]")).toHaveCount(2);
+  // A heading in the frame takes a section comment.
+  await frame.getByRole("heading", { name: "Goals" }).hover();
+  await expect(frame.getByRole("button", { name: "Comment on this section" })).toBeVisible();
+});

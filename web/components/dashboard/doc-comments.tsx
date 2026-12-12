@@ -1,0 +1,792 @@
+"use client";
+// Doc comments on the doc page (lib/doc-comments.ts for the shapes and the
+// anchoring helpers; the server keeps them, crates/axe-core/src/doc_comment.rs):
+// - CommentRail: Open / Resolved / All, each comment with where it is, its
+//   quote, body and thread, and Reply, Resolve and Reopen.
+// - MarkdownComments: over a rendered markdown doc, a speech bubble on
+//   hover beside each block and heading, a bubble at a text selection, an
+//   inline box to write the comment, highlighted quotes and a count beside
+//   each commented block. (An HTML doc does the same inside its frame:
+//   lib/doc-comment-frame.ts.)
+// - GeneralComment: the box at the end of the doc.
+// - AskBot: "Ask bot to handle (N)" in the doc header, a wake for a bot.
+// Writes are portal writes (the owner's, from this server's pages).
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  COMMENT_TABS,
+  commentKey,
+  defaultBot,
+  findQuote,
+  findSection,
+  inTab,
+  keyIndex,
+  lineAnchor,
+  openCount,
+  whereOf,
+  type CommentList,
+  type CommentTab,
+  type DocComment,
+  type Draft,
+} from "../../lib/doc-comments";
+import { errorText, portalWrite } from "../../lib/portal-write";
+import { getJson } from "../../lib/store";
+import { scrollBehavior } from "../../lib/motion";
+import { Alert, Button, cx, Select, Tabs } from "../ui";
+import { fullDate } from "./store-viewer";
+import styles from "./doc-comments.module.css";
+
+// The speech bubble (no text label; its button names it).
+export function BubbleIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden className={styles.icon}>
+      <path d="M4 5h16v11H9l-5 4z" />
+    </svg>
+  );
+}
+
+export type Comments = {
+  list: DocComment[] | null;
+  error: string;
+  // The version the list is placed in.
+  version: string | null;
+  reload: () => void;
+  create: (draft: Draft, body: string) => Promise<void>;
+  act: (id: number, verb: "reply" | "resolve" | "reopen", text: string) => Promise<void>;
+};
+
+// A doc's comments, placed in `version` (the shown one; default current),
+// reloaded after each write.
+export function useComments(base: string, path: string, version: string | null): Comments {
+  const [data, setData] = useState<CommentList | null>(null);
+  const [error, setError] = useState("");
+  const [tick, setTick] = useState(0);
+  const reload = useCallback(() => setTick((t) => t + 1), []);
+  useEffect(() => {
+    if (!version) return;
+    let live = true;
+    const q = new URLSearchParams({ path, state: "all", version });
+    getJson<CommentList>(`${base}/api/docs/comments?${q}`)
+      .then((d) => {
+        if (!live) return;
+        setData(d);
+        setError("");
+      })
+      .catch((e) => live && setError(errorText(e)));
+    return () => {
+      live = false;
+    };
+  }, [base, path, version, tick]);
+  const create = useCallback(
+    async (draft: Draft, body: string) => {
+      await portalWrite(base, "POST", "/api/docs/comments", {
+        path,
+        version,
+        kind: draft.kind,
+        anchor: draft.anchor,
+        body,
+      });
+      reload();
+    },
+    [base, path, version, reload],
+  );
+  const act = useCallback(
+    async (id: number, verb: "reply" | "resolve" | "reopen", text: string) => {
+      await portalWrite(
+        base,
+        "POST",
+        `/api/docs/comments/${id}/${verb}`,
+        verb === "reply" ? { body: text } : { note: text },
+      );
+      reload();
+    },
+    [base, reload],
+  );
+  return { list: data?.comments ?? null, error, version: data?.version ?? null, reload, create, act };
+}
+
+// The rail beside the doc.
+export function CommentRail({
+  comments,
+  selected,
+  onSelect,
+  oldHref,
+}: {
+  comments: Comments;
+  selected: number | null;
+  // Show a comment's place in the doc.
+  onSelect: (c: DocComment) => void;
+  // The page for the version a comment was left on.
+  oldHref: (version: string) => string;
+}) {
+  const [tab, setTab] = useState<CommentTab>("Open");
+  const list = comments.list;
+  const counts = useMemo(
+    () => Object.fromEntries(COMMENT_TABS.map((t) => [t, (list || []).filter((c) => inTab(c, t)).length])),
+    [list],
+  );
+  const label = (t: CommentTab) => `${t} ${counts[t] ?? 0}`;
+  const shown = (list || []).filter((c) => inTab(c, tab));
+  const rail = useRef<HTMLDivElement>(null);
+  // A comment picked in the doc comes into view in the rail, on a tab
+  // that shows it.
+  const [picked, setPicked] = useState(selected);
+  if (picked !== selected) {
+    setPicked(selected);
+    const c = list?.find((x) => x.id === selected);
+    if (c && !inTab(c, tab)) setTab(c.state === "resolved" ? "Resolved" : "Open");
+  }
+  useEffect(() => {
+    if (selected === null) return;
+    requestAnimationFrame(() =>
+      rail.current
+        ?.querySelector(`[data-comment-id="${selected}"]`)
+        ?.scrollIntoView({ block: "nearest", behavior: scrollBehavior() }),
+    );
+  }, [selected]);
+  return (
+    <section className={styles.rail} aria-label="Comments" ref={rail}>
+      <h2 className={styles.railLabel}>Comments</h2>
+      <Tabs
+        tabs={COMMENT_TABS.map(label)}
+        value={label(tab)}
+        onChange={(t) => setTab(t.split(" ")[0] as CommentTab)}
+        aria-label="Comment states"
+        className={styles.tabs}
+      />
+      {comments.error && list === null ? (
+        <p className={styles.empty}>Comments are not available: {comments.error}</p>
+      ) : list === null ? (
+        <p className={styles.empty}>Loading comments…</p>
+      ) : shown.length === 0 ? (
+        <p className={styles.empty}>
+          {tab === "Open"
+            ? "No open comments. Hover a line or heading, or select text, to add one."
+            : tab === "Resolved"
+              ? "No resolved comments."
+              : "No comments yet."}
+        </p>
+      ) : (
+        <ol className={styles.cards}>
+          {shown.map((c) => (
+            <CommentCard
+              key={c.id}
+              c={c}
+              selected={selected === c.id}
+              onSelect={() => onSelect(c)}
+              act={comments.act}
+              oldHref={oldHref}
+            />
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+const STATE_LABEL = { open: "Open", resolved: "Resolved", stale: "Stale" } as const;
+
+function CommentCard({
+  c,
+  selected,
+  onSelect,
+  act,
+  oldHref,
+}: {
+  c: DocComment;
+  selected: boolean;
+  onSelect: () => void;
+  act: Comments["act"];
+  oldHref: (version: string) => string;
+}) {
+  const where = whereOf(c);
+  const [replying, setReplying] = useState(false);
+  const state = where.stale && c.state === "open" ? "stale" : c.state;
+  const place = `${where.label}${where.section ? ` · ${where.section}` : ""}`;
+  return (
+    <li className={cx(styles.card, selected && styles.selected)} data-comment-id={c.id}>
+      <div className={styles.where}>
+        {where.stale ? (
+          // Its place is gone here: it opens the version it was left on.
+          <a href={oldHref(c.version)} className={styles.whereLink} title="Open the version it was left on">
+            {place}
+          </a>
+        ) : c.kind === "general" ? (
+          <span>{place}</span>
+        ) : (
+          <button type="button" className={styles.whereLink} onClick={onSelect} title="Show in the doc">
+            {place}
+          </button>
+        )}
+        <span className={cx(styles.state, styles[state])}>{STATE_LABEL[state]}</span>
+      </div>
+      {where.changed && (
+        <p className={styles.changed}>
+          Original text changed ·{" "}
+          <a href={oldHref(c.version)}>version {c.version.slice(0, 8)}</a>
+        </p>
+      )}
+      {where.stale && (
+        <p className={styles.changed}>
+          Not in this version ·{" "}
+          <a href={oldHref(c.version)}>version {c.version.slice(0, 8)}</a>
+        </p>
+      )}
+      {c.anchor.quote && <blockquote className={styles.quote}>{c.anchor.quote}</blockquote>}
+      <p className={styles.body}>{c.body}</p>
+      <p className={styles.who}>
+        {c.author} · <time dateTime={c.created_at}>{fullDate(c.created_at)}</time>
+      </p>
+      {c.replies.length > 0 && (
+        <ol className={styles.thread} aria-label="Thread">
+          {c.replies.map((r) => (
+            <li key={r.id} className={cx(styles.reply, r.kind !== "reply" && styles.event)}>
+              <span className={styles.who}>
+                {r.author}
+                {r.kind === "resolve"
+                  ? " resolved"
+                  : r.kind === "reopen"
+                    ? " reopened"
+                    : r.kind === "stale"
+                      ? " · marked stale"
+                      : r.kind === "unstale"
+                        ? " · found again"
+                        : ""}{" "}
+                · <time dateTime={r.created_at}>{fullDate(r.created_at)}</time>
+              </span>
+              {r.body && <span className={styles.replyBody}>{r.body}</span>}
+            </li>
+          ))}
+        </ol>
+      )}
+      {replying ? (
+        <Composer
+          label={`Reply to comment ${c.id}`}
+          placeholder="Reply…"
+          submit="Reply"
+          onCancel={() => setReplying(false)}
+          onSubmit={async (body) => {
+            await act(c.id, "reply", body);
+            setReplying(false);
+          }}
+        />
+      ) : (
+        <div className={styles.actions}>
+          <Button variant="ghost" onClick={() => setReplying(true)}>
+            Reply
+          </Button>
+          {c.state === "resolved" ? (
+            <ActButton onClick={() => act(c.id, "reopen", "")}>Reopen</ActButton>
+          ) : (
+            <ActButton onClick={() => act(c.id, "resolve", "")}>Resolve</ActButton>
+          )}
+        </div>
+      )}
+    </li>
+  );
+}
+
+// A button for a write: busy while it runs, its error beside it.
+function ActButton({ onClick, children }: { onClick: () => Promise<void>; children: ReactNode }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <>
+      <Button
+        variant="ghost"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          setError("");
+          try {
+            await onClick();
+          } catch (e) {
+            setError(errorText(e));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        {children}
+      </Button>
+      {error && <span className={styles.error}>{error}</span>}
+    </>
+  );
+}
+
+// A text box and send: no categories (owner feedback).
+export function Composer({
+  label,
+  quote,
+  placeholder,
+  submit = "Comment",
+  autoFocus = true,
+  onSubmit,
+  onCancel,
+  className,
+}: {
+  label: string;
+  quote?: string;
+  placeholder: string;
+  submit?: string;
+  autoFocus?: boolean;
+  onSubmit: (body: string) => Promise<void>;
+  onCancel?: () => void;
+  className?: string;
+}) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const send = async () => {
+    if (!text.trim() || busy) return;
+    setBusy(true);
+    setError("");
+    try {
+      await onSubmit(text.trim());
+      setText("");
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form
+      className={cx(styles.composer, className)}
+      aria-label={label}
+      data-comment-ui
+      onSubmit={(e) => {
+        e.preventDefault();
+        void send();
+      }}
+    >
+      {quote && <blockquote className={styles.quote}>{quote}</blockquote>}
+      <textarea
+        className={styles.textarea}
+        aria-label={label}
+        placeholder={placeholder}
+        value={text}
+        // A box opened from the doc takes the keyboard at once.
+        autoFocus={autoFocus}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void send();
+          if (e.key === "Escape" && onCancel) onCancel();
+        }}
+      />
+      {error && <Alert>{error}</Alert>}
+      <div className={styles.composerActions}>
+        {onCancel && (
+          <Button variant="ghost" onClick={onCancel}>
+            Cancel
+          </Button>
+        )}
+        <Button variant="primary" type="submit" disabled={busy || !text.trim()}>
+          {submit}
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+// The box at the end of the doc: a comment on the whole doc.
+export function GeneralComment({ comments }: { comments: Comments }) {
+  return (
+    <section className={styles.general} aria-label="Comment on this doc">
+      <h2 className={styles.generalTitle}>Comment on this doc</h2>
+      <Composer
+        label="Comment on this doc"
+        placeholder="A question or note about the whole doc…"
+        autoFocus={false}
+        onSubmit={(body) => comments.create({ kind: "general", anchor: {} }, body)}
+      />
+    </section>
+  );
+}
+
+// "Ask bot to handle (N)": wakes a bot with the doc path and the open
+// comment ids. The bot that last wrote the doc by default, else a pick.
+export function AskBot({
+  base,
+  path,
+  comments,
+  lastAuthor,
+}: {
+  base: string;
+  path: string;
+  comments: Comments;
+  lastAuthor?: string;
+}) {
+  const n = openCount(comments.list || []);
+  const fallback = defaultBot(lastAuthor);
+  const [picking, setPicking] = useState(false);
+  const [bots, setBots] = useState<string[] | null>(null);
+  const [bot, setBot] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState("");
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!picking || bots) return;
+    getJson<{ name: string; archived?: boolean }[]>(`${base}/api/bots`)
+      .then((bs) => {
+        const names = bs.filter((b) => !b.archived).map((b) => b.name);
+        setBots(names);
+        setBot((cur) => cur || names[0] || "");
+      })
+      .catch((e) => setError(errorText(e)));
+  }, [picking, bots, base]);
+  const ask = async (name: string | null) => {
+    setBusy(true);
+    setError("");
+    setDone("");
+    try {
+      const r = await portalWrite<{ bot: string; comments: number[] }>(
+        base,
+        "POST",
+        "/api/docs/comments/ask",
+        name ? { path, bot: name } : { path },
+      );
+      setDone(`Asked ${r.bot} to handle ${r.comments.length}.`);
+      setPicking(false);
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className={styles.ask}>
+      <Button
+        variant="primary"
+        disabled={n === 0 || busy}
+        title={fallback ? `Wake ${fallback}, which last wrote this doc` : "Pick a bot to wake"}
+        onClick={() => (fallback ? ask(null) : setPicking((p) => !p))}
+      >
+        Ask bot to handle ({n})
+      </Button>
+      {fallback && n > 0 && (
+        <Button variant="link" onClick={() => setPicking((p) => !p)} className={styles.other}>
+          {picking ? "Cancel" : "Another bot"}
+        </Button>
+      )}
+      {picking && (
+        <div className={styles.picker}>
+          {bots === null ? (
+            <span className={styles.empty}>Loading bots…</span>
+          ) : bots.length === 0 ? (
+            <span className={styles.empty}>No bots.</span>
+          ) : (
+            <>
+              <Select
+                ariaLabel="Bot to ask"
+                value={bot}
+                onChange={setBot}
+                options={bots.map((b) => ({ value: b, label: b }))}
+              />
+              <Button variant="primary" disabled={!bot || busy || n === 0} onClick={() => ask(bot)}>
+                Ask
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+      {done && (
+        <span className={styles.done} role="status">
+          {done}
+        </span>
+      )}
+      {error && <span className={styles.error}>{error}</span>}
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// The markdown overlay
+
+// The blocks a line comment attaches to, and the headings a section one does.
+const BLOCKS = "p, li, pre, blockquote, td, th, h1, h2, h3, h4, h5, h6, dt, dd, figcaption";
+const SECTIONS = "h1[id], h2[id], h3[id]";
+
+type Heading = { id: string; text: string; el: HTMLElement };
+
+function headingsOf(root: HTMLElement): Heading[] {
+  return Array.from(root.querySelectorAll<HTMLElement>(SECTIONS)).map((el) => ({
+    id: el.id,
+    text: (el.textContent || "").replace(/\s+/g, " ").trim(),
+    el,
+  }));
+}
+
+function blockOf(node: Node | null, root: HTMLElement): HTMLElement | null {
+  const el = node && (node.nodeType === 1 ? (node as Element) : node.parentElement);
+  const b = el?.closest<HTMLElement>(BLOCKS);
+  return b && root.contains(b) ? b : null;
+}
+
+// The section a block is in: the last heading at or before it.
+function sectionOf(block: HTMLElement, headings: Heading[]) {
+  let found: Heading | undefined;
+  for (const h of headings) {
+    if (h.el === block || h.el.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING)
+      found = h;
+  }
+  return found ? { id: found.id, text: found.text } : undefined;
+}
+
+// The text nodes of `root` and the key index over them.
+function textIndex(root: HTMLElement) {
+  const nodes: Text[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode: (n) =>
+      n.parentElement?.closest("[data-comment-ui], style, script, svg")
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_ACCEPT,
+  });
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n as Text);
+  let last: HTMLElement | null = null;
+  const breaks = nodes.map((n) => {
+    const b = blockOf(n, root);
+    const brk = b !== last;
+    last = b;
+    return brk;
+  });
+  return { nodes, ...keyIndex(nodes.map((n) => n.data), breaks) };
+}
+
+// The DOM range of a comment's quote in `root`, if it is there.
+function quoteRange(root: HTMLElement, c: DocComment, idx: ReturnType<typeof textIndex>) {
+  const q = commentKey(c.anchor.quote || "");
+  const at = findQuote(idx.key, q, commentKey(c.anchor.prefix || ""), commentKey(c.anchor.suffix || ""));
+  if (at < 0 || !q) return null;
+  const [sp, so] = idx.map[at];
+  const [ep, eo] = idx.map[at + q.length - 1];
+  const r = document.createRange();
+  r.setStart(idx.nodes[sp], so);
+  r.setEnd(idx.nodes[ep], Math.min(eo + 1, idx.nodes[ep].length));
+  return root.contains(r.commonAncestorContainer) ? r : null;
+}
+
+// Where each comment is on screen: its quote's range and block, or its
+// heading. Stale and general comments have no place.
+type Spot = { ids: number[]; el: HTMLElement };
+function placeAll(root: HTMLElement, list: DocComment[]) {
+  const idx = textIndex(root);
+  const heads = headingsOf(root);
+  const ranges = new Map<number, Range>();
+  const els = new Map<number, HTMLElement>();
+  for (const c of list) {
+    if (c.kind === "general") continue;
+    const status = c.placement?.status ?? "anchored";
+    if (status === "stale") continue;
+    if (c.kind === "line" && status === "anchored") {
+      const r = quoteRange(root, c, idx);
+      const b = r && blockOf(r.startContainer, root);
+      if (r && b) {
+        ranges.set(c.id, r);
+        els.set(c.id, b);
+        continue;
+      }
+    }
+    const h = findSection(heads, c.placement?.section ?? c.anchor.section);
+    if (h) els.set(c.id, h.el);
+  }
+  return { ranges, els };
+}
+
+// Registers the comment highlights (CSS Custom Highlight API, where the
+// browser has it): every unresolved quote, and the selected one.
+function highlight(ranges: Range[], focus: Range | null) {
+  const reg = (globalThis as { CSS?: { highlights?: Map<string, unknown> } }).CSS?.highlights;
+  const H = (globalThis as { Highlight?: new (...r: Range[]) => unknown }).Highlight;
+  if (!reg || !H) return;
+  reg.set("axe-comment", new H(...ranges));
+  if (focus) reg.set("axe-comment-focus", new H(focus));
+  else reg.delete("axe-comment-focus");
+}
+
+type Open = { draft: Draft; quote?: string; el: HTMLElement };
+
+// Sets an overlay element's position (CSS variables; no inline styles).
+function at(el: HTMLElement | null, host: HTMLElement | null, target: HTMLElement | DOMRect | null, below = false) {
+  if (!el || !host || !target) return;
+  const h = host.getBoundingClientRect();
+  const r = target instanceof DOMRect ? target : target.getBoundingClientRect();
+  el.style.setProperty("--y", (below ? r.bottom : r.top) - h.top + "px");
+  el.style.setProperty("--x", r.right - h.left + "px");
+}
+
+export function MarkdownComments({
+  comments,
+  selected,
+  onSelect,
+  focus,
+  children,
+}: {
+  comments: Comments;
+  selected: number | null;
+  onSelect: (id: number) => void;
+  // Bumped to bring the selected comment into view in the doc.
+  focus: number;
+  children: ReactNode;
+}) {
+  const host = useRef<HTMLDivElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const [hover, setHover] = useState<HTMLElement | null>(null);
+  const [pick, setPick] = useState<{ rect: DOMRect; open: Open } | null>(null);
+  const [open, setOpen] = useState<Open | null>(null);
+  const [layout, setLayout] = useState(0);
+  const [spots, setSpots] = useState<{ spots: Spot[]; els: Map<number, HTMLElement>; ranges: Map<number, Range> }>(
+    { spots: [], els: new Map(), ranges: new Map() },
+  );
+  const list = comments.list;
+  // Place the comments after each render of the doc or the list, and again
+  // when the doc's size changes (images, diagrams, the window).
+  useLayoutEffect(() => {
+    const r = root.current;
+    if (!r || !list) return;
+    const { ranges, els } = placeAll(r, list.filter((c) => c.state !== "resolved"));
+    const byEl = new Map<HTMLElement, number[]>();
+    els.forEach((el, id) => byEl.set(el, [...(byEl.get(el) || []), id]));
+    setSpots({ spots: Array.from(byEl, ([el, ids]) => ({ el, ids })), els, ranges });
+  }, [list, layout]);
+  useEffect(() => {
+    const r = root.current;
+    if (!r) return;
+    const o = new ResizeObserver(() => setLayout((n) => n + 1));
+    o.observe(r);
+    return () => o.disconnect();
+  }, []);
+  useEffect(() => {
+    highlight(Array.from(spots.ranges.values()), (selected !== null && spots.ranges.get(selected)) || null);
+  }, [spots, selected]);
+  useEffect(() => () => highlight([], null), []);
+  // A comment picked in the rail scrolls into view in the doc.
+  useEffect(() => {
+    if (selected === null || !focus) return;
+    const el = spots.els.get(selected);
+    el?.scrollIntoView({ block: "center", behavior: scrollBehavior() });
+    // Only on a pick, not on every placement.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus]);
+
+  const draftFor = (block: HTMLElement): Open => {
+    const r = root.current!;
+    const heads = headingsOf(r);
+    if (block.matches(SECTIONS)) {
+      const text = (block.textContent || "").replace(/\s+/g, " ").trim();
+      return { draft: { kind: "section", anchor: { section: { id: block.id, text } } }, el: block };
+    }
+    const text = block.textContent || "";
+    const blocks = Array.from(r.querySelectorAll(BLOCKS));
+    const anchor = lineAnchor(text, 0, text.length, blocks.indexOf(block), sectionOf(block, heads));
+    return { draft: { kind: "line", anchor }, quote: anchor.quote, el: block };
+  };
+  // A text selection in one block: its quote with context.
+  const onSelectText = () => {
+    const r = root.current;
+    const sel = getSelection();
+    if (!r || !sel || sel.isCollapsed || !sel.rangeCount) return setPick(null);
+    const range = sel.getRangeAt(0);
+    const block = blockOf(range.startContainer, r);
+    if (!block || !r.contains(range.endContainer)) return setPick(null);
+    const pre = document.createRange();
+    pre.selectNodeContents(block);
+    pre.setEnd(range.startContainer, range.startOffset);
+    const start = pre.toString().length;
+    const text = block.textContent || "";
+    const end = Math.min(text.length, start + range.toString().length);
+    if (!text.slice(start, end).trim()) return setPick(null);
+    const blocks = Array.from(r.querySelectorAll(BLOCKS));
+    const anchor = lineAnchor(text, start, end, blocks.indexOf(block), sectionOf(block, headingsOf(r)));
+    setPick({
+      rect: range.getBoundingClientRect(),
+      open: { draft: { kind: "line", anchor }, quote: anchor.quote, el: block },
+    });
+  };
+  const count = (ids: number[]) => `${ids.length} comment${ids.length === 1 ? "" : "s"}`;
+  return (
+    <div
+      ref={host}
+      className={styles.host}
+      onMouseMove={(e) => {
+        const r = root.current;
+        const t = e.target as HTMLElement;
+        if (!r || t.closest("[data-comment-ui]")) return;
+        setHover(blockOf(t, r));
+      }}
+      onMouseLeave={() => setHover(null)}
+      onMouseUp={() => requestAnimationFrame(onSelectText)}
+      onKeyUp={(e) => e.shiftKey && onSelectText()}
+    >
+      <div ref={root} className={styles.doc}>
+        {children}
+      </div>
+      {spots.spots.map((s) => (
+        <button
+          key={s.ids.join(",")}
+          type="button"
+          data-comment-ui
+          className={cx(styles.marker, s.ids.includes(selected ?? -1) && styles.markerOn)}
+          ref={(el) => at(el, host.current, s.el)}
+          aria-label={count(s.ids)}
+          title={count(s.ids)}
+          onClick={() => onSelect(s.ids[0])}
+        >
+          <BubbleIcon />
+          <span>{s.ids.length}</span>
+        </button>
+      ))}
+      {hover && !open && (
+        <button
+          type="button"
+          data-comment-ui
+          className={cx(styles.add, Array.from(spots.els.values()).includes(hover) && styles.addShifted)}
+          ref={(el) => at(el, host.current, hover)}
+          aria-label={hover.matches(SECTIONS) ? "Comment on this section" : "Comment on this line"}
+          title={hover.matches(SECTIONS) ? "Comment on this section" : "Comment on this line"}
+          onClick={() => {
+            setOpen(draftFor(hover));
+            setPick(null);
+          }}
+        >
+          <BubbleIcon />
+        </button>
+      )}
+      {pick && !open && (
+        <button
+          type="button"
+          data-comment-ui
+          className={styles.pick}
+          ref={(el) => at(el, host.current, pick.rect, true)}
+          aria-label="Comment on the selection"
+          title="Comment on the selection"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            setOpen(pick.open);
+            setPick(null);
+          }}
+        >
+          <BubbleIcon />
+        </button>
+      )}
+      {open && (
+        <div
+          data-comment-ui
+          className={styles.inline}
+          ref={(el) => at(el, host.current, open.el, true)}
+        >
+          <Composer
+            label={open.draft.kind === "section" ? "Comment on this section" : "Comment on this line"}
+            quote={open.quote}
+            placeholder="Your comment…"
+            onCancel={() => setOpen(null)}
+            onSubmit={async (body) => {
+              await comments.create(open.draft, body);
+              setOpen(null);
+              getSelection()?.removeAllRanges();
+            }}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
