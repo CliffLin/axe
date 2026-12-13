@@ -11,9 +11,24 @@
 // the bubble beside a block or heading, or a text selection, and the inline
 // box); {axeDoc: "select", id} when a count is pressed.
 //
+// A table cell's bubble and count sit in a gutter right of the whole table,
+// at the cell's row (bubbleAt in lib/doc-comments.ts): just right of the
+// cell would be on the next cell's text. A table with no free space to its
+// right gets some: its own scroll container is narrowed by the bubble's
+// width, or, without one, the last cell of each row gets that much more
+// right padding and the bubble sits there.
+//
 // The anchoring helpers are the page's own (lib/doc-comments.ts), sent in
 // as source text, so the frame finds quotes exactly as the page does.
-import { commentKey, findQuote, keyIndex, lineAnchor } from "./doc-comments";
+import {
+  bubbleAnchor,
+  bubbleAt,
+  commentKey,
+  findQuote,
+  keyIndex,
+  lineAnchor,
+  tableGutter,
+} from "./doc-comments";
 
 export type FrameColors = {
   mark: string;
@@ -102,12 +117,48 @@ const BODY = String.raw`
     s.append(p);
     return s;
   };
-  const top = (r) => r.top + scrollY;
-  // A control at the right of a block, kept inside the window.
-  const atRight = (node, target, dy) => {
-    const r = target.getBoundingClientRect();
-    node.style.top = (top(r) + (dy || 0)) + "px";
-    node.style.left = Math.max(0, Math.min(r.right + scrollX + 4, scrollX + document.documentElement.clientWidth - 30)) + "px";
+  // A bubble is 26px wide with 4px each side.
+  const SIZE = 26, GAP = 4, ROOM = SIZE + 2 * GAP;
+  const width = () => document.documentElement.clientWidth;
+  // Free space right of every table for its rows' bubbles (see the top of
+  // lib/doc-comment-frame.ts); each table is changed at most once.
+  const reserve = () => {
+    for (const table of document.body.querySelectorAll("table")) {
+      if (isUi(table) || !table.rows.length || table.hasAttribute("data-axe-room")) continue;
+      const g = tableGutter(table.rows[0], document.body);
+      if (!g || width() - g.getBoundingClientRect().right >= ROOM) continue;
+      table.setAttribute("data-axe-room", "");
+      if (g !== table) {
+        const before = g.getBoundingClientRect().right, old = g.style.marginRight;
+        g.style.marginRight = ((parseFloat(getComputedStyle(g).marginRight) || 0) + ROOM) + "px";
+        if (before - g.getBoundingClientRect().right >= ROOM - 1) continue;
+        g.style.marginRight = old;
+      }
+      table.setAttribute("data-axe-room", "cells");
+      for (const tr of table.rows) {
+        const c = tr.cells[tr.cells.length - 1];
+        if (c) c.style.paddingRight = ((parseFloat(getComputedStyle(c).paddingRight) || 0) + ROOM) + "px";
+      }
+    }
+  };
+  // The left edge of a table row's gutter (null outside a table): right of
+  // the table's scroll container or the table, or inside the padding its
+  // last cells were given.
+  const gutterOf = (a) => {
+    const g = tableGutter(a, document.body);
+    if (!g) return null;
+    const table = a.closest("table");
+    const right = g.getBoundingClientRect().right;
+    return table.getAttribute("data-axe-room") === "cells"
+      ? Math.min(right, table.getBoundingClientRect().right) - ROOM
+      : right;
+  };
+  // A block's bubble (or count) beside it, kept inside the window.
+  const atRight = (node, a, dy) => {
+    const r = a.getBoundingClientRect();
+    const p = bubbleAt(r, gutterOf(a), width() - SIZE - GAP, GAP);
+    node.style.top = (p.y + scrollY + (dy || 0)) + "px";
+    node.style.left = (p.x + scrollX) + "px";
   };
   const add = el("button", { type: "button", class: "axe-c-btn", hidden: "" });
   add.append(bubble());
@@ -119,6 +170,7 @@ const BODY = String.raw`
   const render = () => {
     markers.textContent = "";
     spotOf.clear();
+    reserve();
     const idx = textIndex(), hs = heads(), ranges = [];
     let focus = null;
     for (const c of items) {
@@ -144,6 +196,7 @@ const BODY = String.raw`
         if (h) at = h.el;
       }
       if (at) {
+        at = bubbleAnchor(at);
         if (!spotOf.has(at)) spotOf.set(at, []);
         spotOf.get(at).push(c.id);
       }
@@ -171,7 +224,8 @@ const BODY = String.raw`
     const label = section ? "Comment on this section" : "Comment on this line";
     add.setAttribute("aria-label", label);
     add.title = label;
-    atRight(add, b, spotOf.has(b) ? 28 : 0);
+    const a = bubbleAnchor(b);
+    atRight(add, a, spotOf.has(a) ? 28 : 0);
     add.hidden = false;
   };
   const draftFor = (b) => {
@@ -199,9 +253,10 @@ const BODY = String.raw`
     row.append(cancel, send);
     box.append(ta, err, row);
     const r = o.el.getBoundingClientRect();
+    const w = Math.min(Math.max(240, r.width), width() - 16);
     box.style.top = (r.bottom + scrollY + 4) + "px";
-    box.style.left = Math.max(4, r.left + scrollX) + "px";
-    box.style.width = Math.max(240, Math.min(r.width, document.documentElement.clientWidth - 16)) + "px";
+    box.style.left = (Math.max(4, Math.min(r.left, width() - w - 8)) + scrollX) + "px";
+    box.style.width = w + "px";
     ui.append(box);
     ta.focus();
     cancel.addEventListener("click", close);
@@ -306,5 +361,8 @@ export const FRAME_COMMENTS = `(() => {
   const findQuote = ${findQuote.toString()};
   const keyIndex = ${keyIndex.toString()};
   const lineAnchor = ${lineAnchor.toString()};
+  const bubbleAt = ${bubbleAt.toString()};
+  const bubbleAnchor = ${bubbleAnchor.toString()};
+  const tableGutter = ${tableGutter.toString()};
 ${BODY}
 })();`;

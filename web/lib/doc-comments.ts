@@ -163,6 +163,49 @@ export function lineAnchor(
   return anchor;
 }
 
+// Where a block's comment bubble (the hover button, or a block's count)
+// goes: its left and top, in the coordinates of the boxes given. A block's
+// bubble sits just right of the block. A table cell's right edge is the
+// next cell, so a cell's bubble (and that of a block inside a cell) sits in
+// a gutter right of its whole table instead, at the top of the cell's row:
+// `gutter` is that gutter's left edge (see tableGutter), null for a block
+// outside a table. `max` keeps the bubble inside the window. Self-contained
+// (the frame runs it too).
+export function bubbleAt(
+  block: { top: number; right: number },
+  gutter: number | null,
+  max: number = Infinity,
+  gap: number = 0,
+): { x: number; y: number } {
+  const x = (gutter === null ? block.right : gutter) + gap;
+  return { x: Math.max(0, Math.min(x, max)), y: block.top };
+}
+
+// What a block's comments hang on: its table row for a cell or a block
+// inside a cell (one bubble and one count per row, in the table's gutter),
+// else the block itself. Self-contained (the frame runs it too).
+export function bubbleAnchor(block: Element): Element {
+  const cell = block.closest("td, th");
+  return (cell && cell.closest("tr")) || block;
+}
+
+// The box a table row's bubble sits right of, for a row (or a cell, or a
+// block in a cell) under `root`: the table's own scroll container when it
+// has one holding just this table (its visible right edge, as a wide table
+// scrolls inside it), else the table. null outside a table. Self-contained
+// (the frame runs it too).
+export function tableGutter(block: Element, root: Element): Element | null {
+  const row = block.closest("tr");
+  const table = row && row.closest("table");
+  if (!table || !root.contains(table)) return null;
+  for (let el = table.parentElement; el && el !== root && root.contains(el); el = el.parentElement) {
+    const o = getComputedStyle(el).overflowX;
+    if (o === "visible") continue;
+    return el.querySelectorAll("table").length === 1 ? el : table;
+  }
+  return table;
+}
+
 // Tabs of the rail: which comments each shows. Open is everything not
 // resolved (stale included); Resolved; All.
 export const COMMENT_TABS = ["Open", "Resolved", "All"] as const;

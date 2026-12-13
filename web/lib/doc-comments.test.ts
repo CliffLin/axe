@@ -1,5 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  bubbleAnchor,
+  bubbleAt,
   commentKey,
   defaultBot,
   findQuote,
@@ -9,6 +11,7 @@ import {
   lineAnchor,
   openCount,
   sectionAt,
+  tableGutter,
   whereOf,
   type DocComment,
 } from "./doc-comments";
@@ -123,11 +126,102 @@ describe("doc comment anchoring", () => {
     expect(FRAME_COMMENTS).toContain("axeDoc");
     const helpers = new Function(
       FRAME_COMMENTS.replace(/^\(\(\) => \{/, "").replace(/\n\s*const BLOCKS[\s\S]*$/, "") +
-        "\nreturn { commentKey, findQuote, keyIndex, lineAnchor };",
+        "\nreturn { commentKey, findQuote, keyIndex, lineAnchor, bubbleAt, bubbleAnchor, tableGutter };",
     )();
     expect(helpers.commentKey(" a *b* ")).toBe("a b");
     expect(helpers.findQuote("a b c", "b", "a", "c")).toBe(2);
     expect(helpers.keyIndex(["x y"]).key).toBe("x y");
     expect(helpers.lineAnchor("abc", 1, 2, 0).quote).toBe("b");
+    expect(helpers.bubbleAt({ top: 1, right: 10 }, 50, 100, 4)).toEqual({ x: 54, y: 1 });
+    expect(typeof helpers.bubbleAnchor).toBe("function");
+    expect(typeof helpers.tableGutter).toBe("function");
+  });
+});
+
+// A minimal element tree for the placement helpers (no DOM in unit tests):
+// a tag, a parent, `closest` by tag name and `contains`.
+type Fake = {
+  tag: string;
+  parentElement: Fake | null;
+  overflowX: string;
+  closest: (sel: string) => Fake | null;
+  contains: (o: Fake) => boolean;
+  querySelectorAll: (sel: string) => Fake[];
+};
+const registry: Fake[] = [];
+function fake(tag: string, parent: Fake | null = null, overflowX = "visible"): Fake {
+  const f: Fake = {
+    tag,
+    parentElement: parent,
+    overflowX,
+    closest: (sel) => {
+      const tags = sel.split(",").map((t) => t.trim());
+      for (let e: Fake | null = f; e; e = e.parentElement) if (tags.includes(e.tag)) return e;
+      return null;
+    },
+    contains: (o) => {
+      for (let e: Fake | null = o; e; e = e.parentElement) if (e === f) return true;
+      return false;
+    },
+    querySelectorAll: (sel) => registry.filter((e) => e !== f && f.contains(e) && e.tag === sel),
+  };
+  registry.push(f);
+  return f;
+}
+const el = (f: Fake) => f as unknown as Element;
+
+describe("bubble placement", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    registry.length = 0;
+  });
+
+  it("puts a block's bubble just right of it", () => {
+    const p = { top: 120, right: 400 };
+    expect(bubbleAt(p, null, 1000, 4)).toEqual({ x: 404, y: 120 });
+    // Kept inside the window.
+    expect(bubbleAt(p, null, 380, 4)).toEqual({ x: 380, y: 120 });
+  });
+
+  it("puts a table cell's bubble right of the whole table, at the row, not on the next cell", () => {
+    // A cell from 100 to 300 in a table whose gutter starts at 700: the
+    // next cell starts at 300, so just right of the cell is on its text.
+    const cell = { top: 240, right: 300 };
+    const p = bubbleAt(cell, 700, 1000, 4);
+    expect(p).toEqual({ x: 704, y: 240 });
+    expect(p.x).toBeGreaterThanOrEqual(700);
+    expect(bubbleAt(cell, 700, 1000, 4).x).not.toBe(bubbleAt(cell, null, 1000, 4).x);
+  });
+
+  it("hangs a cell's (and a block in a cell's) comments on its row, others on the block", () => {
+    const root = fake("div");
+    const table = fake("table", root);
+    const tr = fake("tr", fake("tbody", table));
+    const td = fake("td", tr);
+    const p = fake("p", td);
+    const para = fake("p", root);
+    expect(bubbleAnchor(el(td))).toBe(tr);
+    expect(bubbleAnchor(el(p))).toBe(tr);
+    expect(bubbleAnchor(el(para))).toBe(para);
+  });
+
+  it("finds the gutter: the table's own scroll box, else the table, none outside a table", () => {
+    vi.stubGlobal("getComputedStyle", (e: Fake) => ({ overflowX: e.overflowX }));
+    const root = fake("div");
+    const scroll = fake("div", root, "auto");
+    const table = fake("table", scroll);
+    const tr = fake("tr", table);
+    const td = fake("td", tr);
+    expect(tableGutter(el(td), el(root))).toBe(scroll);
+    expect(tableGutter(el(tr), el(root))).toBe(scroll);
+    expect(tableGutter(el(fake("p", root)), el(root))).toBeNull();
+    // A scroll box with two tables is a layout box, not this table's: the
+    // gutter is the table.
+    fake("table", scroll);
+    expect(tableGutter(el(td), el(root))).toBe(table);
+    // A table straight in the doc.
+    const bare = fake("table", root);
+    const cell = fake("th", fake("tr", bare));
+    expect(tableGutter(el(cell), el(root))).toBe(bare);
   });
 });

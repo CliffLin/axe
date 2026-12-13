@@ -240,6 +240,7 @@
 /* The overlay over a markdown doc: the doc keeps a right gutter for the
    bubbles; each control sits at --y (from the host's top) in it. */
 .host {
+  --comment-bubble: var(--control-height-compact);
   position: relative;
   padding-right: var(--comment-gutter);
 }
@@ -273,7 +274,9 @@
   cursor: pointer;
 }
 /* Just right of the block's text (its measure is narrower than the page),
-   kept inside the host: in its gutter when the text fills the width. */
+   kept inside the host: in its gutter when the text fills the width. A
+   table cell's bubble is right of the whole table, at the cell's row
+   (bubbleAt in lib/doc-comments.ts), not on the next cell. */
 .add,
 .marker {
   top: var(--y, 0);
@@ -329,6 +332,11 @@
   .marker {
     background: var(--surface-overlay);
   }
+  /* Except beside a table: over its corner they would hide the last
+     column's text, so its scroll box makes room for them on its right. */
+  .doc :has(> table) {
+    margin-right: calc(var(--comment-bubble) + var(--space-half));
+  }
   .inline {
     right: 0;
   }
@@ -348,6 +356,9 @@
   }
 }
 @media (pointer: coarse) {
+  .host {
+    --comment-bubble: var(--control-height-touch);
+  }
   /* No hover on touch: the bubbles stay visible at a full touch target. */
   .add,
   .marker {

@@ -2,7 +2,7 @@
 // the rail and its tabs, the bubbles beside blocks and headings, a comment
 // from a selection, the general box, Resolve, Ask bot, the narrow layout and
 // an HTML doc's frame. A synthetic server in the test keeps the comments.
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Frame, type Page, type Route } from "@playwright/test";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -28,6 +28,38 @@ const MD = [
 const HTML =
   "<!doctype html><html><body><h1>Report</h1><h2 id='goals'>Goals</h2><p>Ship the catalog by Q3.</p>" +
   "<h2>Questions</h2><p>Who owns the imports?</p></body></html>";
+
+// Docs with tables: a cell's bubble must not sit on the next cell's text.
+const MD_TABLE = [
+  "# Assets",
+  "",
+  "## Sources",
+  "",
+  "| Field | Source | Notes |",
+  "| --- | --- | --- |",
+  "| asset_id | sources.py:48 | primary key from the loader |",
+  "| owner | owners.py:12 | joined on the team table |",
+  "",
+  "A paragraph after the table.",
+  "",
+].join("\n");
+// Like a report's tables: one in its own scroll box in a padded column, one
+// straight in the page; both the full width, so no free space right of them.
+const HTML_TABLE =
+  "<!doctype html><html><head><style>" +
+  "body{margin:0;font:16px/1.7 system-ui}.wrap{max-width:1080px;margin:0 auto;padding:32px 16px}" +
+  ".tablewrap{overflow-x:auto;border:1px solid #ccc;border-radius:8px}" +
+  "table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px 16px;border-top:1px solid #ddd}" +
+  "td.num{text-align:right}" +
+  "</style></head><body><div class='wrap'><h1>Asset DB</h1><h2 id='sources'>Sources</h2>" +
+  "<div class='tablewrap'><table><thead><tr><th>Field</th><th>Source</th><th>Rows</th></tr></thead><tbody>" +
+  "<tr><td>asset_id</td><td>sources.py:48</td><td class='num'>12,480</td></tr>" +
+  "<tr><td>owner</td><td>owners.py:12</td><td class='num'>310</td></tr>" +
+  "</tbody></table></div>" +
+  "<h2 id='plain'>Plain</h2><table><tr><th>Key</th><th>Value</th></tr>" +
+  "<tr><td>loader</td><td class='num'>loader.py:7</td></tr></table>" +
+  "<p>A paragraph after the tables.</p></div></body></html>";
+const DOCS: Record<string, string> = { "notes/table.md": MD_TABLE, "research/table.html": HTML_TABLE };
 
 type Comment = Record<string, unknown> & { id: number; state: string; replies: unknown[] };
 
@@ -98,7 +130,7 @@ async function mock(page: Page, lastAuthor = "bot:ops"): Promise<Server> {
     if (p === "/api/session") return json({ read: true, expires_at: "2099-01-01T00:00:00Z" });
     if (p === "/api/docs/file") {
       const html = path.endsWith(".html");
-      return json({ path, version: V2, kind: "doc", content: html ? HTML : MD });
+      return json({ path, version: V2, kind: "doc", content: DOCS[path] ?? (html ? HTML : MD) });
     }
     if (p === "/api/docs/log")
       return json([
@@ -361,3 +393,131 @@ test("an HTML doc takes comments inside its sandboxed frame", async ({ page }) =
   await frame.getByRole("heading", { name: "Goals" }).hover();
   await expect(frame.getByRole("button", { name: "Comment on this section" })).toBeVisible();
 });
+
+// The text of every table cell that a visible control (by its label) sits
+// on, in the page or a frame: none, when the control is beside the table.
+// Text a table's scroll box hides (scrolled out of it) does not count.
+async function cellsUnder(ctx: Page | Frame, label: string): Promise<string[]> {
+  return ctx.evaluate((name) => {
+    const btns = Array.from(document.querySelectorAll("button")).filter(
+      (b) => b.getAttribute("aria-label") === name && !b.hidden && b.getClientRects().length,
+    );
+    if (!btns.length) throw new Error(`no visible ${name}`);
+    const hits: string[] = [];
+    for (const btn of btns) {
+      const b = btn.getBoundingClientRect();
+      for (const cell of Array.from(document.querySelectorAll("td, th"))) {
+        const r = document.createRange();
+        r.selectNodeContents(cell);
+        // What shows of the text: clipped by a scroll box it overflows.
+        let clipL = -Infinity;
+        let clipR = Infinity;
+        for (let e = cell.parentElement; e; e = e.parentElement) {
+          if (getComputedStyle(e).overflowX === "visible") continue;
+          const c = e.getBoundingClientRect();
+          clipL = Math.max(clipL, c.left);
+          clipR = Math.min(clipR, c.right);
+        }
+        for (const t of Array.from(r.getClientRects())) {
+          const left = Math.max(t.left, clipL);
+          const right = Math.min(t.right, clipR);
+          if (right <= left || !t.height) continue;
+          if (left < b.right && b.left < right && t.top < b.bottom && b.top < t.bottom)
+            hits.push((cell.textContent || "").trim());
+        }
+      }
+    }
+    return hits;
+  }, label);
+}
+
+const tableComment = (path: string, quote: string) =>
+  base({
+    id: 8,
+    path,
+    anchor: { quote, section: { id: "sources", text: "Sources" } },
+    body: "Which line?",
+    placement: { status: "anchored", version: V2, section: { id: "sources", text: "Sources" } },
+  });
+
+for (const width of [1440, 390]) {
+  test(`a table cell's bubble sits beside the table, not on the next cell (markdown, ${width}px)`, async ({ page }) => {
+    const srv = await mock(page);
+    srv.comments = [tableComment("notes/table.md", "sources.py:48")];
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "notes/table.md");
+    const cell = page.locator("article td", { hasText: "asset_id" });
+    await expect(cell).toBeVisible();
+    // The count for the commented cell, beside the table at its row.
+    const marker = page.getByRole("button", { name: "1 comment" });
+    await expect(marker).toBeVisible();
+    expect(await cellsUnder(page, "1 comment")).toEqual([]);
+    const row = (await cell.locator("xpath=..").boundingBox())!;
+    // The table's scroll box: its visible right edge.
+    const scroll = (await page.locator("article table").locator("xpath=..").boundingBox())!;
+    const mb = (await marker.boundingBox())!;
+    expect(Math.abs(mb.y - row.y)).toBeLessThan(4);
+    expect(mb.x).toBeGreaterThanOrEqual(scroll.x + scroll.width - 1);
+    // Hovering a cell: its bubble is on no cell's text.
+    for (const text of ["asset_id", "sources.py:48", "primary key from the loader", "Field"]) {
+      await page.locator("article :is(td, th)", { hasText: text }).hover();
+      await expect(page.getByRole("button", { name: "Comment on this line" })).toBeVisible();
+      expect(await cellsUnder(page, "Comment on this line")).toEqual([]);
+    }
+    await page.screenshot({ path: test.info().outputPath(`table-md-${width}.png`) });
+    // The bubble and the box still comment on the cell.
+    await cell.hover();
+    await page.getByRole("button", { name: "Comment on this line" }).click();
+    const box = page.getByRole("form", { name: "Comment on this line" });
+    await expect(box).toContainText("asset_id");
+    await box.getByRole("textbox").fill("Rename?");
+    await box.getByRole("button", { name: "Comment" }).click();
+    await expect(box).toHaveCount(0);
+    expect(srv.posts.at(-1)!.body).toMatchObject({ kind: "line", anchor: { quote: "asset_id" } });
+    // So does a selection in a cell.
+    await page.locator("article td", { hasText: "joined on" }).evaluate((td) => {
+      const t = td.firstChild as Text;
+      const r = document.createRange();
+      r.setStart(t, t.data.indexOf("team"));
+      r.setEnd(t, t.data.indexOf("team") + 4);
+      getSelection()!.removeAllRanges();
+      getSelection()!.addRange(r);
+    });
+    await page.locator("article td", { hasText: "joined on" }).hover();
+    await page.mouse.up();
+    await page.getByRole("button", { name: "Comment on the selection" }).click();
+    await expect(page.getByRole("form", { name: "Comment on this line" }).locator("blockquote")).toHaveText("team");
+  });
+
+  test(`a table cell's bubble sits beside the table, not on the next cell (HTML frame, ${width}px)`, async ({ page }) => {
+    const srv = await mock(page);
+    srv.comments = [tableComment("research/table.html", "sources.py:48")];
+    await page.setViewportSize({ width, height: 900 });
+    await open(page, "research/table.html");
+    const frameEl = page.locator("iframe[title='Rendered research/table.html']");
+    await expect(frameEl).toBeVisible();
+    const frame = page.frameLocator("iframe[title='Rendered research/table.html']");
+    const ctx = (await (await frameEl.elementHandle())!.contentFrame())!;
+    await expect(frame.getByRole("button", { name: "1 comment" })).toBeVisible();
+    expect(await cellsUnder(ctx, "1 comment")).toEqual([]);
+    for (const text of ["asset_id", "sources.py:48", "12,480", "Field", "loader", "loader.py:7"]) {
+      await frame.locator("td, th").filter({ hasText: new RegExp(`^${text.replace(/[.]/g, "\\.")}$`) }).hover();
+      await expect(frame.getByRole("button", { name: "Comment on this line" })).toBeVisible();
+      expect(await cellsUnder(ctx, "Comment on this line")).toEqual([]);
+    }
+    // The bubble and the box still comment on a cell; the box stays in the frame.
+    await frame.locator("td", { hasText: "12,480" }).hover();
+    await frame.getByRole("button", { name: "Comment on this line" }).click();
+    const box = frame.getByRole("group", { name: "Comment on this line" });
+    await expect(box).toBeVisible();
+    const fb = (await frameEl.boundingBox())!;
+    const bb = (await box.boundingBox())!;
+    expect(bb.x + bb.width).toBeLessThanOrEqual(fb.x + fb.width);
+    await box.getByRole("textbox").fill("Source?");
+    await box.getByRole("button", { name: "Comment" }).click();
+    await expect(box).toHaveCount(0);
+    expect(srv.posts.at(-1)!.body).toMatchObject({ kind: "line", anchor: { quote: "12,480" } });
+    await frame.locator("td", { hasText: "owners.py:12" }).hover();
+    await page.screenshot({ path: test.info().outputPath(`table-html-${width}.png`) });
+  });
+}

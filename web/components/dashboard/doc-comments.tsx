@@ -14,6 +14,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   COMMENT_TABS,
+  bubbleAnchor,
+  bubbleAt,
   commentKey,
   defaultBot,
   findQuote,
@@ -22,6 +24,7 @@ import {
   keyIndex,
   lineAnchor,
   openCount,
+  tableGutter,
   whereOf,
   type CommentList,
   type CommentTab,
@@ -614,6 +617,18 @@ function at(el: HTMLElement | null, host: HTMLElement | null, target: HTMLElemen
   el.style.setProperty("--x", r.right - h.left + "px");
 }
 
+// Sets a bubble's (or a count's) position beside the block (or table row)
+// it is for: right of the block, or in the gutter right of the table for a
+// row (bubbleAt). The CSS keeps it inside the host.
+function atBubble(el: HTMLElement | null, host: HTMLElement | null, root: HTMLElement | null, target: Element) {
+  if (!el || !host || !root) return;
+  const h = host.getBoundingClientRect();
+  const g = tableGutter(target, root);
+  const p = bubbleAt(target.getBoundingClientRect(), g ? g.getBoundingClientRect().right : null);
+  el.style.setProperty("--y", p.y - h.top + "px");
+  el.style.setProperty("--x", p.x - h.left + "px");
+}
+
 export function MarkdownComments({
   comments,
   selected,
@@ -644,8 +659,12 @@ export function MarkdownComments({
     const r = root.current;
     if (!r || !list) return;
     const { ranges, els } = placeAll(r, list.filter((c) => c.state !== "resolved"));
+    // One count per block, and per table row.
     const byEl = new Map<HTMLElement, number[]>();
-    els.forEach((el, id) => byEl.set(el, [...(byEl.get(el) || []), id]));
+    els.forEach((block, id) => {
+      const el = bubbleAnchor(block) as HTMLElement;
+      byEl.set(el, [...(byEl.get(el) || []), id]);
+    });
     setSpots({ spots: Array.from(byEl, ([el, ids]) => ({ el, ids })), els, ranges });
   }, [list, layout]);
   useEffect(() => {
@@ -726,7 +745,7 @@ export function MarkdownComments({
           type="button"
           data-comment-ui
           className={cx(styles.marker, s.ids.includes(selected ?? -1) && styles.markerOn)}
-          ref={(el) => at(el, host.current, s.el)}
+          ref={(el) => atBubble(el, host.current, root.current, s.el)}
           aria-label={count(s.ids)}
           title={count(s.ids)}
           onClick={() => onSelect(s.ids[0])}
@@ -739,8 +758,8 @@ export function MarkdownComments({
         <button
           type="button"
           data-comment-ui
-          className={cx(styles.add, Array.from(spots.els.values()).includes(hover) && styles.addShifted)}
-          ref={(el) => at(el, host.current, hover)}
+          className={cx(styles.add, spots.spots.some((s) => s.el === bubbleAnchor(hover)) && styles.addShifted)}
+          ref={(el) => atBubble(el, host.current, root.current, bubbleAnchor(hover))}
           aria-label={hover.matches(SECTIONS) ? "Comment on this section" : "Comment on this line"}
           title={hover.matches(SECTIONS) ? "Comment on this section" : "Comment on this line"}
           onClick={() => {
