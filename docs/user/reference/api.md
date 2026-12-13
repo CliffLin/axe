@@ -196,9 +196,9 @@ A node key is an API key bound to one node: the owner mints it with
 `tokens.node`); either enrolls the node. It speaks only for its own node: a
 node route naming another dispatcher id (the WebSocket link's `id`, an
 operation's `dispatcher`, the other `/api/dispatcher/*` routes' `id`) is
-refused. Once a node has such a key it is enrolled, and the instance
-token, an open server and a node key bound to no node no longer speak for
-it (owner keys still do). Without a node key the node is the dispatcher id
+refused. Once a node has such a key it is enrolled, and an open server
+and a node key bound to no node no longer speak for it (owner keys still
+do; `node_bind::enrolled`). Without a node key the node is the dispatcher id
 the request names (`node_bind.rs` in `crates/axe-core/src`).
 
 `[server] node_binding` sets what a mismatch does: `"enforce"` (default)
@@ -294,7 +294,7 @@ the step holds until the next one, or until the node registers with
 
 Below `min_protocol` a request gets HTTP 426
 `{"code": "upgrade_required", "error": "server needs protocol >= M, this client is N: run axe upgrade", "min_protocol": M, "protocol": P, "client_protocol": N, "build": {...}}`,
-and `axe` prints `server needs protocol >= M; run: axe upgrade` and exits 2;
+and `axe` prints `server needs protocol >= M; run: axe upgrade (this axe speaks N)` and exits 2;
 the node pauses instead of exiting ([Install](../getting-started/install.md#node-self-upgrade)). Exempt, so an old node finishes what it runs:
 `/api/version`, the node's register, admission (heartbeat), log catalog and
 adoption, recovery, reconcile, self-upgrade reports, control socket and tunnel dials, and the run
