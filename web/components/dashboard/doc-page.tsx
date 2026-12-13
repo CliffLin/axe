@@ -6,7 +6,7 @@
 // window; a rail scrolls itself only when it is taller than the window.
 // The rail lists the doc's versions; an older version or the changes
 // between two show in the center column (doc-history.tsx).
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import Markdown from "../../app/markdown";
 import { tocEntries } from "../../lib/doc-toc";
 import { docKind } from "../../lib/doc-render";
@@ -23,6 +23,14 @@ import {
 } from "../../lib/store";
 import { Alert, cx, Skeleton, TocFold, TocRail, useHeadings, useScrollSpy } from "../ui";
 import { DocFile, type HtmlToc } from "./doc-file";
+import {
+  AskBot,
+  CommentRail,
+  GeneralComment,
+  MarkdownComments,
+  useComments,
+} from "./doc-comments";
+import { DOC_RAILS_QUERY, type DocComment } from "../../lib/doc-comments";
 import {
   DocDiffView,
   DocHistory,
@@ -59,6 +67,29 @@ export function DocPage({
   const [store, setStore] = useState<StoreFacts | null>(null);
   const [error, setError] = useState("");
   const [htmlToc, setHtmlToc] = useState<HtmlToc | null>(null);
+  // Comments: on a single doc, placed in the shown version.
+  // The selected comments (a count in the doc selects all of its own) and
+  // the one hovered in the rail.
+  const [selected, setSelected] = useState<number[]>([]);
+  const comments = useComments(base, path, doc && doc.kind !== "folder" ? doc.version : null, setSelected);
+  const [hovered, setHovered] = useState<number | null>(null);
+  const [focus, setFocus] = useState(0);
+  const pickInDoc = useCallback((c: DocComment) => {
+    setSelected([c.id]);
+    setFocus((n) => n + 1);
+  }, []);
+  // A link to a comment (`?comment=<id>`, from another version's rail)
+  // picks it once the list has it.
+  const linked = useRef<number | undefined>(undefined);
+  const list = comments.list;
+  useEffect(() => {
+    const id = view.comment;
+    if (!id || linked.current === id || !list?.some((c) => c.id === id)) return;
+    linked.current = id;
+    setSelected([id]);
+    setFocus((n) => n + 1);
+  }, [view.comment, list]);
+  const wide = useSyncExternalStore(subscribeRails, railsWide, () => true);
   useEffect(() => {
     if (!session.read) return;
     let live = true;
@@ -110,6 +141,21 @@ export function DocPage({
   const markdown = !diff && files.some((f) =>
     isMarkdown(f.path || doc.path, f.content, single ? doc.content_type : undefined),
   );
+  const commentable = single && !diff;
+  const kind = single ? docKind(doc.path, files[0].content, doc.content_type) : "folder";
+  const rail = commentable ? (
+    <CommentRail
+      comments={comments}
+      selected={selected}
+      onSelect={pickInDoc}
+      onHover={setHovered}
+      versionHref={(version, comment) => {
+        // The latest version is the page without one.
+        const latest = !version || version === versions?.[0]?.version;
+        return href({ version: latest ? undefined : version, comment });
+      }}
+    />
+  ) : null;
   // The rail's header: the file name, its folder above it.
   const cut = doc.path.lastIndexOf("/") + 1;
   const [dir, name] = [doc.path.slice(0, cut), doc.path.slice(cut)];
@@ -138,7 +184,11 @@ export function DocPage({
                 Export
               </a>
             )}
+            {commentable && comments.canAsk && (
+              <AskBot base={base} path={doc.path} comments={comments} lastAuthor={versions?.[0]?.author} />
+            )}
           </header>
+          {wide && rail}
           <RailFacts
             title="Details"
             label="Doc details"
@@ -201,14 +251,25 @@ export function DocPage({
       ) : (
         <>
       {old && <OldVersionNotice version={old} href={href} />}
-      {files.map((f, i) => (
-        <section key={f.path} aria-label={f.path || doc.path} className={styles.file}>
-          {f.path && <h2 className={styles.fileName}>{f.path}</h2>}
+      {files.map((f, i) => {
+        const file = (
           <DocFile
             path={f.path || doc.path}
             content={f.content}
             contentType={single ? doc.content_type : undefined}
             onHtmlToc={single ? setHtmlToc : undefined}
+            comments={
+              commentable && kind === "html"
+                ? {
+                    items: comments.list || [],
+                    selected,
+                    hovered,
+                    focus,
+                    create: comments.create,
+                    select: setSelected,
+                  }
+                : undefined
+            }
             markdown={(text) => (
               <MarkdownFile
                 text={split ? split.body : text}
@@ -218,16 +279,46 @@ export function DocPage({
               />
             )}
           />
-        </section>
-      ))}
+        );
+        return (
+          <section key={f.path} aria-label={f.path || doc.path} className={styles.file}>
+            {f.path && <h2 className={styles.fileName}>{f.path}</h2>}
+            {commentable && kind === "markdown" ? (
+              <MarkdownComments
+                comments={comments}
+                selected={selected}
+                hovered={hovered}
+                onSelect={setSelected}
+                focus={focus}
+              >
+                {file}
+              </MarkdownComments>
+            ) : (
+              file
+            )}
+          </section>
+        );
+      })}
+      {commentable && <GeneralComment comments={comments} />}
+      {!wide && rail}
         </>
       )}
     </DocLayout>
   );
 }
 
-// A folder file keeps its frontmatter above its own body.
-function MarkdownFile({
+// Whether the doc page is wide enough for its side rails (DOC_RAILS_QUERY).
+function subscribeRails(change: () => void) {
+  const q = matchMedia(DOC_RAILS_QUERY);
+  q.addEventListener("change", change);
+  return () => q.removeEventListener("change", change);
+}
+const railsWide = () => matchMedia(DOC_RAILS_QUERY).matches;
+
+// A folder file keeps its frontmatter above its own body. Memoized: the
+// page re-renders as comments load and are picked, and the rendered doc
+// (which the comments anchor in) must not be rebuilt for that.
+const MarkdownFile = memo(function MarkdownFile({
   text,
   frontmatter,
   prefix,
@@ -246,7 +337,7 @@ function MarkdownFile({
       <Markdown body={body} headingIds={prefix} document blobBase={base} />
     </>
   );
-}
+});
 
 // A labelled key/value group in the metadata rail: muted keys in one column,
 // values aligned beside them.

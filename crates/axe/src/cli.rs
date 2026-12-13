@@ -806,6 +806,26 @@ enum DocCmd {
     },
     /// Detach a doc or folder from a scope
     Detach { path: String, scope: String },
+    /// A doc's comments (left on its page): each with its anchor (the quoted
+    /// text and context, or the section), the version it was left on, where
+    /// it sits in the current version, and its thread
+    Comments {
+        path: String,
+        /// open (open and stale: everything not resolved), resolved, stale
+        /// or all
+        #[arg(long, default_value = "open")]
+        state: String,
+        /// Place the comments in this version (default: current)
+        #[arg(long)]
+        version: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reply to, resolve or reopen one doc comment
+    Comment {
+        #[command(subcommand)]
+        command: DocCommentCmd,
+    },
     /// Remove a doc, or a folder and every doc under it: a new version that
     /// deletes it, so `axe doc log` keeps its history. Refused while a scope
     /// attaches it (or a path under it) unless --detach
@@ -814,6 +834,44 @@ enum DocCmd {
         /// Also detach it, and paths under it, from every scope
         #[arg(long)]
         detach: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum DocCommentCmd {
+    /// Show one comment with its anchor and thread
+    Show {
+        id: i64,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Reply in a comment's thread
+    Reply {
+        id: i64,
+        /// Reply text
+        #[arg(long, conflicts_with = "file", required_unless_present = "file")]
+        body: Option<String>,
+        /// Read the reply from a file (`-`: stdin)
+        #[arg(long)]
+        file: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Resolve a comment (open or stale), with an optional note in its thread
+    Resolve {
+        id: i64,
+        #[arg(long)]
+        note: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Open a resolved comment again
+    Reopen {
+        id: i64,
+        #[arg(long)]
+        note: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -844,6 +902,89 @@ fn read_folder(dir: &std::path::Path) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     walk(dir, dir, &mut out)?;
     Ok(out)
+}
+
+/// One doc comment for a reader that acts on it: id, state, kind, author,
+/// the version it was left on, its anchor (section, quote with context),
+/// where it sits now, its body and its thread.
+fn print_doc_comment(cm: &Value) {
+    let s = |v: &Value| v.as_str().unwrap_or("").to_string();
+    let one = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    let path = s(&cm["path"]);
+    println!(
+        "#{}  {}  {}  by {}  {}  (left on version {})",
+        cm["id"],
+        s(&cm["state"]),
+        s(&cm["kind"]),
+        s(&cm["author"]),
+        s(&cm["created_at"]),
+        short(&cm["version"])
+    );
+    let a = &cm["anchor"];
+    let section = |v: &Value| {
+        let (text, id) = (s(&v["text"]), s(&v["id"]));
+        if id.is_empty() {
+            format!("\"{text}\"")
+        } else {
+            format!("\"{text}\" (#{id})")
+        }
+    };
+    match cm["kind"].as_str() {
+        Some("line") => {
+            if a["section"].is_object() {
+                println!("  section: {}", section(&a["section"]));
+            }
+            println!("  quote:   \"{}\"", one(&s(&a["quote"])));
+            let (pre, suf) = (one(&s(&a["prefix"])), one(&s(&a["suffix"])));
+            if !pre.is_empty() || !suf.is_empty() {
+                println!("  context: …{pre} [[quote]] {suf}…");
+            }
+            if let Some(b) = a["block"].as_i64() {
+                println!("  block:   {}", b + 1);
+            }
+        }
+        Some("section") => println!("  section: {}", section(&a["section"])),
+        _ => println!("  general: the whole doc"),
+    }
+    let p = &cm["placement"];
+    if p.is_object() {
+        let now = short(&p["version"]);
+        let left = s(&cm["version"]);
+        let same = now == short(&cm["version"]);
+        let at = if p["section"].is_object() {
+            format!(" in section {}", section(&p["section"]))
+        } else {
+            String::new()
+        };
+        let line = match p["status"].as_str() {
+            Some("anchored") if same => format!("now:     found{at} (version {now})"),
+            Some("anchored") => format!("now:     found{at} in version {now}"),
+            Some("changed") => format!(
+                "now:     original text changed; attached to section {} in version {now}. Old text: axe doc show {path} --version {left}",
+                section(&p["section"])
+            ),
+            _ => format!(
+                "now:     stale: its anchor is gone in version {now}. Left on: axe doc show {path} --version {left}"
+            ),
+        };
+        println!("  {line}");
+    }
+    for l in s(&cm["body"]).lines() {
+        println!("  > {l}");
+    }
+    for r in cm["replies"].as_array().into_iter().flatten() {
+        let kind = s(&r["kind"]);
+        let what = match kind.as_str() {
+            "reply" => "replied".to_string(),
+            "resolve" => "resolved".into(),
+            "reopen" => "reopened".into(),
+            k => k.to_string(),
+        };
+        println!("  - {} {what} {}", s(&r["author"]), s(&r["created_at"]));
+        for l in s(&r["body"]).lines() {
+            println!("      {l}");
+        }
+    }
 }
 
 fn short(v: &Value) -> &str {
@@ -1026,6 +1167,92 @@ fn run_doc(c: &Client, command: &DocCmd) -> Result<()> {
                 v["path"].as_str().unwrap_or(""),
                 v["scope"].as_str().unwrap_or("")
             );
+        }
+        DocCmd::Comments {
+            path,
+            state,
+            version,
+            json,
+        } => {
+            let state = match state.as_str() {
+                "open" => "unresolved",
+                s @ ("resolved" | "stale" | "all") => s,
+                s => anyhow::bail!("unknown --state {s:?}: use open, resolved, stale or all"),
+            };
+            let mut q = vec![("path", path.as_str()), ("state", state)];
+            if let Some(v) = version {
+                q.push(("version", v.as_str()));
+            }
+            let v: Value = c.get_private("/api/docs/comments", &q)?;
+            if *json {
+                return print_json(&v);
+            }
+            let list = v["comments"].as_array().cloned().unwrap_or_default();
+            let at = v["version"].as_str().map_or("-", |s| &s[..s.len().min(12)]);
+            println!(
+                "{} comment{} on {path} (state {state}; placed in version {at})",
+                list.len(),
+                if list.len() == 1 { "" } else { "s" }
+            );
+            for cm in &list {
+                println!();
+                print_doc_comment(cm);
+            }
+        }
+        DocCmd::Comment { command } => {
+            let (v, json): (Value, bool) = match command {
+                DocCommentCmd::Show { id, json } => (
+                    c.get_private(&format!("/api/docs/comments/{id}"), &[])?,
+                    *json,
+                ),
+                DocCommentCmd::Reply {
+                    id,
+                    body,
+                    file,
+                    json,
+                } => {
+                    let text = match (body, file) {
+                        (Some(b), _) => b.clone(),
+                        (None, Some(p)) if p.as_os_str() == "-" => {
+                            let mut s = String::new();
+                            std::io::Read::read_to_string(&mut std::io::stdin(), &mut s)
+                                .context("read stdin")?;
+                            s
+                        }
+                        (None, Some(p)) => std::fs::read_to_string(p)
+                            .with_context(|| format!("read {}", p.display()))?,
+                        (None, None) => anyhow::bail!("give --body or --file"),
+                    };
+                    (
+                        c.send(
+                            "POST",
+                            &format!("/api/docs/comments/{id}/reply"),
+                            json!({"body": text}),
+                        )?,
+                        *json,
+                    )
+                }
+                DocCommentCmd::Resolve { id, note, json }
+                | DocCommentCmd::Reopen { id, note, json } => {
+                    let verb = if matches!(command, DocCommentCmd::Resolve { .. }) {
+                        "resolve"
+                    } else {
+                        "reopen"
+                    };
+                    (
+                        c.send(
+                            "POST",
+                            &format!("/api/docs/comments/{id}/{verb}"),
+                            json!({"note": note}),
+                        )?,
+                        *json,
+                    )
+                }
+            };
+            if json {
+                return print_json(&v);
+            }
+            print_doc_comment(&v);
         }
         DocCmd::Rm { path, detach, json } => {
             let v: Value = c.send(

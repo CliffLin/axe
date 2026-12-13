@@ -91,6 +91,14 @@
   --z-sticky: 1;
   --z-toast: 10;
 
+  /* Doc comments (components/dashboard/doc-comments.tsx): a quoted span,
+     the selected one, and the gutter for the bubbles beside the doc. */
+  --comment-mark-bg: var(--accent-amber-bg);
+  --comment-mark-line: var(--accent-amber);
+  --comment-focus-bg: var(--accent-blue-bg);
+  --comment-accent: var(--accent-blue);
+  --comment-gutter: var(--space-4);
+
   /* Motion: shared Quiet timing tokens; reduced motion zeroes them */
   --transition-hover: var(--duration-fast) var(--ease-standard);
   --transition-feedback: var(--duration-feedback) var(--ease-standard);

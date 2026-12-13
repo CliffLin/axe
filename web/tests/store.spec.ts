@@ -625,9 +625,12 @@ test("a stored HTML doc renders sandboxed and cannot reach the app", async ({ pa
   const frame = page.locator("iframe[title='Rendered research/report.html']");
   await expect(frame).toBeVisible();
   const sandbox = (await frame.getAttribute("sandbox"))!.split(/\s+/);
-  expect(sandbox).not.toContain("allow-scripts");
   expect(sandbox).not.toContain("allow-same-origin");
   const inner = page.frameLocator("iframe[title='Rendered research/report.html']");
+  // Scripts run only for the page's own frame helper (doc comments), pinned
+  // by a nonce in the frame's CSP; the doc's own scripts were removed.
+  const csp = await inner.locator("meta[http-equiv='Content-Security-Policy']").getAttribute("content");
+  expect(csp).toMatch(/script-src 'nonce-[0-9a-f]{32}'$/);
   await expect(inner.getByRole("heading", { name: "HTML report" })).toBeVisible();
   // No script ran: not inline, not an event handler.
   await expect(inner.locator("body")).not.toHaveAttribute("data-ran", /.*/);
@@ -1250,7 +1253,7 @@ test("an HTML doc with its own contents or few headings gets none", async ({ pag
     const frame = page.locator(`iframe[title='Rendered ${path}']`);
     await expect(frame).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Contents" })).toHaveCount(0);
-    expect(await frame.getAttribute("sandbox")).not.toContain("allow-scripts");
+    expect(await frame.getAttribute("sandbox")).not.toContain("allow-same-origin");
   }
 });
 

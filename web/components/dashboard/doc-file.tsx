@@ -13,6 +13,8 @@ import {
   prettyJson,
 } from "../../lib/doc-render";
 import { markHtmlHeadings, tocEntries, type TocEntry } from "../../lib/doc-toc";
+import { FRAME_COMMENTS, frameColors } from "../../lib/doc-comment-frame";
+import type { DocComment, Draft } from "../../lib/doc-comments";
 import { scrollBehavior } from "../../lib/motion";
 import { CodeBlock, Table, Tabs } from "../ui";
 import styles from "./doc-file.module.css";
@@ -23,6 +25,7 @@ export function DocFile({
   contentType,
   markdown,
   onHtmlToc,
+  comments,
 }: {
   path: string;
   content: string;
@@ -31,6 +34,8 @@ export function DocFile({
   markdown: (text: string) => ReactNode;
   // A rendered HTML file's contents, for the page's contents list.
   onHtmlToc?: (toc: HtmlToc | null) => void;
+  // Comments on a rendered HTML file (the frame places them and takes new ones).
+  comments?: FrameComments;
 }) {
   const kind = docKind(path, content, contentType);
   return (
@@ -39,7 +44,7 @@ export function DocFile({
         {kind === "markdown" ? (
           markdown(content)
         ) : kind === "html" ? (
-          <HtmlDoc path={path} html={content} onToc={onHtmlToc} />
+          <HtmlDoc path={path} html={content} onToc={onHtmlToc} comments={comments} />
         ) : kind === "code" ? (
           <CodeFile path={path} text={content} contentType={contentType} />
         ) : kind === "image" ? (
@@ -198,18 +203,88 @@ export type HtmlToc = { entries: TocEntry[]; active: string; jump: (id: string) 
 // become inert, and links that do resolve open in a new tab. A CSP forbids
 // every script but, for a doc with contents, the page's own scroll spy
 // (FRAME_SPY), pinned by a nonce; only then does the sandbox allow scripts.
+// Comments in an HTML doc's frame (lib/doc-comment-frame.ts): the comments
+// to place, the one selected (and a counter bumped to scroll to it), and
+// what the frame sends back.
+export type FrameComments = {
+  items: DocComment[];
+  // The selected comments; the first is the one brought into view.
+  selected: number[];
+  // The comment hovered in the rail (its cell is highlighted).
+  hovered: number | null;
+  focus: number;
+  create: (draft: Draft, body: string) => Promise<void>;
+  select: (ids: number[]) => void;
+};
+
 function HtmlDoc({
   path,
   html,
   onToc,
+  comments,
 }: {
   path: string;
   html: string;
   onToc?: (toc: HtmlToc | null) => void;
+  comments?: FrameComments;
 }) {
   const [view, setView] = useState("Rendered");
   const frame = useRef<HTMLIFrameElement>(null);
-  const { doc, entries } = useMemo(() => prepareHtml(html, !!onToc), [html, onToc]);
+  const commenting = !!comments;
+  const { doc, entries } = useMemo(
+    () => prepareHtml(html, !!onToc, commenting),
+    [html, onToc, commenting],
+  );
+  // The frame's comment side: placed again when the comments change or the
+  // frame (re)loads; its creates and picks come back here.
+  const [ready, setReady] = useState(0);
+  const live = useRef(comments);
+  useEffect(() => {
+    live.current = comments;
+  });
+  useEffect(() => {
+    if (!commenting || view !== "Rendered") return;
+    const listen = (e: MessageEvent) => {
+      const f = frame.current?.contentWindow;
+      const d = e.data as { axeDoc?: string; draft?: Draft; body?: string; ids?: unknown } | null;
+      if (!f || e.source !== f || typeof d?.axeDoc !== "string") return;
+      if (d.axeDoc === "ready") setReady((n) => n + 1);
+      else if (d.axeDoc === "select" && Array.isArray(d.ids) && d.ids.every((id) => typeof id === "number"))
+        live.current?.select(d.ids as number[]);
+      else if (d.axeDoc === "create" && d.draft && typeof d.body === "string")
+        live.current
+          ?.create(d.draft, d.body)
+          .then(() => f.postMessage({ axeDoc: "created" }, "*"))
+          .catch((err) => f.postMessage({ axeDoc: "error", message: String(err) }, "*"));
+    };
+    addEventListener("message", listen);
+    return () => removeEventListener("message", listen);
+  }, [commenting, view]);
+  const items = comments?.items;
+  const selected = comments?.selected;
+  useEffect(() => {
+    if (!ready || !items) return;
+    frame.current?.contentWindow?.postMessage(
+      { axeDoc: "comments", items, selected: selected || [], colors: frameColors() },
+      "*",
+    );
+  }, [ready, items, selected]);
+  const hovered = comments?.hovered ?? null;
+  useEffect(() => {
+    if (ready) frame.current?.contentWindow?.postMessage({ axeDoc: "hover", id: hovered }, "*");
+  }, [ready, hovered]);
+  const focus = comments?.focus ?? 0;
+  // Once per pick, when the frame is ready (a link's comment is picked
+  // before the frame has loaded); after the comments, which it places.
+  const focused = useRef(0);
+  useEffect(() => {
+    const first = selected?.[0];
+    if (!ready || !focus || first === undefined || focused.current === focus) return;
+    focused.current = focus;
+    const f = frame.current;
+    if (f && f.getBoundingClientRect().top < 0) f.scrollIntoView({ behavior: scrollBehavior() });
+    f?.contentWindow?.postMessage({ axeDoc: "focus", id: first }, "*");
+  }, [focus, ready, selected]);
   const [active, setActive] = useState("");
   const spy = view === "Rendered" && entries.length > 0;
   useEffect(() => {
@@ -253,7 +328,7 @@ function HtmlDoc({
         <iframe
           ref={frame}
           className={styles.frame}
-          sandbox={`${entries.length ? "allow-scripts " : ""}allow-popups allow-popups-to-escape-sandbox`}
+          sandbox={`${entries.length || commenting ? "allow-scripts " : ""}allow-popups allow-popups-to-escape-sandbox`}
           referrerPolicy="no-referrer"
           srcDoc={doc}
           title={`Rendered ${path}`}
@@ -308,8 +383,14 @@ export function safeHtml(html: string): string {
 }
 
 // The cleaned document and, when `toc` is asked for and the doc is long
-// enough, its contents with the scroll spy added.
-export function prepareHtml(html: string, toc: boolean): { doc: string; entries: TocEntry[] } {
+// enough, its contents with the scroll spy added. With `comments`, every
+// heading gets an id and the frame's comment script is added (the same nonce:
+// still no script of the doc's own, no same-origin access).
+export function prepareHtml(
+  html: string,
+  toc: boolean,
+  comments = false,
+): { doc: string; entries: TocEntry[] } {
   const d = new DOMParser().parseFromString(html, "text/html");
   d.querySelectorAll("script, noscript, base, object, embed, iframe, frame, frameset").forEach(
     (e) => e.remove(),
@@ -344,22 +425,26 @@ export function prepareHtml(html: string, toc: boolean): { doc: string; entries:
       el.setAttribute("title", `${href} (not available here)`);
     } else if (href.startsWith("#")) el.setAttribute("target", "_self");
   });
-  const entries = toc ? tocEntries(markHtmlHeadings(d)) : [];
+  const entries = toc || comments ? tocEntries(markHtmlHeadings(d, comments)) : [];
+  if (!toc) entries.length = 0;
   const head = d.head;
   const meta = d.createElement("meta");
   meta.httpEquiv = "Content-Security-Policy";
   const target = d.createElement("base");
   target.target = "_blank";
   head.prepend(meta, target);
-  if (entries.length) {
+  if (entries.length || comments) {
     const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
       b.toString(16).padStart(2, "0"),
     ).join("");
     meta.content = `${CSP}; script-src 'nonce-${nonce}'`;
-    const script = d.createElement("script");
-    script.setAttribute("nonce", nonce);
-    script.textContent = FRAME_SPY;
-    d.body.append(script);
+    for (const code of [entries.length ? FRAME_SPY : "", comments ? FRAME_COMMENTS : ""]) {
+      if (!code) continue;
+      const script = d.createElement("script");
+      script.setAttribute("nonce", nonce);
+      script.textContent = code;
+      d.body.append(script);
+    }
   } else meta.content = CSP;
   return { doc: "<!doctype html>" + d.documentElement.outerHTML, entries };
 }

@@ -1316,6 +1316,13 @@ pub(super) fn wake_gate(st: &State, req: &Request) -> Option<Response> {
     let ["api", "bots", target, "wakes"] = path.as_slice() else {
         return None;
     };
+    wake_gate_for(st, req, target)
+}
+
+pub(super) fn wake_gate_for(st: &State, req: &Request, target: &str) -> Option<Response> {
+    if !st.cfg.experimental.axe_chat {
+        return None;
+    }
     let body: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
     let cred = &req.auth(st).cred;
     let why = match super::reading(|| waker(&st.conn(), cred, &body)) {

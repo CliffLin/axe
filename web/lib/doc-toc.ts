@@ -30,14 +30,17 @@ function textOf(n: HastNode): string {
 
 export const TOC_LEVELS = ["h1", "h2", "h3"];
 
-// A rehype plugin that gives every h1-h3 a unique id from its text, with
+const HEADING_LEVELS = [...TOC_LEVELS, "h4", "h5", "h6"];
+
+// A rehype plugin that gives every heading a unique id from its text, with
 // `prefix` before it (a folder doc's files share one page). It runs after
 // rehype-sanitize, so the ids are not renamed.
-export function rehypeHeadingIds({ prefix = "" }: { prefix?: string } = {}) {
+export function rehypeHeadingIds({ prefix = "", document = false }: { prefix?: string; document?: boolean } = {}) {
+  const levels = document ? HEADING_LEVELS : TOC_LEVELS;
   return (tree: HastNode) => {
     const seen = new Map<string, number>();
     const walk = (n: HastNode) => {
-      if (n.type === "element" && n.tagName && TOC_LEVELS.includes(n.tagName)) {
+      if (n.type === "element" && n.tagName && levels.includes(n.tagName)) {
         const base = prefix + slugify(textOf(n));
         const count = seen.get(base) || 0;
         seen.set(base, count + 1);
@@ -96,13 +99,14 @@ export function tocEntries(headings: TocHeading[], min = TOC_MIN): TocEntry[] {
 // navigation, each given a unique id if it has none and marked with
 // `data-axe-toc` for the frame's scroll spy. Returns no headings when the
 // doc brings its own contents (a nav with several in-page links).
-export function markHtmlHeadings(d: Document): TocHeading[] {
+export function markHtmlHeadings(d: Document, comments = false): TocHeading[] {
   const own = Array.from(d.querySelectorAll("nav")).some(
     (n) => n.querySelectorAll('a[href^="#"]').length >= 3,
   );
-  if (own) return [];
+  if (own && !comments) return [];
   const taken = new Set(Array.from(d.querySelectorAll("[id]")).map((e) => e.id));
-  const heads = Array.from(d.body?.querySelectorAll<HTMLElement>(TOC_LEVELS.join(",")) || []).filter(
+  const levels = comments ? HEADING_LEVELS : TOC_LEVELS;
+  const heads = Array.from(d.body?.querySelectorAll<HTMLElement>(levels.join(",")) || []).filter(
     (e) => !e.closest("nav"),
   );
   return heads.map((e) => {
@@ -114,7 +118,7 @@ export function markHtmlHeadings(d: Document): TocHeading[] {
       taken.add(id);
       e.id = id;
     }
-    e.setAttribute("data-axe-toc", "");
+    if (!own && TOC_LEVELS.includes(e.localName)) e.setAttribute("data-axe-toc", "");
     return { id: e.id, level: Number(e.tagName.slice(1)), text };
-  });
+  }).filter((heading) => !own && heading.level <= 3);
 }

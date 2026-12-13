@@ -62,7 +62,7 @@ export default function Markdown({
           rehypeHighlight,
           ...(headingIds === undefined
             ? []
-            : [[rehypeHeadingIds, { prefix: headingIds }] as [typeof rehypeHeadingIds, object]]),
+            : [[rehypeHeadingIds, { prefix: headingIds, document }] as [typeof rehypeHeadingIds, object]]),
         ]}
         urlTransform={urlTransform}
         components={{

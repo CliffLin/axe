@@ -8,7 +8,8 @@
 // goes to the portal; the theme toggle is the portal's
 // (components/ui/theme-toggle.tsx), on the same saved choice. `?version=<v>`
 // opens an older version; `?diff=1` (optional `&from=`, `&to=`) shows the
-// changes between two (components/dashboard/doc-history.tsx).
+// changes between two (components/dashboard/doc-history.tsx); `&comment=<id>`
+// selects a comment and scrolls to it (a link from another version's rail).
 import { Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { DocPage } from "../../components/dashboard/doc-page";
@@ -27,6 +28,7 @@ function DocRoute() {
   );
   const view: DocView = {
     version: p.get("version") || undefined,
+    comment: Number(p.get("comment")) || undefined,
     diff: p.get("diff")
       ? { from: p.get("from") || undefined, to: p.get("to") || undefined }
       : undefined,
@@ -36,6 +38,7 @@ function DocRoute() {
     const q = new URLSearchParams();
     if (server) q.set("server", server);
     if (v.version) q.set("version", v.version);
+    if (v.comment) q.set("comment", String(v.comment));
     if (v.diff) {
       q.set("diff", "1");
       if (v.diff.from) q.set("from", v.diff.from);

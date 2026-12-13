@@ -23,6 +23,7 @@ use crate::channel;
 use crate::config::Config;
 use crate::db::{self, Actor, Changes, Claim, Filter, NewTask, RunFilter};
 use crate::doc;
+use crate::doc_comment;
 use crate::form;
 use crate::goal;
 use crate::hosts::{HostKind, Hosts, Links};
@@ -737,6 +738,8 @@ pub fn run(opts: Options, mut cfg: Config, stop: Arc<AtomicBool>) -> Result<()> 
     let no_auth = opts.no_auth || cfg.server.no_auth;
     let loopback = addrs.iter().all(|a| a.ip().is_loopback());
     let mut api_conn = db::open(&opts.db_path)?;
+    // Doc comments keep their own tables, outside the numbered migrations.
+    doc_comment::ensure_schema(&api_conn)?;
     // A failed conversion is retried at the next start; it never blocks this one.
     match crate::board::convert(&mut api_conn, crate::remote::epoch()) {
         Ok(0) => {}
@@ -1170,8 +1173,9 @@ fn store_read(req: &Request) -> bool {
 /// pin's buttons do; task 2044) and runtime management (add, install, log
 /// in, check, retry, remove, and the sealed reply to a login form; task
 /// 2993), bot creation and edits, each bot's channels (connect, change,
-/// re-pair, disconnect), the owner identity reset (task 2995) and the
-/// setup dismissals (the start panel, task 2996). A bot edit may change
+/// re-pair, disconnect), the owner identity reset (task 2995), the
+/// setup dismissals (the start panel, task 2996) and doc comments (create,
+/// reply, resolve, reopen, ask a bot; never a doc write). A bot edit may change
 /// only its runtime (task 3046, owner msg #8490): labels, identity and
 /// conduct change with the token. API keys and sessions are minted and
 /// revoked from Settings (task 3275). Nothing else a session sends writes.
@@ -1199,6 +1203,9 @@ fn portal_write(req: &Request) -> bool {
                 | ["api", "bots", _, "channels", _, "pair"]
                 | ["api", "setup", "dismissals"]
                 | ["api", "tokens"]
+                | ["api", "docs", "comments"]
+                | ["api", "docs", "comments", "ask"]
+                | ["api", "docs", "comments", _, "reply" | "resolve" | "reopen"]
         ) | ("PATCH", ["api", "bots", _, "channels", _])
             | ("PUT", ["api", "bots", _, "channels", _])
             | (
@@ -2855,6 +2862,9 @@ fn doc_url(st: &State, mut v: serde_json::Value, path: &str) -> serde_json::Valu
 
 /// `/api/docs` routes (the token was checked: doc reads are private too).
 fn doc_route(st: &State, req: &Request, path: &[&str]) -> Result<Response> {
+    if path.get(2) == Some(&"comments") {
+        return doc_comment_route(st, req, path);
+    }
     let docs = &st.docs;
     let need = |k: &str| {
         req.query(k)
@@ -2900,6 +2910,9 @@ fn doc_route(st: &State, req: &Request, path: &[&str]) -> Result<Response> {
             };
             let actor = b.who.actor().name;
             let w = docs.put(&b.path, &body, b.base.as_deref(), &actor, &b.message)?;
+            if w.changed {
+                reconcile_comments(st, &w.path);
+            }
             ok(
                 if w.changed { 201 } else { 200 },
                 &doc_url(st, serde_json::to_value(&w)?, &w.path),
@@ -2937,6 +2950,243 @@ fn doc_route(st: &State, req: &Request, path: &[&str]) -> Result<Response> {
         }
         _ => Err(HttpError(404, "no such doc route".into()).into()),
     }
+}
+
+/// The doc's text at `version` (default current) for relocating comments,
+/// with the version it is; `None` for a folder or a missing doc.
+fn comment_text(
+    st: &State,
+    path: &str,
+    version: Option<&str>,
+) -> Result<Option<(String, doc_comment::DocText)>> {
+    let got = match st.docs.get(path, version) {
+        Ok(g) => g,
+        // A removed doc's comments still list, unplaced.
+        Err(_) if version.is_none() => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    Ok(got
+        .content
+        .map(|c| (got.version.clone(), doc_comment::doc_text(path, &c))))
+}
+
+/// After a doc write: comments whose anchor is gone become stale (and come
+/// back when it returns). A failure is logged, never fails the write.
+fn reconcile_comments(st: &State, path: &str) {
+    let r = comment_text(st, path, None).and_then(|t| match t {
+        Some((v, text)) => doc_comment::reconcile(&st.conn(), path, &v, &text).map(|_| ()),
+        None => Ok(()),
+    });
+    if let Err(e) = r {
+        axe_core::warn!("axe server: doc comments of {path}: {e:#}");
+    }
+}
+
+fn comment_owner(st: &State, req: &Request) -> Option<iam::Ctx> {
+    let ctx = match &req.auth(st).cred {
+        access::Cred::Token { t, .. } if t.kind == iam::API_KEY => t.ctx(),
+        access::Cred::None if req.method == "GET" || same_origin(st, req) => {
+            session(st, req)?.ctx()
+        }
+        _ => return None,
+    };
+    (ctx.principal == iam::OWNER && ctx.role_override.is_none()).then_some(ctx)
+}
+
+/// `/api/docs/comments` routes: list a doc's comments (each placed in the
+/// version asked for, default current), create one (people only), reply,
+/// resolve and reopen (anyone, bots included), and ask a bot to handle the
+/// open ones (a wake). Store reads and portal writes like the doc routes.
+fn doc_comment_route(st: &State, req: &Request, path: &[&str]) -> Result<Response> {
+    #[derive(Deserialize)]
+    struct Note {
+        #[serde(default)]
+        body: Option<String>,
+        #[serde(default)]
+        note: Option<String>,
+        #[serde(flatten)]
+        who: Who,
+    }
+    let id_of = |s: &str| -> Result<i64> {
+        s.parse()
+            .map_err(|_| HttpError(400, format!("invalid comment id {s:?}")).into())
+    };
+    let place = |c: &mut doc_comment::Comment, at: &Option<(String, doc_comment::DocText)>| {
+        if let Some((v, text)) = at {
+            let mut p = doc_comment::locate(c.kind, &c.anchor, text);
+            p.version = v.clone();
+            c.placement = Some(p);
+        }
+    };
+    match (req.method.as_str(), path) {
+        ("GET", ["api", "docs", "comments"]) => {
+            let doc_path = req
+                .query("path")
+                .ok_or_else(|| anyhow::Error::from(HttpError(400, "path is required".into())))?;
+            let doc_path = doc::check_path(doc_path)?;
+            let filter = doc_comment::Filter::parse(req.query("state").unwrap_or("all"))?;
+            let version = req.query("version").filter(|v| !v.is_empty());
+            let at = comment_text(st, &doc_path, version)?;
+            if version.is_none() {
+                if let Some((v, text)) = &at {
+                    doc_comment::reconcile(&st.conn(), &doc_path, v, text)?;
+                }
+            }
+            let mut list = doc_comment::list(&st.conn(), &doc_path, filter)?;
+            list.iter_mut().for_each(|c| place(c, &at));
+            // An older version asked for: each comment's place in the
+            // latest too, for the old page's links to it.
+            let mut latest = None;
+            if version.is_some() {
+                let now = comment_text(st, &doc_path, None)?;
+                if let (Some((v, text)), Some((shown, _))) = (&now, &at) {
+                    if v != shown {
+                        for c in &mut list {
+                            let mut p = doc_comment::locate(c.kind, &c.anchor, text);
+                            p.version = v.clone();
+                            c.latest = Some(p);
+                        }
+                        latest = Some(v.clone());
+                    }
+                }
+            }
+            ok(
+                200,
+                &json!({
+                    "path": doc_path,
+                    "version": at.as_ref().map(|(v, _)| v.clone()),
+                    "latest": latest,
+                    "can_ask": comment_owner(st, req).is_some(),
+                    "comments": list,
+                }),
+            )
+        }
+        ("GET", ["api", "docs", "comments", id]) => {
+            let mut c = doc_comment::get(&st.conn(), id_of(id)?)?;
+            let at = comment_text(st, &c.path, None)?;
+            place(&mut c, &at);
+            ok(200, &c)
+        }
+        ("POST", ["api", "docs", "comments"]) => {
+            #[derive(Deserialize)]
+            struct Create {
+                path: String,
+                /// The version the comment is left on (default current).
+                version: Option<String>,
+                kind: doc_comment::Kind,
+                #[serde(default)]
+                anchor: doc_comment::Anchor,
+                body: String,
+                #[serde(flatten)]
+                who: Who,
+            }
+            let b: Create = req.json()?;
+            let actor = writer(st, req, b.who);
+            let doc_path = doc::check_path(&b.path)?;
+            let got = st.docs.get(&doc_path, b.version.as_deref())?;
+            if got.kind != "doc" {
+                return Err(
+                    HttpError(400, "comments are on a single doc, not a folder".into()).into(),
+                );
+            }
+            let new = doc_comment::New {
+                path: doc_path,
+                version: got.version,
+                kind: b.kind,
+                anchor: b.anchor,
+                body: b.body,
+            };
+            let mut c = doc_comment::create(&st.conn(), &actor, &new)?;
+            let at = comment_text(st, &c.path, None)?;
+            place(&mut c, &at);
+            ok(201, &c)
+        }
+        ("POST", ["api", "docs", "comments", "ask"]) => {
+            #[derive(Deserialize)]
+            struct Ask {
+                path: String,
+                bot: Option<String>,
+                #[serde(flatten)]
+                who: Who,
+            }
+            let owner = comment_owner(st, req)
+                .ok_or_else(|| HttpError(403, "only the owner can hand off comments".into()))?;
+            let b: Ask = req.json()?;
+            let actor = writer(st, req, b.who);
+            let doc_path = doc::check_path(&b.path)?;
+            let bot = match b.bot.filter(|n| !n.trim().is_empty()) {
+                Some(n) => n.trim().trim_start_matches("bot:").to_string(),
+                None => default_comment_bot(st, &doc_path)?.ok_or_else(|| {
+                    HttpError(
+                        400,
+                        "no bot wrote this doc last; pick the bot to ask".into(),
+                    )
+                })?,
+            };
+            if let Some(response) = access::wake_gate_for(st, req, &bot) {
+                return Ok(response);
+            }
+            let wake_path = ["api".into(), "bots".into(), bot.clone(), "wakes".into()];
+            match access::permits(st, &owner, "POST", &wake_path) {
+                access::Gate::Ok => {}
+                access::Gate::Forbidden(d) => return Ok(access::denied(st, req, &d)),
+                access::Gate::Unauthorized => return Ok(error(401, "unauthorized")),
+            }
+            let at = comment_text(st, &doc_path, None)?;
+            if let Some((v, text)) = &at {
+                doc_comment::reconcile(&st.conn(), &doc_path, v, text)?;
+            }
+            // What waits for a bot: a person spoke last on an open thread
+            // (a new comment, a reply, a reopen).
+            let mut open: Vec<_> =
+                doc_comment::list(&st.conn(), &doc_path, doc_comment::Filter::Unresolved)?
+                    .into_iter()
+                    .filter(doc_comment::needs_bot)
+                    .collect();
+            if open.is_empty() {
+                return Err(HttpError(
+                    400,
+                    format!("{doc_path} has no comments waiting for a bot"),
+                )
+                .into());
+            }
+            open.iter_mut().for_each(|c| place(c, &at));
+            let note = doc_comment::handoff(&doc_path, &open);
+            let now = remote::epoch();
+            let (wake, due_at) =
+                bot::add_wake(&mut st.conn(), &actor, &bot, now, &note, None, now)?;
+            ok(
+                201,
+                &json!({"bot": bot, "wake": wake, "due_at": due_at, "comments": open.iter().map(|c| c.id).collect::<Vec<_>>(), "note": note}),
+            )
+        }
+        ("POST", ["api", "docs", "comments", id, verb @ ("reply" | "resolve" | "reopen")]) => {
+            let id = id_of(id)?;
+            let b: Note = req.json()?;
+            let text = b.body.or(b.note);
+            let actor = writer(st, req, b.who);
+            let conn = st.conn();
+            let mut c = match *verb {
+                "reply" => doc_comment::reply(&conn, &actor, id, text.as_deref().unwrap_or(""))?,
+                "resolve" => doc_comment::resolve(&conn, &actor, id, text.as_deref())?,
+                _ => doc_comment::reopen(&conn, &actor, id, text.as_deref())?,
+            };
+            drop(conn);
+            let at = comment_text(st, &c.path, None)?;
+            place(&mut c, &at);
+            ok(200, &c)
+        }
+        _ => Err(HttpError(404, "no such doc comment route".into()).into()),
+    }
+}
+
+/// The bot that last wrote `path` (its latest version's author `bot:<name>`).
+fn default_comment_bot(st: &State, path: &str) -> Result<Option<String>> {
+    let log = st.docs.log(path)?;
+    Ok(log
+        .first()
+        .and_then(|v| v.author.strip_prefix("bot:"))
+        .map(str::to_string))
 }
 
 /// Actor fields every write carries.
@@ -7027,6 +7277,12 @@ mod tests {
             // its role checked after (`gate`).
             ("POST", "/api/tokens"),
             ("DELETE", "/api/tokens/7"),
+            // Doc comments from the doc page.
+            ("POST", "/api/docs/comments"),
+            ("POST", "/api/docs/comments/ask"),
+            ("POST", "/api/docs/comments/7/reply"),
+            ("POST", "/api/docs/comments/7/resolve"),
+            ("POST", "/api/docs/comments/7/reopen"),
         ] {
             assert!(portal_write(&req(m, p)), "{m} {p}");
         }
@@ -7052,6 +7308,10 @@ mod tests {
             ("DELETE", "/api/setup/dismissals"),
             ("DELETE", "/api/tokens"),
             ("PATCH", "/api/tokens/7"),
+            ("POST", "/api/docs"),
+            ("POST", "/api/docs/rm"),
+            ("POST", "/api/docs/attach"),
+            ("POST", "/api/docs/comments/7/delete"),
         ] {
             assert!(!portal_write(&req(m, p)), "{m} {p}");
         }
