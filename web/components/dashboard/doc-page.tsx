@@ -69,10 +69,13 @@ export function DocPage({
   const [htmlToc, setHtmlToc] = useState<HtmlToc | null>(null);
   // Comments: on a single doc, placed in the shown version.
   const comments = useComments(base, path, doc && doc.kind !== "folder" ? doc.version : null);
-  const [selected, setSelected] = useState<number | null>(null);
+  // The selected comments (a count in the doc selects all of its own) and
+  // the one hovered in the rail.
+  const [selected, setSelected] = useState<number[]>([]);
+  const [hovered, setHovered] = useState<number | null>(null);
   const [focus, setFocus] = useState(0);
   const pickInDoc = useCallback((c: DocComment) => {
-    setSelected(c.id);
+    setSelected([c.id]);
     setFocus((n) => n + 1);
   }, []);
   const wide = useSyncExternalStore(subscribeRails, railsWide, () => true);
@@ -134,6 +137,7 @@ export function DocPage({
       comments={comments}
       selected={selected}
       onSelect={pickInDoc}
+      onHover={setHovered}
       oldHref={(version) => href({ version })}
     />
   ) : null;
@@ -244,6 +248,7 @@ export function DocPage({
                 ? {
                     items: comments.list || [],
                     selected,
+                    hovered,
                     focus,
                     create: comments.create,
                     select: setSelected,
@@ -267,6 +272,7 @@ export function DocPage({
               <MarkdownComments
                 comments={comments}
                 selected={selected}
+                hovered={hovered}
                 onSelect={setSelected}
                 focus={focus}
               >

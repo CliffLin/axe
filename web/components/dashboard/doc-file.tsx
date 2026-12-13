@@ -208,10 +208,13 @@ export type HtmlToc = { entries: TocEntry[]; active: string; jump: (id: string) 
 // what the frame sends back.
 export type FrameComments = {
   items: DocComment[];
-  selected: number | null;
+  // The selected comments; the first is the one brought into view.
+  selected: number[];
+  // The comment hovered in the rail (its cell is highlighted).
+  hovered: number | null;
   focus: number;
   create: (draft: Draft, body: string) => Promise<void>;
-  select: (id: number) => void;
+  select: (ids: number[]) => void;
 };
 
 function HtmlDoc({
@@ -243,10 +246,11 @@ function HtmlDoc({
     if (!commenting || view !== "Rendered") return;
     const listen = (e: MessageEvent) => {
       const f = frame.current?.contentWindow;
-      const d = e.data as { axeDoc?: string; draft?: Draft; body?: string; id?: number } | null;
+      const d = e.data as { axeDoc?: string; draft?: Draft; body?: string; ids?: unknown } | null;
       if (!f || e.source !== f || typeof d?.axeDoc !== "string") return;
       if (d.axeDoc === "ready") setReady((n) => n + 1);
-      else if (d.axeDoc === "select" && typeof d.id === "number") live.current?.select(d.id);
+      else if (d.axeDoc === "select" && Array.isArray(d.ids) && d.ids.every((id) => typeof id === "number"))
+        live.current?.select(d.ids as number[]);
       else if (d.axeDoc === "create" && d.draft && typeof d.body === "string")
         live.current
           ?.create(d.draft, d.body)
@@ -257,20 +261,25 @@ function HtmlDoc({
     return () => removeEventListener("message", listen);
   }, [commenting, view]);
   const items = comments?.items;
-  const selected = comments?.selected ?? null;
+  const selected = comments?.selected;
   useEffect(() => {
     if (!ready || !items) return;
     frame.current?.contentWindow?.postMessage(
-      { axeDoc: "comments", items, selected, colors: frameColors() },
+      { axeDoc: "comments", items, selected: selected || [], colors: frameColors() },
       "*",
     );
   }, [ready, items, selected]);
+  const hovered = comments?.hovered ?? null;
+  useEffect(() => {
+    if (ready) frame.current?.contentWindow?.postMessage({ axeDoc: "hover", id: hovered }, "*");
+  }, [ready, hovered]);
   const focus = comments?.focus ?? 0;
   useEffect(() => {
-    if (!ready || !focus || selected === null) return;
+    const first = selected?.[0];
+    if (!ready || !focus || first === undefined) return;
     const f = frame.current;
     if (f && f.getBoundingClientRect().top < 0) f.scrollIntoView({ behavior: scrollBehavior() });
-    f?.contentWindow?.postMessage({ axeDoc: "focus", id: selected }, "*");
+    f?.contentWindow?.postMessage({ axeDoc: "focus", id: first }, "*");
     // Only on a pick.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus]);

@@ -254,6 +254,13 @@
 .host ::highlight(axe-comment-focus) {
   background-color: var(--comment-focus-bg);
 }
+/* The table cell a gutter bubble, an open box, a selected comment or the
+   comment hovered in the rail is for (MarkdownComments marks it). */
+.doc [data-comment-cell] {
+  outline: var(--space-2px) solid var(--comment-accent);
+  outline-offset: calc(-1 * var(--space-2px));
+  background-color: var(--comment-focus-bg);
+}
 .add,
 .marker,
 .pick {

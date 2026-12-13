@@ -181,12 +181,36 @@ export function bubbleAt(
   return { x: Math.max(0, Math.min(x, max)), y: block.top };
 }
 
-// What a block's comments hang on: its table row for a cell or a block
-// inside a cell (one bubble and one count per row, in the table's gutter),
-// else the block itself. Self-contained (the frame runs it too).
-export function bubbleAnchor(block: Element): Element {
+// What a block's bubble and count line up with: its table row for a cell
+// or a block inside a cell (one bubble and one count per row, in the
+// table's gutter), else the block itself. Only the place: the comment is
+// still the hovered block's: the cell, or the block in it, with its
+// own quote, context and line index. Self-contained (the frame runs it too).
+export function bubbleRow(block: Element): Element {
   const cell = block.closest("td, th");
   return (cell && cell.closest("tr")) || block;
+}
+
+// The table cell a block is or is in (null outside a table): the cell a
+// row's gutter bubble is for, highlighted while it is. Self-contained (the
+// frame runs it too).
+export function bubbleCell(block: Element): Element | null {
+  return block.closest("td, th");
+}
+
+// The pointer moved from block `prev` to block `next` (null: no block),
+// `dx` to the right: what the hover bubble does. "keep" its block (the same
+// block, or another block in the same cell); "hold" it a moment ("set" if
+// the pointer rests there), as the pointer heading right from a cell to the
+// row's bubble in the gutter crosses the cells right of it; else "set" it
+// to `next` at once. Self-contained (the frame runs it too).
+export function hoverStep(prev: Element | null, next: Element | null, dx: number): "keep" | "hold" | "set" {
+  if (prev === next) return "keep";
+  const from = prev && prev.closest("td, th");
+  const to = next && next.closest("td, th");
+  if (from && to === from) return "keep";
+  if (from && dx > 0 && (!next || (to && to.parentElement === from.parentElement))) return "hold";
+  return "set";
 }
 
 // The box a table row's bubble sits right of, for a row (or a cell, or a

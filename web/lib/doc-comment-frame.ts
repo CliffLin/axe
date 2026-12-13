@@ -5,26 +5,33 @@
 //
 // Page -> frame: {axeDoc: "comments", items, selected, colors} places the
 // comments (highlights the quotes, a count beside each commented block or
-// heading); {axeDoc: "focus", id} scrolls one into view; {axeDoc:
-// "created"} / {axeDoc: "error", message} answer a create.
+// heading; `selected` is the selected ids); {axeDoc: "hover", id} the
+// comment hovered in the rail (null: none); {axeDoc: "focus", id} scrolls
+// one into view; {axeDoc: "created"} / {axeDoc: "error", message} answer a
+// create.
 // Frame -> page: {axeDoc: "create", draft, body} for a new comment (from
 // the bubble beside a block or heading, or a text selection, and the inline
-// box); {axeDoc: "select", id} when a count is pressed.
+// box); {axeDoc: "select", ids} when a count is pressed (its comments).
 //
 // A table cell's bubble and count sit in a gutter right of the whole table,
 // at the cell's row (bubbleAt in lib/doc-comments.ts): just right of the
 // cell would be on the next cell's text. A table with no free space to its
 // right gets some: its own scroll container is narrowed by the bubble's
 // width, or, without one, the last cell of each row gets that much more
-// right padding and the bubble sits there.
+// right padding and the bubble sits there. The bubble still comments on the
+// hovered cell (or the block in it), not the row: that cell is highlighted
+// (data-axe-cell) while the bubble or its box is for it, as are the cells
+// of the selected comments and of the one hovered in the rail.
 //
 // The anchoring helpers are the page's own (lib/doc-comments.ts), sent in
 // as source text, so the frame finds quotes exactly as the page does.
 import {
-  bubbleAnchor,
   bubbleAt,
+  bubbleCell,
+  bubbleRow,
   commentKey,
   findQuote,
+  hoverStep,
   keyIndex,
   lineAnchor,
   tableGutter,
@@ -59,7 +66,9 @@ export function frameColors(): FrameColors {
 const BODY = String.raw`
   const BLOCKS = "p, li, pre, blockquote, td, th, h1, h2, h3, h4, h5, h6, dt, dd, figcaption";
   const HEADS = "h1, h2, h3, h4, h5, h6";
-  let items = [], selected = null, hover = null, box = null, pickRange = null;
+  let items = [], selected = [], hovered = null, hover = null, box = null, boxEl = null, pickRange = null;
+  // Each placed comment's block, and each count's row or block and its ids.
+  const placed = new Map();
   const spotOf = new Map();
   const ui = document.createElement("div");
   ui.setAttribute("data-axe-ui", "");
@@ -167,9 +176,20 @@ const BODY = String.raw`
   const markers = el("div");
   ui.append(markers, add, pick);
 
+  // The cells the bubble or the box is for, the selected comments' and the
+  // rail's hovered one's, marked.
+  let lit = [];
+  const paint = () => {
+    for (const c of lit) c.removeAttribute("data-axe-cell");
+    const of = (id) => placed.has(id) ? bubbleCell(placed.get(id)) : null;
+    const now = box ? boxEl : hover;
+    lit = [now && bubbleCell(now), ...selected.map(of), of(hovered)].filter(Boolean);
+    for (const c of lit) c.setAttribute("data-axe-cell", "");
+  };
   const render = () => {
     markers.textContent = "";
     spotOf.clear();
+    placed.clear();
     reserve();
     const idx = textIndex(), hs = heads(), ranges = [];
     let focus = null;
@@ -187,7 +207,7 @@ const BODY = String.raw`
           r.setStart(idx.nodes[sp], so);
           r.setEnd(idx.nodes[ep], Math.min(eo + 1, idx.nodes[ep].length));
           ranges.push(r);
-          if (c.id === selected) focus = r;
+          if (c.id === selected[0]) focus = r;
           at = blockOf(r.startContainer);
         }
       }
@@ -196,7 +216,8 @@ const BODY = String.raw`
         if (h) at = h.el;
       }
       if (at) {
-        at = bubbleAnchor(at);
+        placed.set(c.id, at);
+        at = bubbleRow(at);
         if (!spotOf.has(at)) spotOf.set(at, []);
         spotOf.get(at).push(c.id);
       }
@@ -208,41 +229,52 @@ const BODY = String.raw`
     }
     spotOf.forEach((ids, at) => {
       const n = ids.length + (ids.length === 1 ? " comment" : " comments");
-      const m = el("button", { type: "button", class: "axe-c-btn axe-c-marker" + (ids.includes(selected) ? " axe-c-on" : ""), "aria-label": n, title: n });
+      const on = ids.some((id) => selected.includes(id));
+      const m = el("button", { type: "button", class: "axe-c-btn axe-c-marker" + (on ? " axe-c-on" : ""), "aria-label": n, title: n });
       m.append(bubble(), el("span", {}, String(ids.length)));
-      m.addEventListener("click", () => parent.postMessage({ axeDoc: "select", id: ids[0] }, "*"));
+      m.addEventListener("click", () => parent.postMessage({ axeDoc: "select", ids }, "*"));
       atRight(m, at, 0);
       markers.append(m);
     });
     if (hover) showAdd(hover);
+    else paint();
   };
 
+  // What the hover bubble (and its box) comments on.
+  const labelFor = (b) => b.matches(HEADS) ? "Comment on this section"
+    : bubbleCell(b) ? "Comment on this cell" : "Comment on this line";
   const showAdd = (b) => {
     hover = b;
+    paint();
     if (!b || box) { add.hidden = true; return; }
-    const section = b.matches(HEADS);
-    const label = section ? "Comment on this section" : "Comment on this line";
+    const label = labelFor(b);
     add.setAttribute("aria-label", label);
     add.title = label;
-    const a = bubbleAnchor(b);
+    const a = bubbleRow(b);
     atRight(add, a, spotOf.has(a) ? 28 : 0);
     add.hidden = false;
   };
   const draftFor = (b) => {
     if (b.matches(HEADS)) {
       const text = (b.textContent || "").replace(/\s+/g, " ").trim();
-      return { draft: { kind: "section", anchor: { section: { id: b.id || "", text } } }, el: b };
+      return { draft: { kind: "section", anchor: { section: { id: b.id || "", text } } }, el: b, label: labelFor(b) };
     }
     const text = b.textContent || "";
     const a = lineAnchor(text, 0, text.length, blocks().indexOf(b), sectionOf(b));
-    return { draft: { kind: "line", anchor: a }, quote: a.quote, el: b };
+    return { draft: { kind: "line", anchor: a }, quote: a.quote, el: b, label: labelFor(b) };
   };
-  const close = () => { if (box) box.remove(); box = null; };
+  const close = () => {
+    if (box) box.remove();
+    box = null;
+    boxEl = null;
+    paint();
+  };
   const openBox = (o) => {
     close();
     add.hidden = true;
     pick.hidden = true;
-    const label = o.draft.kind === "section" ? "Comment on this section" : "Comment on this line";
+    const label = o.label;
+    boxEl = o.el;
     box = el("div", { class: "axe-c-box", role: "group", "aria-label": label });
     if (o.quote) box.append(el("blockquote", {}, o.quote));
     const ta = el("textarea", { "aria-label": label, placeholder: "Your comment…" });
@@ -258,6 +290,7 @@ const BODY = String.raw`
     box.style.left = (Math.max(4, Math.min(r.left, width() - w - 8)) + scrollX) + "px";
     box.style.width = w + "px";
     ui.append(box);
+    paint();
     ta.focus();
     cancel.addEventListener("click", close);
     const submit = () => {
@@ -281,15 +314,23 @@ const BODY = String.raw`
     const { block, start, end } = pickRange;
     const text = block.textContent || "";
     const a = lineAnchor(text, start, end, blocks().indexOf(block), sectionOf(block));
-    openBox({ draft: { kind: "line", anchor: a }, quote: a.quote, el: block });
+    openBox({ draft: { kind: "line", anchor: a }, quote: a.quote, el: block, label: "Comment on this line" });
     getSelection().removeAllRanges();
   });
+  // The pointer: the block under it, held a moment on a cell as the
+  // pointer heads right across the row to its gutter bubble (hoverStep).
+  let hold = 0, lastX = 0;
   addEventListener("mousemove", (e) => {
+    const dx = e.clientX - lastX;
+    lastX = e.clientX;
+    clearTimeout(hold);
     if (isUi(e.target)) return;
     const b = blockOf(e.target);
-    if (b !== hover) showAdd(b);
+    const step = hoverStep(hover, b, dx);
+    if (step === "set") showAdd(b);
+    else if (step === "hold") hold = setTimeout(() => showAdd(b), 200);
   });
-  document.documentElement.addEventListener("mouseleave", () => showAdd(null));
+  document.documentElement.addEventListener("mouseleave", () => { clearTimeout(hold); showAdd(null); });
   addEventListener("mouseup", () => setTimeout(() => {
     const sel = getSelection();
     pick.hidden = true;
@@ -320,7 +361,7 @@ const BODY = String.raw`
     if (e.source !== parent || !d || typeof d.axeDoc !== "string") return;
     if (d.axeDoc === "comments") {
       items = Array.isArray(d.items) ? d.items : [];
-      selected = typeof d.selected === "number" ? d.selected : null;
+      selected = Array.isArray(d.selected) ? d.selected.filter((id) => typeof id === "number") : [];
       const c = d.colors || {};
       style.textContent =
         "::highlight(axe-comment){background-color:" + c.mark + ";text-decoration:underline 2px " + c.line + "}" +
@@ -341,8 +382,13 @@ const BODY = String.raw`
         "[data-axe-ui] .axe-c-row{display:flex;justify-content:flex-end;gap:6px}" +
         "[data-axe-ui] .axe-c-row button{padding:4px 10px;border:1px solid " + c.border + ";border-radius:6px;background:transparent;color:inherit;font:inherit;cursor:pointer}" +
         "[data-axe-ui] .axe-c-row .axe-c-send{background:" + c.accent + ";border-color:" + c.accent + ";color:" + c.surface + "}" +
-        "[data-axe-ui] .axe-c-err{margin:0;font-size:12px}";
+        "[data-axe-ui] .axe-c-err{margin:0;font-size:12px}" +
+        "[data-axe-cell]{outline:2px solid " + c.accent + "!important;outline-offset:-2px!important;" +
+        "box-shadow:inset 0 0 0 100vmax color-mix(in srgb," + c.accent + " 14%,transparent)!important}";
       render();
+    } else if (d.axeDoc === "hover") {
+      hovered = typeof d.id === "number" ? d.id : null;
+      paint();
     } else if (d.axeDoc === "created") close();
     else if (d.axeDoc === "error" && box) box._error(String(d.message || "Unable to comment"));
     else if (d.axeDoc === "focus") {
@@ -362,7 +408,9 @@ export const FRAME_COMMENTS = `(() => {
   const keyIndex = ${keyIndex.toString()};
   const lineAnchor = ${lineAnchor.toString()};
   const bubbleAt = ${bubbleAt.toString()};
-  const bubbleAnchor = ${bubbleAnchor.toString()};
+  const bubbleRow = ${bubbleRow.toString()};
+  const bubbleCell = ${bubbleCell.toString()};
+  const hoverStep = ${hoverStep.toString()};
   const tableGutter = ${tableGutter.toString()};
 ${BODY}
 })();`;

@@ -70,6 +70,10 @@ the database only.
 **Comments.** A doc's page takes comments (`doc_comment.rs`): on a line or
 block (hover it and press the speech bubble, or select text), on a section
 (the bubble beside its heading) or on the whole doc (the box at its end).
+In a table the bubble sits right of the table at the hovered row and is
+for the hovered cell, which is highlighted; the comment is that cell's.
+A row's count adds up its cells' comments; pressing it selects them and
+highlights their cells.
 They show in a rail beside the doc with Open, Resolved and All tabs, each
 with its thread. A comment keeps the version it was left on and is never
 deleted; on a newer version it is placed again: its quote found (even

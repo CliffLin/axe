@@ -2,7 +2,7 @@
 // the rail and its tabs, the bubbles beside blocks and headings, a comment
 // from a selection, the general box, Resolve, Ask bot, the narrow layout and
 // an HTML doc's frame. A synthetic server in the test keeps the comments.
-import { expect, test, type Frame, type Page, type Route } from "@playwright/test";
+import { expect, test, type Frame, type FrameLocator, type Page, type Route } from "@playwright/test";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -461,14 +461,14 @@ for (const width of [1440, 390]) {
     // Hovering a cell: its bubble is on no cell's text.
     for (const text of ["asset_id", "sources.py:48", "primary key from the loader", "Field"]) {
       await page.locator("article :is(td, th)", { hasText: text }).hover();
-      await expect(page.getByRole("button", { name: "Comment on this line" })).toBeVisible();
-      expect(await cellsUnder(page, "Comment on this line")).toEqual([]);
+      await expect(page.getByRole("button", { name: "Comment on this cell" })).toBeVisible();
+      expect(await cellsUnder(page, "Comment on this cell")).toEqual([]);
     }
     await page.screenshot({ path: test.info().outputPath(`table-md-${width}.png`) });
     // The bubble and the box still comment on the cell.
     await cell.hover();
-    await page.getByRole("button", { name: "Comment on this line" }).click();
-    const box = page.getByRole("form", { name: "Comment on this line" });
+    await page.getByRole("button", { name: "Comment on this cell" }).click();
+    const box = page.getByRole("form", { name: "Comment on this cell" });
     await expect(box).toContainText("asset_id");
     await box.getByRole("textbox").fill("Rename?");
     await box.getByRole("button", { name: "Comment" }).click();
@@ -502,13 +502,13 @@ for (const width of [1440, 390]) {
     expect(await cellsUnder(ctx, "1 comment")).toEqual([]);
     for (const text of ["asset_id", "sources.py:48", "12,480", "Field", "loader", "loader.py:7"]) {
       await frame.locator("td, th").filter({ hasText: new RegExp(`^${text.replace(/[.]/g, "\\.")}$`) }).hover();
-      await expect(frame.getByRole("button", { name: "Comment on this line" })).toBeVisible();
-      expect(await cellsUnder(ctx, "Comment on this line")).toEqual([]);
+      await expect(frame.getByRole("button", { name: "Comment on this cell" })).toBeVisible();
+      expect(await cellsUnder(ctx, "Comment on this cell")).toEqual([]);
     }
     // The bubble and the box still comment on a cell; the box stays in the frame.
     await frame.locator("td", { hasText: "12,480" }).hover();
-    await frame.getByRole("button", { name: "Comment on this line" }).click();
-    const box = frame.getByRole("group", { name: "Comment on this line" });
+    await frame.getByRole("button", { name: "Comment on this cell" }).click();
+    const box = frame.getByRole("group", { name: "Comment on this cell" });
     await expect(box).toBeVisible();
     const fb = (await frameEl.boundingBox())!;
     const bb = (await box.boundingBox())!;
@@ -520,4 +520,125 @@ for (const width of [1440, 390]) {
     await frame.locator("td", { hasText: "owners.py:12" }).hover();
     await page.screenshot({ path: test.info().outputPath(`table-html-${width}.png`) });
   });
+}
+
+// A markdown doc's table in the page, or an HTML doc's in its frame: where
+// to find its controls, evaluate in it, its comment box and the attribute
+// that marks a highlighted cell.
+async function tableDoc(page: Page, path: string) {
+  if (!path.endsWith(".html"))
+    return {
+      doc: page as Page | FrameLocator,
+      ctx: page as Page | Frame,
+      rows: "article tr",
+      box: (name: string) => page.getByRole("form", { name }),
+      mark: "data-comment-cell",
+    };
+  const frameEl = page.locator(`iframe[title='Rendered ${path}']`);
+  await expect(frameEl).toBeVisible();
+  const frame = page.frameLocator(`iframe[title='Rendered ${path}']`);
+  return {
+    doc: frame as Page | FrameLocator,
+    ctx: (await (await frameEl.elementHandle())!.contentFrame())! as Page | Frame,
+    rows: "tr",
+    box: (name: string) => frame.getByRole("group", { name }),
+    mark: "data-axe-cell",
+  };
+}
+
+const cellComment = (id: number, path: string, quote: string) => ({ ...tableComment(path, quote), id, body: `On ${quote}` });
+
+for (const width of [1440, 390]) {
+  for (const path of ["notes/table.md", "research/table.html"]) {
+    test(`the gutter bubble comments on the hovered cell, not its row (${path}, ${width}px)`, async ({ page }) => {
+      const srv = await mock(page);
+      srv.comments = [];
+      await page.setViewportSize({ width, height: 900 });
+      await open(page, path);
+      const t = await tableDoc(page, path);
+      const row = t.doc.locator(t.rows, { hasText: "asset_id" });
+      const [first, second, third] = [0, 1, 2].map((i) => row.locator("td").nth(i));
+      const lit = t.doc.locator(`[${t.mark}]`);
+      // Hovering the row's second cell highlights it (an outline, in both
+      // themes) and the gutter bubble is for it.
+      await second.hover();
+      const add = t.doc.getByRole("button", { name: "Comment on this cell" });
+      await expect(add).toBeVisible();
+      await expect(second).toHaveAttribute(t.mark, "");
+      await expect(lit).toHaveCount(1);
+      expect(await second.evaluate((e) => getComputedStyle(e).outlineStyle)).toBe("solid");
+      expect(await cellsUnder(t.ctx, "Comment on this cell")).toEqual([]);
+      if (width === 1440) await page.screenshot({ path: test.info().outputPath(`cell-hover-${path.split(".")[1]}.png`) });
+      // Another cell of the row takes the bubble.
+      await first.hover();
+      await expect(first).toHaveAttribute(t.mark, "");
+      await expect(lit).toHaveCount(1);
+      // Heading right to the bubble crosses the third cell: the bubble stays
+      // on the second.
+      await second.hover();
+      await expect(second).toHaveAttribute(t.mark, "");
+      const ab = (await add.boundingBox())!;
+      await page.mouse.move(ab.x + ab.width / 2, ab.y + ab.height / 2, { steps: 12 });
+      await expect(second).toHaveAttribute(t.mark, "");
+      await expect(third).not.toHaveAttribute(t.mark, "");
+      await add.click();
+      // The box is the cell's, and the cell stays highlighted while it is open.
+      const box = t.box("Comment on this cell");
+      await expect(box.locator("blockquote")).toHaveText("sources.py:48");
+      await expect(second).toHaveAttribute(t.mark, "");
+      await box.getByRole("textbox").fill("Which loader?");
+      await box.getByRole("button", { name: "Comment" }).click();
+      await expect(box).toHaveCount(0);
+      // Stored on the cell's own text, not the row's.
+      const posted = srv.posts.at(-1)!.body as { kind: string; anchor: { quote: string } };
+      expect(posted).toMatchObject({ kind: "line", anchor: { quote: "sources.py:48" } });
+      expect(posted.anchor.quote).not.toContain("asset_id");
+      // Its count sits in the gutter at the row, on no cell's text.
+      await expect(t.doc.getByRole("button", { name: "1 comment" })).toBeVisible();
+      expect(await cellsUnder(t.ctx, "1 comment")).toEqual([]);
+    });
+
+    test(`a row's count adds up its cells' comments and highlights each (${path}, ${width}px)`, async ({ page }) => {
+      const srv = await mock(page);
+      srv.comments = [
+        cellComment(8, path, "asset_id"),
+        cellComment(9, path, "sources.py:48"),
+        cellComment(10, path, "owners.py:12"),
+      ];
+      await page.setViewportSize({ width, height: 900 });
+      await open(page, path);
+      const t = await tableDoc(page, path);
+      const row = t.doc.locator(t.rows, { hasText: "asset_id" });
+      const cell = (text: string) => t.doc.locator(t.rows).locator("td", { hasText: text });
+      const lit = t.doc.locator(`[${t.mark}]`);
+      // One count per row: 2 for the first, 1 for the second.
+      const marker = t.doc.getByRole("button", { name: "2 comments" });
+      await expect(marker).toBeVisible();
+      await expect(t.doc.getByRole("button", { name: /^\d+ comments?$/ })).toHaveCount(2);
+      expect(await cellsUnder(t.ctx, "2 comments")).toEqual([]);
+      expect(await cellsUnder(t.ctx, "1 comment")).toEqual([]);
+      const rb = (await row.boundingBox())!;
+      expect(Math.abs((await marker.boundingBox())!.y - rb.y)).toBeLessThan(4);
+      // Pressing it selects both in the rail, each with its own quote, and
+      // highlights both cells.
+      await marker.click();
+      const card = (id: number) => page.locator(`[data-comment-id='${id}']`);
+      await expect(card(8)).toHaveClass(/selected/);
+      await expect(card(9)).toHaveClass(/selected/);
+      await expect(card(10)).not.toHaveClass(/selected/);
+      await expect(card(8).locator("blockquote")).toHaveText("asset_id");
+      await expect(card(9).locator("blockquote")).toHaveText("sources.py:48");
+      await expect(cell("asset_id")).toHaveAttribute(t.mark, "");
+      await expect(cell("sources.py:48")).toHaveAttribute(t.mark, "");
+      await expect(lit).toHaveCount(2);
+      if (width === 1440) await page.screenshot({ path: test.info().outputPath(`row-count-${path.split(".")[1]}.png`) });
+      // Hovering a comment in the rail highlights its cell.
+      await card(10).hover();
+      await expect(cell("owners.py:12")).toHaveAttribute(t.mark, "");
+      await expect(lit).toHaveCount(3);
+      await page.getByRole("heading", { name: "Comments", exact: true }).hover();
+      await expect(cell("owners.py:12")).not.toHaveAttribute(t.mark, "");
+      await expect(lit).toHaveCount(2);
+    });
+  }
 }

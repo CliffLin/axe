@@ -6,20 +6,24 @@
 // - MarkdownComments: over a rendered markdown doc, a speech bubble on
 //   hover beside each block and heading, a bubble at a text selection, an
 //   inline box to write the comment, highlighted quotes and a count beside
-//   each commented block. (An HTML doc does the same inside its frame:
-//   lib/doc-comment-frame.ts.)
+//   each commented block. A table cell's bubble and count sit in a gutter
+//   right of the table at its row; the comment is still the cell's, and
+//   the cell it is for is highlighted. (An HTML doc does the same inside
+//   its frame: lib/doc-comment-frame.ts.)
 // - GeneralComment: the box at the end of the doc.
 // - AskBot: "Ask bot to handle (N)" in the doc header, a wake for a bot.
 // Writes are portal writes (the owner's, from this server's pages).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   COMMENT_TABS,
-  bubbleAnchor,
   bubbleAt,
+  bubbleCell,
+  bubbleRow,
   commentKey,
   defaultBot,
   findQuote,
   findSection,
+  hoverStep,
   inTab,
   keyIndex,
   lineAnchor,
@@ -110,14 +114,19 @@ export function useComments(base: string, path: string, version: string | null):
 // The rail beside the doc.
 export function CommentRail({
   comments,
-  selected,
+  selected: selection,
   onSelect,
+  onHover,
   oldHref,
 }: {
   comments: Comments;
-  selected: number | null;
+  // The selected comments (a count in the doc selects all of its own); the
+  // first is the one brought into view.
+  selected: number[];
   // Show a comment's place in the doc.
   onSelect: (c: DocComment) => void;
+  // The comment under the pointer (its cell is highlighted in the doc).
+  onHover?: (id: number | null) => void;
   // The page for the version a comment was left on.
   oldHref: (version: string) => string;
 }) {
@@ -130,6 +139,7 @@ export function CommentRail({
   const label = (t: CommentTab) => `${t} ${counts[t] ?? 0}`;
   const shown = (list || []).filter((c) => inTab(c, tab));
   const rail = useRef<HTMLDivElement>(null);
+  const selected = selection[0] ?? null;
   // A comment picked in the doc comes into view in the rail, on a tab
   // that shows it.
   const [picked, setPicked] = useState(selected);
@@ -174,8 +184,9 @@ export function CommentRail({
             <CommentCard
               key={c.id}
               c={c}
-              selected={selected === c.id}
+              selected={selection.includes(c.id)}
               onSelect={() => onSelect(c)}
+              onHover={onHover}
               act={comments.act}
               oldHref={oldHref}
             />
@@ -192,12 +203,14 @@ function CommentCard({
   c,
   selected,
   onSelect,
+  onHover,
   act,
   oldHref,
 }: {
   c: DocComment;
   selected: boolean;
   onSelect: () => void;
+  onHover?: (id: number | null) => void;
   act: Comments["act"];
   oldHref: (version: string) => string;
 }) {
@@ -206,7 +219,12 @@ function CommentCard({
   const state = where.stale && c.state === "open" ? "stale" : c.state;
   const place = `${where.label}${where.section ? ` · ${where.section}` : ""}`;
   return (
-    <li className={cx(styles.card, selected && styles.selected)} data-comment-id={c.id}>
+    <li
+      className={cx(styles.card, selected && styles.selected)}
+      data-comment-id={c.id}
+      onMouseEnter={onHover && (() => onHover(c.id))}
+      onMouseLeave={onHover && (() => onHover(null))}
+    >
       <div className={styles.where}>
         {where.stale ? (
           // Its place is gone here: it opens the version it was left on.
@@ -606,7 +624,13 @@ function highlight(ranges: Range[], focus: Range | null) {
   else reg.delete("axe-comment-focus");
 }
 
-type Open = { draft: Draft; quote?: string; el: HTMLElement };
+type Open = { draft: Draft; quote?: string; el: HTMLElement; label: string };
+
+// The hover bubble's (and its box's) name: what it comments on.
+function labelFor(block: HTMLElement) {
+  if (block.matches(SECTIONS)) return "Comment on this section";
+  return bubbleCell(block) ? "Comment on this cell" : "Comment on this line";
+}
 
 // Sets an overlay element's position (CSS variables; no inline styles).
 function at(el: HTMLElement | null, host: HTMLElement | null, target: HTMLElement | DOMRect | null, below = false) {
@@ -617,9 +641,9 @@ function at(el: HTMLElement | null, host: HTMLElement | null, target: HTMLElemen
   el.style.setProperty("--x", r.right - h.left + "px");
 }
 
-// Sets a bubble's (or a count's) position beside the block (or table row)
-// it is for: right of the block, or in the gutter right of the table for a
-// row (bubbleAt). The CSS keeps it inside the host.
+// Sets a bubble's (or a count's) position beside the block (or table row,
+// bubbleRow) it lines up with: right of the block, or in the gutter right
+// of the table for a row (bubbleAt). The CSS keeps it inside the host.
 function atBubble(el: HTMLElement | null, host: HTMLElement | null, root: HTMLElement | null, target: Element) {
   if (!el || !host || !root) return;
   const h = host.getBoundingClientRect();
@@ -629,16 +653,35 @@ function atBubble(el: HTMLElement | null, host: HTMLElement | null, root: HTMLEl
   el.style.setProperty("--x", p.x - h.left + "px");
 }
 
+// How long the hover bubble stays on a cell while the pointer heads right
+// across the row to its gutter bubble (hoverStep): resting longer on
+// another cell moves it there.
+const HOLD_MS = 200;
+
+// Marks the table cells a comment is about (CSS: [data-comment-cell]):
+// the hovered one and the one being commented on, the selected comments'
+// and the one hovered in the rail. Returns the undo.
+function markCells(cells: Iterable<Element | null | undefined>, attr: string) {
+  const on = new Set<Element>();
+  for (const c of cells) if (c) on.add(c);
+  on.forEach((c) => c.setAttribute(attr, ""));
+  return () => on.forEach((c) => c.removeAttribute(attr));
+}
+
 export function MarkdownComments({
   comments,
   selected,
+  hovered = null,
   onSelect,
   focus,
   children,
 }: {
   comments: Comments;
-  selected: number | null;
-  onSelect: (id: number) => void;
+  // The selected comments; the first is the one brought into view.
+  selected: number[];
+  // The comment hovered in the rail.
+  hovered?: number | null;
+  onSelect: (ids: number[]) => void;
   // Bumped to bring the selected comment into view in the doc.
   focus: number;
   children: ReactNode;
@@ -662,7 +705,7 @@ export function MarkdownComments({
     // One count per block, and per table row.
     const byEl = new Map<HTMLElement, number[]>();
     els.forEach((block, id) => {
-      const el = bubbleAnchor(block) as HTMLElement;
+      const el = bubbleRow(block) as HTMLElement;
       byEl.set(el, [...(byEl.get(el) || []), id]);
     });
     setSpots({ spots: Array.from(byEl, ([el, ids]) => ({ el, ids })), els, ranges });
@@ -674,14 +717,29 @@ export function MarkdownComments({
     o.observe(r);
     return () => o.disconnect();
   }, []);
+  const first = selected[0] ?? null;
   useEffect(() => {
-    highlight(Array.from(spots.ranges.values()), (selected !== null && spots.ranges.get(selected)) || null);
-  }, [spots, selected]);
+    highlight(Array.from(spots.ranges.values()), (first !== null && spots.ranges.get(first)) || null);
+  }, [spots, first]);
+  // The cells the bubble, the box, the selected comments and the rail's
+  // hovered comment are for.
+  useEffect(() => {
+    const of = (id: number | null) => {
+      const el = id === null ? undefined : spots.els.get(id);
+      return el && bubbleCell(el);
+    };
+    const now = open ? open.el : hover;
+    return markCells([now && bubbleCell(now), ...selected.map(of), of(hovered)], "data-comment-cell");
+  }, [spots, selected, hovered, hover, open]);
+  // The pointer: the block under it, held a moment on a cell (hoverStep).
+  const hold = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const lastX = useRef(0);
+  useEffect(() => () => clearTimeout(hold.current), []);
   useEffect(() => () => highlight([], null), []);
   // A comment picked in the rail scrolls into view in the doc.
   useEffect(() => {
-    if (selected === null || !focus) return;
-    const el = spots.els.get(selected);
+    if (first === null || !focus) return;
+    const el = spots.els.get(first);
     el?.scrollIntoView({ block: "center", behavior: scrollBehavior() });
     // Only on a pick, not on every placement.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -692,12 +750,16 @@ export function MarkdownComments({
     const heads = headingsOf(r);
     if (block.matches(SECTIONS)) {
       const text = (block.textContent || "").replace(/\s+/g, " ").trim();
-      return { draft: { kind: "section", anchor: { section: { id: block.id, text } } }, el: block };
+      return {
+        draft: { kind: "section", anchor: { section: { id: block.id, text } } },
+        el: block,
+        label: labelFor(block),
+      };
     }
     const text = block.textContent || "";
     const blocks = Array.from(r.querySelectorAll(BLOCKS));
     const anchor = lineAnchor(text, 0, text.length, blocks.indexOf(block), sectionOf(block, heads));
-    return { draft: { kind: "line", anchor }, quote: anchor.quote, el: block };
+    return { draft: { kind: "line", anchor }, quote: anchor.quote, el: block, label: labelFor(block) };
   };
   // A text selection in one block: its quote with context.
   const onSelectText = () => {
@@ -718,7 +780,7 @@ export function MarkdownComments({
     const anchor = lineAnchor(text, start, end, blocks.indexOf(block), sectionOf(block, headingsOf(r)));
     setPick({
       rect: range.getBoundingClientRect(),
-      open: { draft: { kind: "line", anchor }, quote: anchor.quote, el: block },
+      open: { draft: { kind: "line", anchor }, quote: anchor.quote, el: block, label: "Comment on this line" },
     });
   };
   const count = (ids: number[]) => `${ids.length} comment${ids.length === 1 ? "" : "s"}`;
@@ -729,10 +791,20 @@ export function MarkdownComments({
       onMouseMove={(e) => {
         const r = root.current;
         const t = e.target as HTMLElement;
-        if (!r || t.closest("[data-comment-ui]")) return;
-        setHover(blockOf(t, r));
+        const dx = e.clientX - lastX.current;
+        lastX.current = e.clientX;
+        if (!r) return;
+        clearTimeout(hold.current);
+        if (t.closest("[data-comment-ui]")) return;
+        const next = blockOf(t, r);
+        const step = hoverStep(hover, next, dx);
+        if (step === "set") setHover(next);
+        else if (step === "hold") hold.current = setTimeout(() => setHover(next), HOLD_MS);
       }}
-      onMouseLeave={() => setHover(null)}
+      onMouseLeave={() => {
+        clearTimeout(hold.current);
+        setHover(null);
+      }}
       onMouseUp={() => requestAnimationFrame(onSelectText)}
       onKeyUp={(e) => e.shiftKey && onSelectText()}
     >
@@ -744,11 +816,11 @@ export function MarkdownComments({
           key={s.ids.join(",")}
           type="button"
           data-comment-ui
-          className={cx(styles.marker, s.ids.includes(selected ?? -1) && styles.markerOn)}
+          className={cx(styles.marker, s.ids.some((id) => selected.includes(id)) && styles.markerOn)}
           ref={(el) => atBubble(el, host.current, root.current, s.el)}
           aria-label={count(s.ids)}
           title={count(s.ids)}
-          onClick={() => onSelect(s.ids[0])}
+          onClick={() => onSelect(s.ids)}
         >
           <BubbleIcon />
           <span>{s.ids.length}</span>
@@ -758,10 +830,10 @@ export function MarkdownComments({
         <button
           type="button"
           data-comment-ui
-          className={cx(styles.add, spots.spots.some((s) => s.el === bubbleAnchor(hover)) && styles.addShifted)}
-          ref={(el) => atBubble(el, host.current, root.current, bubbleAnchor(hover))}
-          aria-label={hover.matches(SECTIONS) ? "Comment on this section" : "Comment on this line"}
-          title={hover.matches(SECTIONS) ? "Comment on this section" : "Comment on this line"}
+          className={cx(styles.add, spots.spots.some((s) => s.el === bubbleRow(hover)) && styles.addShifted)}
+          ref={(el) => atBubble(el, host.current, root.current, bubbleRow(hover))}
+          aria-label={labelFor(hover)}
+          title={labelFor(hover)}
           onClick={() => {
             setOpen(draftFor(hover));
             setPick(null);
@@ -794,7 +866,7 @@ export function MarkdownComments({
           ref={(el) => at(el, host.current, open.el, true)}
         >
           <Composer
-            label={open.draft.kind === "section" ? "Comment on this section" : "Comment on this line"}
+            label={open.label}
             quote={open.quote}
             placeholder="Your comment…"
             onCancel={() => setOpen(null)}

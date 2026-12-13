@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  bubbleAnchor,
   bubbleAt,
+  bubbleCell,
+  bubbleRow,
   commentKey,
   defaultBot,
   findQuote,
   findSection,
+  hoverStep,
   inTab,
   keyIndex,
   lineAnchor,
@@ -126,14 +128,16 @@ describe("doc comment anchoring", () => {
     expect(FRAME_COMMENTS).toContain("axeDoc");
     const helpers = new Function(
       FRAME_COMMENTS.replace(/^\(\(\) => \{/, "").replace(/\n\s*const BLOCKS[\s\S]*$/, "") +
-        "\nreturn { commentKey, findQuote, keyIndex, lineAnchor, bubbleAt, bubbleAnchor, tableGutter };",
+        "\nreturn { commentKey, findQuote, keyIndex, lineAnchor, bubbleAt, bubbleRow, bubbleCell, hoverStep, tableGutter };",
     )();
     expect(helpers.commentKey(" a *b* ")).toBe("a b");
     expect(helpers.findQuote("a b c", "b", "a", "c")).toBe(2);
     expect(helpers.keyIndex(["x y"]).key).toBe("x y");
     expect(helpers.lineAnchor("abc", 1, 2, 0).quote).toBe("b");
     expect(helpers.bubbleAt({ top: 1, right: 10 }, 50, 100, 4)).toEqual({ x: 54, y: 1 });
-    expect(typeof helpers.bubbleAnchor).toBe("function");
+    expect(typeof helpers.bubbleRow).toBe("function");
+    expect(typeof helpers.bubbleCell).toBe("function");
+    expect(typeof helpers.hoverStep).toBe("function");
     expect(typeof helpers.tableGutter).toBe("function");
   });
 });
@@ -193,16 +197,49 @@ describe("bubble placement", () => {
     expect(bubbleAt(cell, 700, 1000, 4).x).not.toBe(bubbleAt(cell, null, 1000, 4).x);
   });
 
-  it("hangs a cell's (and a block in a cell's) comments on its row, others on the block", () => {
+  it("lines a cell's bubble up with its row, but it is for (and highlights) the cell", () => {
     const root = fake("div");
     const table = fake("table", root);
     const tr = fake("tr", fake("tbody", table));
     const td = fake("td", tr);
     const p = fake("p", td);
     const para = fake("p", root);
-    expect(bubbleAnchor(el(td))).toBe(tr);
-    expect(bubbleAnchor(el(p))).toBe(tr);
-    expect(bubbleAnchor(el(para))).toBe(para);
+    // The place: the row for a cell or a block in it, else the block.
+    expect(bubbleRow(el(td))).toBe(tr);
+    expect(bubbleRow(el(p))).toBe(tr);
+    expect(bubbleRow(el(para))).toBe(para);
+    // The cell it is for: the cell itself, or the one the block is in; not
+    // the row, and none outside a table.
+    expect(bubbleCell(el(td))).toBe(td);
+    expect(bubbleCell(el(p))).toBe(td);
+    expect(bubbleCell(el(tr))).toBeNull();
+    expect(bubbleCell(el(para))).toBeNull();
+  });
+
+  it("keeps the bubble on its cell while the pointer heads right to the gutter", () => {
+    const root = fake("div");
+    const table = fake("table", root);
+    const [r1, r2] = [fake("tr", table), fake("tr", table)];
+    const [a, b, c] = [fake("td", r1), fake("td", r1), fake("td", r1)];
+    const inB = fake("p", b);
+    const below = fake("td", r2);
+    const para = fake("p", root);
+    const step = (x: Fake | null, y: Fake | null, dx: number) => hoverStep(x && el(x), y && el(y), dx);
+    // Rightwards across the row (or off its right end): held a moment.
+    expect(step(b, c, 3)).toBe("hold");
+    expect(step(a, c, 8)).toBe("hold");
+    expect(step(b, null, 3)).toBe("hold");
+    // Leftwards, still, to another row or out of the table: at once.
+    expect(step(b, a, -3)).toBe("set");
+    expect(step(b, c, 0)).toBe("set");
+    expect(step(b, below, 3)).toBe("set");
+    expect(step(b, para, 3)).toBe("set");
+    expect(step(para, null, 3)).toBe("set");
+    expect(step(null, b, 3)).toBe("set");
+    // Within one cell (the cell, or a block in it): it stays.
+    expect(step(b, inB, 3)).toBe("keep");
+    expect(step(inB, b, -3)).toBe("keep");
+    expect(step(b, b, 3)).toBe("keep");
   });
 
   it("finds the gutter: the table's own scroll box, else the table, none outside a table", () => {
