@@ -2612,11 +2612,28 @@ fn doc_comment_route(st: &State, req: &Request, path: &[&str]) -> Result<Respons
             }
             let mut list = doc_comment::list(&st.conn(), &doc_path, filter)?;
             list.iter_mut().for_each(|c| place(c, &at));
+            // An older version asked for: each comment's place in the
+            // latest too, for the old page's links to it.
+            let mut latest = None;
+            if version.is_some() {
+                let now = comment_text(st, &doc_path, None)?;
+                if let (Some((v, text)), Some((shown, _))) = (&now, &at) {
+                    if v != shown {
+                        for c in &mut list {
+                            let mut p = doc_comment::locate(c.kind, &c.anchor, text);
+                            p.version = v.clone();
+                            c.latest = Some(p);
+                        }
+                        latest = Some(v.clone());
+                    }
+                }
+            }
             ok(
                 200,
                 &json!({
                     "path": doc_path,
                     "version": at.as_ref().map(|(v, _)| v.clone()),
+                    "latest": latest,
                     "comments": list,
                 }),
             )
@@ -2681,19 +2698,26 @@ fn doc_comment_route(st: &State, req: &Request, path: &[&str]) -> Result<Respons
                     )
                 })?,
             };
-            if let Some((v, text)) = comment_text(st, &doc_path, None)? {
-                doc_comment::reconcile(&st.conn(), &doc_path, &v, &text)?;
+            let at = comment_text(st, &doc_path, None)?;
+            if let Some((v, text)) = &at {
+                doc_comment::reconcile(&st.conn(), &doc_path, v, text)?;
             }
-            let open = doc_comment::list(&st.conn(), &doc_path, doc_comment::Filter::Unresolved)?;
+            // What waits for a bot: a person spoke last on an open thread
+            // (a new comment, a reply, a reopen).
+            let mut open: Vec<_> =
+                doc_comment::list(&st.conn(), &doc_path, doc_comment::Filter::Unresolved)?
+                    .into_iter()
+                    .filter(doc_comment::needs_bot)
+                    .collect();
             if open.is_empty() {
-                return Err(HttpError(400, format!("{doc_path} has no open comments")).into());
+                return Err(HttpError(
+                    400,
+                    format!("{doc_path} has no comments waiting for a bot"),
+                )
+                .into());
             }
-            let ids: Vec<String> = open.iter().map(|c| format!("#{}", c.id)).collect();
-            let note = format!(
-                "Doc comments to handle on {doc_path}: {n} open ({ids}). Read them with `axe doc comments {doc_path}`; answer each with `axe doc comment reply <id> --body ...`, revise the doc if needed (`axe doc set`), and close each with `axe doc comment resolve <id> --note ...`.",
-                n = open.len(),
-                ids = ids.join(", "),
-            );
+            open.iter_mut().for_each(|c| place(c, &at));
+            let note = doc_comment::handoff(&doc_path, &open);
             let now = remote::epoch();
             let (wake, due_at) =
                 bot::add_wake(&mut st.conn(), &actor, &bot, now, &note, None, now)?;

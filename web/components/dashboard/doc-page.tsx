@@ -68,16 +68,27 @@ export function DocPage({
   const [error, setError] = useState("");
   const [htmlToc, setHtmlToc] = useState<HtmlToc | null>(null);
   // Comments: on a single doc, placed in the shown version.
-  const comments = useComments(base, path, doc && doc.kind !== "folder" ? doc.version : null);
   // The selected comments (a count in the doc selects all of its own) and
   // the one hovered in the rail.
   const [selected, setSelected] = useState<number[]>([]);
+  const comments = useComments(base, path, doc && doc.kind !== "folder" ? doc.version : null, setSelected);
   const [hovered, setHovered] = useState<number | null>(null);
   const [focus, setFocus] = useState(0);
   const pickInDoc = useCallback((c: DocComment) => {
     setSelected([c.id]);
     setFocus((n) => n + 1);
   }, []);
+  // A link to a comment (`?comment=<id>`, from another version's rail)
+  // picks it once the list has it.
+  const linked = useRef<number | undefined>(undefined);
+  const list = comments.list;
+  useEffect(() => {
+    const id = view.comment;
+    if (!id || linked.current === id || !list?.some((c) => c.id === id)) return;
+    linked.current = id;
+    setSelected([id]);
+    setFocus((n) => n + 1);
+  }, [view.comment, list]);
   const wide = useSyncExternalStore(subscribeRails, railsWide, () => true);
   useEffect(() => {
     if (!session.read) return;
@@ -138,7 +149,11 @@ export function DocPage({
       selected={selected}
       onSelect={pickInDoc}
       onHover={setHovered}
-      oldHref={(version) => href({ version })}
+      versionHref={(version, comment) => {
+        // The latest version is the page without one.
+        const latest = !version || version === versions?.[0]?.version;
+        return href({ version: latest ? undefined : version, comment });
+      }}
     />
   ) : null;
   // The rail's header: the file name, its folder above it.

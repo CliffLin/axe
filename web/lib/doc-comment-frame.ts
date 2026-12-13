@@ -32,9 +32,12 @@ import {
   commentKey,
   findQuote,
   hoverStep,
+  keyContext,
   keyIndex,
+  keySpan,
   lineAnchor,
   tableGutter,
+  textPos,
 } from "./doc-comments";
 
 export type FrameColors = {
@@ -111,6 +114,26 @@ const BODY = String.raw`
     return Object.assign({ nodes }, keyIndex(nodes.map((n) => n.data), breaks));
   };
   const blocks = () => Array.from(document.body.querySelectorAll(BLOCKS)).filter((b) => !isUi(b));
+  // A line anchor's context from the whole doc around the quote (DOM point
+  // s0 to s1), as the page's withContext: a cell keeps its neighbours.
+  const withContext = (a, s0, s1) => {
+    const idx = textIndex();
+    const ctx = keyContext(idx.key, idx.map, textPos(idx.nodes, s0[0], s0[1]), textPos(idx.nodes, s1[0], s1[1]));
+    return Object.assign({}, a, ctx);
+  };
+  // Where a comment's quote is looked for first: its block in the version
+  // it was left on, then its section (the page's preferSpans).
+  const preferSpans = (c, idx, hs) => {
+    const span = (from, to) => keySpan(idx.map, from[0], to[0] - (to[1] ? 0 : 1));
+    const same = ((c.placement && c.placement.version) || c.version) === c.version;
+    const b = same && typeof c.anchor.block === "number" ? blocks()[c.anchor.block] : null;
+    const h = findSection(hs, c.anchor.section);
+    const next = h && hs[hs.indexOf(h) + 1];
+    return [
+      b ? span(textPos(idx.nodes, b, 0), textPos(idx.nodes, b, b.childNodes.length)) : null,
+      h ? span(textPos(idx.nodes, h.el, 0), next ? textPos(idx.nodes, next.el, 0) : [idx.nodes.length, 0]) : null,
+    ];
+  };
   const el = (tag, attrs, text) => {
     const e = document.createElement(tag);
     for (const k in attrs || {}) e.setAttribute(k, attrs[k]);
@@ -194,19 +217,22 @@ const BODY = String.raw`
     const idx = textIndex(), hs = heads(), ranges = [];
     let focus = null;
     for (const c of items) {
-      if (c.state === "resolved" || c.kind === "general") continue;
+      // A resolved comment has no count or mark, but is placed: a link to
+      // it (or a pick in the rail) still scrolls to it and marks it.
+      const done = c.state === "resolved";
+      if (c.kind === "general") continue;
       const st = (c.placement && c.placement.status) || "anchored";
       if (st === "stale") continue;
       let at = null;
       if (c.kind === "line" && st === "anchored") {
         const q = commentKey(c.anchor.quote || "");
-        const i = q ? findQuote(idx.key, q, commentKey(c.anchor.prefix || ""), commentKey(c.anchor.suffix || "")) : -1;
+        const i = q ? findQuote(idx.key, q, commentKey(c.anchor.prefix || ""), commentKey(c.anchor.suffix || ""), preferSpans(c, idx, hs)) : -1;
         if (i >= 0) {
           const [sp, so] = idx.map[i], [ep, eo] = idx.map[i + q.length - 1];
           const r = document.createRange();
           r.setStart(idx.nodes[sp], so);
           r.setEnd(idx.nodes[ep], Math.min(eo + 1, idx.nodes[ep].length));
-          ranges.push(r);
+          if (!done) ranges.push(r);
           if (c.id === selected[0]) focus = r;
           at = blockOf(r.startContainer);
         }
@@ -217,6 +243,7 @@ const BODY = String.raw`
       }
       if (at) {
         placed.set(c.id, at);
+        if (done) continue;
         at = bubbleRow(at);
         if (!spotOf.has(at)) spotOf.set(at, []);
         spotOf.get(at).push(c.id);
@@ -260,7 +287,7 @@ const BODY = String.raw`
       return { draft: { kind: "section", anchor: { section: { id: b.id || "", text } } }, el: b, label: labelFor(b) };
     }
     const text = b.textContent || "";
-    const a = lineAnchor(text, 0, text.length, blocks().indexOf(b), sectionOf(b));
+    const a = withContext(lineAnchor(text, 0, text.length, blocks().indexOf(b), sectionOf(b)), [b, 0], [b, b.childNodes.length]);
     return { draft: { kind: "line", anchor: a }, quote: a.quote, el: b, label: labelFor(b) };
   };
   const close = () => {
@@ -291,11 +318,13 @@ const BODY = String.raw`
     box.style.width = w + "px";
     ui.append(box);
     paint();
-    ta.focus();
+    // Focus where it opened: no scroll for the focus (the page's or the
+    // frame's).
+    ta.focus({ preventScroll: true });
     cancel.addEventListener("click", close);
     const submit = () => {
       const body = ta.value.trim();
-      if (!body) return;
+      if (!body || send.disabled) return;
       send.disabled = true;
       err.hidden = true;
       parent.postMessage({ axeDoc: "create", draft: o.draft, body }, "*");
@@ -311,9 +340,9 @@ const BODY = String.raw`
   pick.addEventListener("mousedown", (e) => e.preventDefault());
   pick.addEventListener("click", () => {
     if (!pickRange) return;
-    const { block, start, end } = pickRange;
+    const { block, start, end, s0, s1 } = pickRange;
     const text = block.textContent || "";
-    const a = lineAnchor(text, start, end, blocks().indexOf(block), sectionOf(block));
+    const a = withContext(lineAnchor(text, start, end, blocks().indexOf(block), sectionOf(block)), s0, s1);
     openBox({ draft: { kind: "line", anchor: a }, quote: a.quote, el: block, label: "Comment on this line" });
     getSelection().removeAllRanges();
   });
@@ -346,7 +375,7 @@ const BODY = String.raw`
     const text = block.textContent || "";
     const end = Math.min(text.length, start + range.toString().length);
     if (!text.slice(start, end).trim()) return;
-    pickRange = { block, start, end };
+    pickRange = { block, start, end, s0: [range.startContainer, range.startOffset], s1: [range.endContainer, range.endOffset] };
     const r = range.getBoundingClientRect();
     pick.style.top = (r.bottom + scrollY + 4) + "px";
     pick.style.left = Math.min(r.right + scrollX, scrollX + document.documentElement.clientWidth - 30) + "px";
@@ -392,10 +421,8 @@ const BODY = String.raw`
     } else if (d.axeDoc === "created") close();
     else if (d.axeDoc === "error" && box) box._error(String(d.message || "Unable to comment"));
     else if (d.axeDoc === "focus") {
-      for (const [at, ids] of spotOf) if (ids.includes(d.id)) {
-        at.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
-        break;
-      }
+      const at = placed.get(d.id);
+      if (at) at.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
     }
   });
   parent.postMessage({ axeDoc: "ready" }, "*");
@@ -412,5 +439,8 @@ export const FRAME_COMMENTS = `(() => {
   const bubbleCell = ${bubbleCell.toString()};
   const hoverStep = ${hoverStep.toString()};
   const tableGutter = ${tableGutter.toString()};
+  const keySpan = ${keySpan.toString()};
+  const keyContext = ${keyContext.toString()};
+  const textPos = ${textPos.toString()};
 ${BODY}
 })();`;

@@ -158,11 +158,32 @@ async function mock(page: Page, lastAuthor = "bot:ops"): Promise<Server> {
         srv.comments.push(c);
         return json(c, 201);
       }
-      if (p === "/api/docs/comments/ask")
-        return json({ bot: (body.bot as string) || "ops", wake: 9, comments: [1, 2, 3, 4] }, 201);
+      if (p === "/api/docs/comments/ask") {
+        // Like the server: the threads a person spoke last on, each with
+        // its thread, what the bot has not answered marked NEW.
+        const waiting = srv.comments.filter((c) => {
+          if (c.state === "resolved") return false;
+          const rs = c.replies as { author: string }[];
+          const last = rs.map((r) => r.author.startsWith("bot:")).lastIndexOf(true);
+          return last < 0 || rs.slice(last + 1).length > 0;
+        });
+        const note = waiting
+          .map((c) => {
+            const rs = c.replies as { kind: string; author: string; body: string }[];
+            const last = rs.map((r) => r.author.startsWith("bot:")).lastIndexOf(true);
+            return [`#${c.id}: ${c.body}`, ...rs.map((r, i) => `  ${i > last ? "NEW " : ""}${r.author} ${r.kind}: ${r.body}`)].join("\n");
+          })
+          .join("\n\n");
+        return json({ bot: (body.bot as string) || "ops", wake: 9, comments: [1, 2, 3, 4], note }, 201);
+      }
       const m = p.match(/^\/api\/docs\/comments\/(\d+)\/(reply|resolve|reopen)$/);
       const c = m && srv.comments.find((x) => x.id === Number(m[1]));
       if (c && m) {
+        // A person's reply to a resolved comment reopens it.
+        if (m[2] === "reply" && c.state === "resolved") {
+          c.state = "open";
+          c.replies = [...c.replies, { id: 98, kind: "reopen", author: "owner", body: "", created_at: "2026-12-12T00:00:00Z" }];
+        }
         if (m[2] === "resolve") c.state = "resolved";
         if (m[2] === "reopen") c.state = "open";
         c.replies = [...c.replies, { id: 99, kind: m[2], author: "owner", body: body.body || body.note || "", created_at: "2026-12-12T00:00:00Z" }];
@@ -193,13 +214,13 @@ test("the rail lists comments by state, with where each is in this version", asy
   await expect(cards.nth(1)).toContainText("Original text changed");
   await expect(cards.nth(1).getByRole("link", { name: "version 11111111" })).toHaveAttribute(
     "href",
-    `/d/notes/plan.md?server=http%3A%2F%2Faxe.test&version=${V1}`,
+    `/d/notes/plan.md?server=http%3A%2F%2Faxe.test&version=${V1}&comment=2`,
   );
   // A stale comment opens the version it was left on.
-  await expect(cards.nth(2)).toContainText("Stale");
+  await expect(cards.nth(2)).toContainText("Outdated");
   await expect(cards.nth(2).getByRole("link", { name: "Section · Old section" })).toHaveAttribute(
     "href",
-    new RegExp(`version=${V1}$`),
+    new RegExp(`version=${V1}&comment=3$`),
   );
   await expect(cards.nth(3)).toContainText("General");
   await tabs.getByRole("tab", { name: "Resolved 1" }).click();
@@ -293,7 +314,7 @@ test("hover a line or heading, or select text, to comment; the box is just a tex
   await sel.getByRole("button", { name: "Comment" }).click();
   expect(srv.posts.at(-1)!.body).toMatchObject({
     kind: "line",
-    anchor: { quote: "select from", prefix: "A second paragraph to ", suffix: ", with some words." },
+    anchor: { quote: "select from", prefix: " the first cut on Monday. A second paragraph to ", suffix: ", with some words." },
   });
 
   // The general box at the end of the doc.
@@ -548,6 +569,33 @@ async function tableDoc(page: Page, path: string) {
 
 const cellComment = (id: number, path: string, quote: string) => ({ ...tableComment(path, quote), id, body: `On ${quote}` });
 
+for (const path of ["notes/repeated.md", "research/repeated.html"]) {
+  DOCS[path] = path.endsWith("html")
+    ? HTML_TABLE.replace("asset_id", "legacy_key").replace("loader</td>", "legacy_key</td>")
+    : MD_TABLE.replace("asset_id", "legacy_key") + "\n## Plain\n\n| Key | Value |\n| --- | --- |\n| legacy_key | loader.py:7 |\n";
+  test(`a repeated value stays in the second table after posting and reload (${path})`, async ({ page }) => {
+    const server = await mock(page);
+    server.comments = [];
+    await open(page, path);
+    const table = await tableDoc(page, path);
+    const cells = table.doc.locator("td", { hasText: "legacy_key" });
+    await cells.nth(1).hover();
+    await table.doc.getByRole("button", { name: "Comment on this cell" }).click();
+    const box = table.box("Comment on this cell");
+    await box.getByRole("textbox").fill("Keep this key");
+    await box.getByRole("button", { name: "Comment" }).click();
+    await expect(page.locator("[data-comment-id='10']")).toBeInViewport();
+    await page.mouse.move(0, 0);
+    await expect(cells.nth(1)).toHaveAttribute(table.mark, "");
+    await expect(cells.first()).not.toHaveAttribute(table.mark, "");
+    expect(server.posts[0].body.anchor).toMatchObject({ quote: "legacy_key", prefix: expect.stringContaining("Plain"), suffix: expect.stringContaining("loader.py:7") });
+    await page.reload();
+    await table.doc.getByRole("button", { name: "1 comment", exact: true }).click();
+    await expect(cells.nth(1)).toHaveAttribute(table.mark, "");
+    await expect(cells.first()).not.toHaveAttribute(table.mark, "");
+  });
+}
+
 for (const width of [1440, 390]) {
   for (const path of ["notes/table.md", "research/table.html"]) {
     test(`the gutter bubble comments on the hovered cell, not its row (${path}, ${width}px)`, async ({ page }) => {
@@ -642,3 +690,330 @@ for (const width of [1440, 390]) {
     });
   }
 }
+
+// Long docs: a comment box opened deep in the doc opens in place; the page
+// (and an HTML doc's frame) keeps its scroll position.
+const filler = (i: number) =>
+  `Paragraph ${i} of the long doc, with enough words to wrap onto a second line at phone width.`;
+const MD_LONG = [
+  "# Long",
+  "",
+  ...Array.from({ length: 40 }, (_, i) => [i % 10 === 0 ? `## Part ${i / 10 + 1}` : "", filler(i), ""]).flat(),
+  "| Field | Source |",
+  "| --- | --- |",
+  "| deep_id | deep.py:1 |",
+  "",
+  "The deep paragraph to comment on, far below the top.",
+  "",
+  ...Array.from({ length: 20 }, (_, i) => [filler(40 + i), ""]).flat(),
+].join("\n");
+const HTML_LONG =
+  "<!doctype html><html><body><h1>Long</h1>" +
+  Array.from({ length: 40 }, (_, i) => `${i % 10 === 0 ? `<h2>Part ${i / 10 + 1}</h2>` : ""}<p>${filler(i)}</p>`).join("") +
+  "<table><tr><th>Field</th><th>Source</th></tr><tr><td>deep_id</td><td>deep.py:1</td></tr></table>" +
+  "<p>The deep paragraph to comment on, far below the top.</p>" +
+  Array.from({ length: 20 }, (_, i) => `<p>${filler(40 + i)}</p>`).join("") +
+  "</body></html>";
+DOCS["notes/long.md"] = MD_LONG;
+DOCS["research/long.html"] = HTML_LONG;
+
+for (const width of [1440, 390]) {
+  for (const path of ["notes/long.md", "research/long.html"]) {
+    test(`opening a comment box keeps the scroll position (${path}, ${width}px)`, async ({ page }) => {
+      const srv = await mock(page);
+      srv.comments = [
+        base({
+          id: 30,
+          path,
+          anchor: { quote: "The deep paragraph to comment on", section: { id: "part-4", text: "Part 4" } },
+          body: "Deep thought",
+          placement: { status: "anchored", version: V2 },
+        }),
+      ];
+      await page.setViewportSize({ width, height: 800 });
+      await open(page, path);
+      const html = path.endsWith(".html");
+      const t = await tableDoc(page, path);
+      const deep = t.doc.locator(html ? "p" : "article p", { hasText: "The deep paragraph to comment on" });
+      await expect(deep).toBeVisible();
+      await expect(t.doc.getByRole("button", { name: "1 comment" })).toBeVisible();
+      // Bring the deep paragraph to the middle of the window (and of the
+      // frame for an HTML doc: the frame scrolls itself).
+      if (html) {
+        await page.locator(`iframe[title='Rendered ${path}']`).evaluate((f) => f.scrollIntoView({ block: "start" }));
+        await deep.evaluate((p) => p.scrollIntoView({ block: "center" }));
+      } else await deep.evaluate((p) => p.scrollIntoView({ block: "center" }));
+      const scroll = async () => ({
+        page: await page.evaluate(() => Math.round(scrollY)),
+        frame: html ? await t.ctx.evaluate(() => Math.round(scrollY)) : 0,
+      });
+      const before = await scroll();
+      expect(before.page + before.frame).toBeGreaterThan(400);
+      const expectInPlace = async (box: ReturnType<typeof t.box>) => {
+        await expect(box.getByRole("textbox")).toBeFocused();
+        // Give a late scroll (a focus, a resize) its chance.
+        await page.waitForTimeout(250);
+        expect(await scroll()).toEqual(before);
+        await expect(box).toBeInViewport();
+      };
+      const cancel = async (box: ReturnType<typeof t.box>) => {
+        await box.getByRole("button", { name: "Cancel" }).click();
+        await expect(box).toHaveCount(0);
+      };
+
+      // The block bubble.
+      await deep.hover();
+      await t.doc.getByRole("button", { name: "Comment on this line" }).click();
+      await expectInPlace(t.box("Comment on this line"));
+      await cancel(t.box("Comment on this line"));
+
+      // The table cell's gutter bubble.
+      const cell = t.doc.locator(t.rows).locator("td", { hasText: "deep.py:1" });
+      await cell.hover();
+      await t.doc.getByRole("button", { name: "Comment on this cell" }).click();
+      await expectInPlace(t.box("Comment on this cell"));
+      await cancel(t.box("Comment on this cell"));
+
+      // A selection.
+      await deep.evaluate((p) => {
+        const node = p.firstChild as Text;
+        const r = document.createRange();
+        r.setStart(node, node.data.indexOf("comment on"));
+        r.setEnd(node, node.data.indexOf("comment on") + "comment on".length);
+        getSelection()!.removeAllRanges();
+        getSelection()!.addRange(r);
+      });
+      const db = (await deep.boundingBox())!;
+      await page.mouse.move(db.x + 10, db.y + 4);
+      await page.mouse.up();
+      await t.doc.getByRole("button", { name: "Comment on the selection" }).click();
+      await expectInPlace(t.box("Comment on this line"));
+      await cancel(t.box("Comment on this line"));
+
+      // A reply in the rail, its card brought into view first.
+      const card = page.locator("[data-comment-id='30']");
+      await card.evaluate((el) => el.scrollIntoView({ block: "center" }));
+      const railBefore = await scroll();
+      await card.getByRole("button", { name: "Reply" }).click();
+      const reply = card.getByRole("form", { name: "Reply to comment 30" });
+      await expect(reply.getByRole("textbox")).toBeFocused();
+      await page.waitForTimeout(250);
+      expect(await scroll()).toEqual(railBefore);
+      await expect(reply).toBeInViewport();
+    });
+  }
+}
+
+// Comments across versions: a synthetic server with a doc's versions that
+// places each comment like the real one (its quote found: anchored, else
+// outdated), in the version asked for and, for an older one, in the latest.
+const VA = "a".repeat(40);
+const VB = "b".repeat(40);
+const KEPT = "The paragraph the comment is on, kept or removed in the next version.";
+const verDoc = (keep: boolean, extra: string) =>
+  [
+    "# Versions",
+    "",
+    "## Intro",
+    "",
+    extra,
+    "",
+    ...Array.from({ length: 30 }, (_, i) => [filler(i), ""]).flat(),
+    "## Detail",
+    "",
+    keep ? KEPT : "Something else entirely now.",
+    "",
+    ...Array.from({ length: 10 }, (_, i) => [filler(30 + i), ""]).flat(),
+  ].join("\n");
+
+async function versionedMock(page: Page, keep: boolean) {
+  const v1 = verDoc(true, "The first version.");
+  const versions: { version: string; content: string }[] = [{ version: VA, content: v1 }];
+  const comments: Comment[] = [];
+  const posts: { path: string; body: Record<string, unknown> }[] = [];
+  const contentOf = (v: string) => versions.find((x) => x.version === v)!.content;
+  const latest = () => versions[0].version;
+  const placeIn = (c: Comment, v: string) => {
+    const q = (c.anchor as { quote?: string }).quote || "";
+    return { status: contentOf(v).includes(q) ? "anchored" : "stale", version: v };
+  };
+  await page.route("http://axe.test/**", async (route: Route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    if (req.method() === "OPTIONS") return route.fulfill({ status: 204, headers: cors });
+    const json = (body: unknown, status = 200) => route.fulfill({ status, json: body, headers: cors });
+    const p = url.pathname;
+    const path = url.searchParams.get("path") || "";
+    const asked = url.searchParams.get("version") || latest();
+    if (p === "/api/session") return json({ read: true, expires_at: "2099-01-01T00:00:00Z" });
+    if (p === "/api/docs/file") return json({ path, version: asked, kind: "doc", content: contentOf(asked) });
+    if (p === "/api/docs/log")
+      return json(
+        versions.map((v, i) => ({ version: v.version, at: `2026-12-1${3 - i}T09:00:00Z`, author: "bot:ops", message: "v" })),
+      );
+    if (p === "/api/docs") return json([{ path, size: 1, version: latest(), updated_at: "2026-12-13T09:00:00Z" }]);
+    if (p === "/api/docs/attachments") return json([]);
+    if (p === "/api/docs/comments" && req.method() === "GET") {
+      const old = asked !== latest();
+      return json({
+        path,
+        version: asked,
+        latest: old ? latest() : null,
+        comments: comments.map((c) => ({
+          ...c,
+          placement: placeIn(c, asked),
+          ...(old ? { latest: placeIn(c, latest()) } : {}),
+        })),
+      });
+    }
+    if (p === "/api/docs/comments" && req.method() === "POST") {
+      const body = req.postDataJSON() as Record<string, unknown>;
+      posts.push({ path: p, body });
+      const c = base({
+        id: 40 + comments.length,
+        path,
+        version: body.version as string,
+        kind: body.kind as string,
+        anchor: body.anchor as object,
+        body: body.body as string,
+      });
+      c.path = body.path as string;
+      comments.push(c);
+      return json(c, 201);
+    }
+    return json({ error: "not found" }, 404);
+  });
+  return {
+    comments,
+    posts,
+    publish: () => versions.unshift({ version: VB, content: verDoc(keep, "A new first paragraph moves everything down.") }),
+  };
+}
+
+const at = (page: Page, version?: string, comment?: number) => {
+  const q = new URLSearchParams({ server: "http://axe.test" });
+  if (version) q.set("version", version);
+  if (comment) q.set("comment", String(comment));
+  return page.goto(`/d/notes/ver.md?${q}`);
+};
+
+for (const keep of [true, false]) {
+  test(`a comment on v1 follows the doc to v2 (paragraph ${keep ? "kept" : "removed"})`, async ({ page }) => {
+    const srv = await versionedMock(page, keep);
+    await page.setViewportSize({ width: 1440, height: 800 });
+    // Comment on v1, the only version.
+    await at(page);
+    const para = page.locator("article p", { hasText: KEPT });
+    await para.scrollIntoViewIfNeeded();
+    await para.hover();
+    await page.getByRole("button", { name: "Comment on this line" }).click();
+    const box = page.getByRole("form", { name: "Comment on this line" });
+    await box.getByRole("textbox").fill("Is this still true?");
+    await box.getByRole("button", { name: "Comment" }).click();
+    await expect(box).toHaveCount(0);
+    expect(srv.posts[0].body).toMatchObject({ version: VA, anchor: { quote: KEPT } });
+    const id = srv.comments[0].id;
+
+    // v2 is published; the latest page shows the v1 comment.
+    srv.publish();
+    await at(page);
+    await expect(page.locator("article p", { hasText: "A new first paragraph" })).toBeVisible();
+    const card = page.locator(`[data-comment-id='${id}']`);
+    await expect(card).toContainText("Is this still true?");
+    await expect(card.locator("blockquote")).toHaveText(KEPT);
+    if (keep) {
+      // Anchored on v2: its count beside the paragraph, its quote marked.
+      await expect(card).not.toContainText("Outdated");
+      await expect(page.getByRole("button", { name: "1 comment" })).toBeVisible();
+      const marker = (await page.getByRole("button", { name: "1 comment" }).boundingBox())!;
+      expect(Math.abs(marker.y - (await para.boundingBox())!.y)).toBeLessThan(4);
+    } else {
+      // Outdated on v2: no count, and a link to v1 scrolled to it.
+      await expect(card).toContainText("Outdated");
+      await expect(card).toContainText("not in this version");
+      await expect(page.getByRole("button", { name: /^\d+ comments?$/ })).toHaveCount(0);
+      const link = card.getByRole("link", { name: `version ${VA.slice(0, 8)}` });
+      await expect(link).toHaveAttribute("href", new RegExp(`version=${VA}&comment=${id}$`));
+      await link.click();
+      await expect(page).toHaveURL(new RegExp(`version=${VA}&comment=${id}$`));
+      await expect(page.getByRole("note", { name: "Older version" })).toBeVisible();
+      await expect(para).toBeInViewport();
+      await expect(page.locator(`[data-comment-id='${id}']`)).toHaveClass(/selected/);
+    }
+
+    // From the v1 page, the comment links to the latest version (or says
+    // it is outdated there).
+    await at(page, VA);
+    await expect(page.getByRole("note", { name: "Older version" })).toBeVisible();
+    const old = page.locator(`[data-comment-id='${id}']`);
+    if (keep) {
+      const latest = old.getByRole("link", { name: "Show in the latest version" });
+      await expect(latest).toHaveAttribute("href", `/d/notes/ver.md?server=http%3A%2F%2Faxe.test&comment=${id}`);
+      await latest.click();
+      await expect(page).toHaveURL(new RegExp(`comment=${id}$`));
+      await expect(page.getByRole("note", { name: "Older version" })).toHaveCount(0);
+      await expect(page.locator("article p", { hasText: "A new first paragraph" })).toBeAttached();
+      await expect(para).toBeInViewport();
+      await expect(page.locator(`[data-comment-id='${id}']`)).toHaveClass(/selected/);
+    } else {
+      await expect(old).toContainText("Outdated in the latest version");
+      await expect(old.getByRole("link", { name: /latest/ })).toHaveCount(0);
+    }
+  });
+}
+
+test("a reply on a thread the bot handled enables Ask bot, and the hand-off carries it", async ({ page }) => {
+  const srv = await mock(page);
+  // Comment 5: the bot answered and resolved it. Comment 6: the bot
+  // answered, still open.
+  srv.comments = [
+    srv.comments[4],
+    base({
+      id: 6,
+      kind: "section",
+      anchor: { section: { id: "plan", text: "Plan" } },
+      body: "Who tests?",
+      replies: [{ id: 3, kind: "reply", author: "bot:ops", body: "QA does.", created_at: "2026-12-11T11:00:00Z" }],
+      placement: { status: "anchored", version: V2, section: { id: "plan", text: "Plan" } },
+    }),
+  ];
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page);
+  // Nothing waits for the bot: both have its answer.
+  const ask = page.getByRole("button", { name: /^Ask bot to handle/ });
+  await expect(ask).toHaveText("Ask bot to handle (0)");
+  await expect(ask).toBeDisabled();
+  // A reply on the open thread the bot answered.
+  const open6 = page.locator("[data-comment-id='6']");
+  await open6.getByRole("button", { name: "Reply" }).click();
+  await open6.getByRole("textbox").fill("Which QA team?");
+  await open6.getByRole("button", { name: "Reply" }).click();
+  await expect(open6).toContainText("Which QA team?");
+  await expect(ask).toHaveText("Ask bot to handle (1)");
+  await expect(ask).toBeEnabled();
+  // A reply on the thread the bot resolved reopens it.
+  const rail = page.getByRole("region", { name: "Comments" });
+  await rail.getByRole("tab", { name: "Resolved 1" }).click();
+  const done5 = page.locator("[data-comment-id='5']");
+  await done5.getByRole("button", { name: "Reply" }).click();
+  await done5.getByRole("textbox").fill("Two is not enough.");
+  await done5.getByRole("button", { name: "Reply" }).click();
+  await expect(ask).toHaveText("Ask bot to handle (2)");
+  await rail.getByRole("tab", { name: "Open 2" }).click();
+  await expect(page.locator("[data-comment-id='5']")).toContainText("owner reopened");
+  await expect(page.locator("[data-comment-id='5']").getByRole("button", { name: "Resolve" })).toBeVisible();
+  // The hand-off names both, with the new replies in their threads.
+  await ask.click();
+  await expect(page.getByRole("status")).toHaveText(/^Asked ops/);
+  expect(srv.posts.map((p) => p.path)).toEqual([
+    "/api/docs/comments/6/reply",
+    "/api/docs/comments/5/reply",
+    "/api/docs/comments/ask",
+  ]);
+  await page.getByText("What the bot was sent").click();
+  const sent = page.locator("details pre");
+  await expect(sent).toContainText("#6: Who tests?");
+  await expect(sent).toContainText("bot:ops reply: QA does.");
+  await expect(sent).toContainText("NEW owner reply: Which QA team?");
+  await expect(sent).toContainText("NEW owner reply: Two is not enough.");
+});

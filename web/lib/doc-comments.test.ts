@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   bubbleAt,
   bubbleCell,
+  botCount,
   bubbleRow,
   commentKey,
   defaultBot,
@@ -11,6 +12,7 @@ import {
   inTab,
   keyIndex,
   lineAnchor,
+  needsBot,
   openCount,
   sectionAt,
   tableGutter,
@@ -98,13 +100,56 @@ describe("doc comment anchoring", () => {
 
   it("says where a comment is: moved, changed, stale, general", () => {
     const moved = comment({ placement: { status: "anchored", version: "v2", section: { id: "risks", text: "Risks" } } });
-    expect(whereOf(moved)).toEqual({ label: "Line", section: "Risks", changed: false, stale: false });
+    expect(whereOf(moved)).toEqual({ label: "Line", section: "Risks", changed: false, stale: false, latest: null });
     const changed = comment({ placement: { status: "changed", version: "v2", section: { id: "plan", text: "Plan" } } });
     expect(whereOf(changed)).toMatchObject({ section: "Plan", changed: true, stale: false });
     const stale = comment({ kind: "section", state: "stale", placement: { status: "stale", version: "v3" } });
     expect(whereOf(stale)).toMatchObject({ label: "Section", section: "Plan", stale: true });
     const general = comment({ kind: "general", anchor: {}, placement: { status: "anchored", version: "v3" } });
-    expect(whereOf(general)).toEqual({ label: "General", section: undefined, changed: false, stale: false });
+    expect(whereOf(general)).toEqual({ label: "General", section: undefined, changed: false, stale: false, latest: null });
+  });
+
+  it("says where a comment on an older version's page is in the latest", () => {
+    const at = (status: "anchored" | "changed" | "stale") => ({ status, version: "v9" });
+    expect(whereOf(comment({ latest: at("anchored") })).latest).toBe("anchored");
+    expect(whereOf(comment({ latest: at("changed") })).latest).toBe("changed");
+    expect(whereOf(comment({ latest: at("stale") })).latest).toBe("outdated");
+    expect(whereOf(comment({ kind: "general", anchor: {}, latest: at("anchored") })).latest).toBe("anchored");
+    // Outdated in the shown version, found in the latest.
+    expect(whereOf(comment({ placement: { status: "stale", version: "v1" }, latest: at("anchored") }))).toMatchObject({
+      stale: true,
+      latest: "anchored",
+    });
+  });
+
+  it("counts what waits for a bot: a person spoke last on an open thread", () => {
+    const r = (kind: string, author: string, id = 1) => ({ id, kind, author, body: "", created_at: "2026-12-13T00:00:00Z" });
+    // A new comment.
+    expect(needsBot(comment({}))).toBe(true);
+    // The bot answered (or resolved it).
+    expect(needsBot(comment({ replies: [r("reply", "bot:ops")] }))).toBe(false);
+    expect(needsBot(comment({ state: "resolved", replies: [r("reply", "bot:ops"), r("resolve", "bot:ops")] }))).toBe(false);
+    // A person's reply after the bot's answer: new again.
+    expect(needsBot(comment({ replies: [r("reply", "bot:ops"), r("reply", "owner")] }))).toBe(true);
+    // A thread the bot resolved, reopened by a reply (the server reopens).
+    expect(
+      needsBot(comment({ replies: [r("reply", "bot:ops"), r("resolve", "bot:ops"), r("reopen", "owner"), r("reply", "owner")] })),
+    ).toBe(true);
+    // Reopened without a word.
+    expect(needsBot(comment({ replies: [r("resolve", "bot:ops"), r("reopen", "owner")] }))).toBe(true);
+    // Resolved by a person: nothing to do.
+    expect(needsBot(comment({ state: "resolved", replies: [r("resolve", "owner")] }))).toBe(false);
+    // The server's own notes change nothing.
+    expect(needsBot(comment({ state: "stale", replies: [r("reply", "bot:ops"), r("stale", "axe")] }))).toBe(false);
+    expect(needsBot(comment({ state: "stale", replies: [r("stale", "axe")] }))).toBe(true);
+    const cs = [
+      comment({}),
+      comment({ id: 2, replies: [r("reply", "bot:ops")] }),
+      comment({ id: 3, replies: [r("reply", "bot:ops"), r("reply", "owner")] }),
+      comment({ id: 4, state: "resolved" }),
+    ];
+    expect(botCount(cs)).toBe(2);
+    expect(openCount(cs)).toBe(3);
   });
 
   it("sorts comments into the rail's tabs and counts the open ones", () => {

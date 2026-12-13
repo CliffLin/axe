@@ -43,8 +43,17 @@ export type DocComment = {
   updated_at: string;
   replies: CommentReply[];
   placement?: CommentPlacement;
+  // Its place in the doc's latest version, when the list is placed in an
+  // older one.
+  latest?: CommentPlacement;
 };
-export type CommentList = { path: string; version: string | null; comments: DocComment[] };
+// `latest`: the doc's latest version when the list is placed in an older one.
+export type CommentList = {
+  path: string;
+  version: string | null;
+  latest?: string | null;
+  comments: DocComment[];
+};
 
 // A new comment's anchor, from the page or the frame.
 export type Draft = { kind: CommentKind; anchor: CommentAnchor };
@@ -70,15 +79,33 @@ export function commentKey(s: string): string {
 }
 
 // Where `quote` best sits in `text` (all in key form): of every exact
-// occurrence, the one whose surroundings share the most with `prefix` and
-// `suffix`; -1 when it is not there.
-export function findQuote(text: string, quote: string, prefix: string, suffix: string): number {
+// occurrence, one inside the first of the `prefer` spans ([start, end) in
+// `text`: the comment's own block, then its section) that has one, and of
+// those the one whose surroundings share the most with `prefix` and
+// `suffix`; -1 when it is not there. As the server's `find_quote`: a value
+// repeated in several cells (or a short quote) stays where it was left.
+export function findQuote(
+  text: string,
+  quote: string,
+  prefix: string,
+  suffix: string,
+  prefer: ([number, number] | null | undefined)[] = [],
+): number {
   if (!quote) return -1;
   const pre = prefix.trimEnd();
   const suf = suffix.trimStart();
   let best = -1;
   let bestScore = -1;
   for (let at = text.indexOf(quote); at >= 0; at = text.indexOf(quote, at + 1)) {
+    // A preferred span outranks any context: 1e6 more per rank.
+    let rank = 0;
+    for (let i = 0; i < prefer.length; i++) {
+      const span = prefer[i];
+      if (span && at >= span[0] && at + quote.length <= span[1]) {
+        rank = (prefer.length - i) * 1e6;
+        break;
+      }
+    }
     const before = text.slice(0, at).trimEnd();
     const after = text.slice(at + quote.length).trimStart();
     let score = 0;
@@ -90,9 +117,9 @@ export function findQuote(text: string, quote: string, prefix: string, suffix: s
       score++;
     let s2 = 0;
     while (s2 < after.length && s2 < suf.length && after[s2] === suf[s2]) s2++;
-    if (score + s2 > bestScore) {
+    if (rank + score + s2 > bestScore) {
       best = at;
-      bestScore = score + s2;
+      bestScore = rank + score + s2;
     }
   }
   return best;
@@ -132,6 +159,68 @@ export function keyIndex(
     }
   });
   return { key, map };
+}
+
+// The span of `key` (keyIndex's) that pieces `from`..`to` (inclusive)
+// cover, [start, end); null when none of them has a key character. For a
+// comment's block or section among a doc's text nodes. Self-contained (the
+// frame runs it too).
+export function keySpan(map: [number, number][], from: number, to: number): [number, number] | null {
+  let start = -1;
+  let end = -1;
+  for (let i = 0; i < map.length; i++) {
+    const p = map[i][0];
+    if (p < from) continue;
+    if (p > to) break;
+    if (start < 0) start = i;
+    end = i + 1;
+  }
+  return start < 0 ? null : [start, end];
+}
+
+// The context either side of a quote in the whole doc's key text (`key`,
+// keyIndex's), the quote being the key characters from piece/offset
+// `start` to `end` (exclusive): up to `n` key characters before and after,
+// across blocks, so a cell's comment keeps its neighbouring cells (a whole
+// block's own text has none around it). Self-contained (the frame runs it
+// too).
+export function keyContext(
+  key: string,
+  map: [number, number][],
+  start: [number, number],
+  end: [number, number],
+  n = 48,
+): { prefix: string; suffix: string } {
+  const after = (m: [number, number], at: [number, number]) => m[0] > at[0] || (m[0] === at[0] && m[1] >= at[1]);
+  let a = map.length;
+  for (let i = 0; i < map.length; i++)
+    if (after(map[i], start)) {
+      a = i;
+      break;
+    }
+  let b = map.length;
+  for (let i = a; i < map.length; i++)
+    if (after(map[i], end)) {
+      b = i;
+      break;
+    }
+  return { prefix: key.slice(Math.max(0, a - n), a), suffix: key.slice(b, b + n) };
+}
+
+// A DOM boundary point (`container`, `offset`) as a position among a
+// doc's text `nodes` (keyIndex's pieces): [piece, offset in it]; a point
+// between elements is the start of the next text node. Self-contained (the
+// frame runs it too).
+export function textPos(nodes: Node[], container: Node, offset: number): [number, number] {
+  if (container.nodeType === 3) {
+    const i = nodes.indexOf(container);
+    if (i >= 0) return [i, offset];
+  }
+  const r = document.createRange();
+  r.setStart(container, offset);
+  r.collapse(true);
+  for (let i = 0; i < nodes.length; i++) if (r.comparePoint(nodes[i], 0) >= 0) return [i, 0];
+  return [nodes.length, 0];
 }
 
 // The context kept around a quote (characters each side) and the longest
@@ -240,6 +329,26 @@ export function inTab(c: DocComment, tab: CommentTab) {
 }
 export const openCount = (cs: DocComment[]) => cs.filter((c) => c.state !== "resolved").length;
 
+export const isBot = (author: string) => author.startsWith("bot:");
+
+// Whether a comment waits for a bot, as the server's
+// `doc_comment::needs_bot`: not resolved, and a person spoke last in its
+// thread. A person's comment, reply or reopen is something to handle until
+// a bot answers after it (a reply, a resolve); the server's own stale and
+// "found again" notes count neither way. (A person's reply to a resolved
+// comment reopens it, on the server.)
+export function needsBot(c: DocComment): boolean {
+  if (c.state === "resolved") return false;
+  let person = !isBot(c.author);
+  for (const r of c.replies) {
+    if (isBot(r.author)) person = false;
+    else if (r.author !== "axe" && (r.kind === "reply" || r.kind === "reopen")) person = true;
+  }
+  return person;
+}
+// What "Ask bot to handle (N)" counts.
+export const botCount = (cs: DocComment[]) => cs.filter(needsBot).length;
+
 // What the rail says about where a comment is in the shown version.
 export type Where = {
   // "Line", "Section" or "General", and the section's heading when known.
@@ -247,8 +356,12 @@ export type Where = {
   section?: string;
   // The quote is gone but its section survives.
   changed: boolean;
-  // Neither is in the shown version: it opens the version it was left on.
+  // Neither is in the shown version ("outdated" here): it opens the
+  // version it was left on.
   stale: boolean;
+  // On an older version's page: where it is in the latest version, null
+  // when the page is the latest. "outdated" when it is not there.
+  latest: "anchored" | "changed" | "outdated" | null;
 };
 export function whereOf(c: DocComment): Where {
   const p = c.placement;
@@ -260,6 +373,13 @@ export function whereOf(c: DocComment): Where {
     section: c.kind === "general" ? undefined : section,
     changed: status === "changed",
     stale: c.kind !== "general" && (status === "stale" || (!p && c.state === "stale")),
+    latest: !c.latest
+      ? null
+      : c.kind !== "general" && c.latest.status === "stale"
+        ? "outdated"
+        : c.latest.status === "changed"
+          ? "changed"
+          : "anchored",
   };
 }
 

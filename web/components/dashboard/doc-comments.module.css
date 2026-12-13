@@ -229,6 +229,20 @@
 .other {
   font-size: var(--text-caption);
 }
+/* The hand-off a bot was sent, folded. */
+.sent {
+  width: 100%;
+  font-size: var(--text-caption);
+  line-height: var(--lh-caption);
+  color: var(--text-secondary);
+}
+.sent pre {
+  max-height: 16rem;
+  margin: var(--space-half) 0 0;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .picker {
   display: flex;
   flex-wrap: wrap;

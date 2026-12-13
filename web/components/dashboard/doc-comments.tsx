@@ -18,6 +18,7 @@ import {
   COMMENT_TABS,
   bubbleAt,
   bubbleCell,
+  botCount,
   bubbleRow,
   commentKey,
   defaultBot,
@@ -25,11 +26,14 @@ import {
   findSection,
   hoverStep,
   inTab,
+  keyContext,
   keyIndex,
+  keySpan,
   lineAnchor,
-  openCount,
   tableGutter,
+  textPos,
   whereOf,
+  type CommentAnchor,
   type CommentList,
   type CommentTab,
   type DocComment,
@@ -63,7 +67,7 @@ export type Comments = {
 
 // A doc's comments, placed in `version` (the shown one; default current),
 // reloaded after each write.
-export function useComments(base: string, path: string, version: string | null): Comments {
+export function useComments(base: string, path: string, version: string | null, select: (ids: number[]) => void): Comments {
   const [data, setData] = useState<CommentList | null>(null);
   const [error, setError] = useState("");
   const [tick, setTick] = useState(0);
@@ -85,16 +89,19 @@ export function useComments(base: string, path: string, version: string | null):
   }, [base, path, version, tick]);
   const create = useCallback(
     async (draft: Draft, body: string) => {
-      await portalWrite(base, "POST", "/api/docs/comments", {
+      const made = await portalWrite<DocComment>(base, "POST", "/api/docs/comments", {
         path,
         version,
         kind: draft.kind,
         anchor: draft.anchor,
         body,
       });
+      const local = made.placement?.version === version ? made : { ...made, placement: undefined, latest: made.placement };
+      setData((prev) => ({ path, version, comments: [...(prev?.comments ?? []), local] }));
+      select([made.id]);
       reload();
     },
-    [base, path, version, reload],
+    [base, path, version, reload, select],
   );
   const act = useCallback(
     async (id: number, verb: "reply" | "resolve" | "reopen", text: string) => {
@@ -117,7 +124,7 @@ export function CommentRail({
   selected: selection,
   onSelect,
   onHover,
-  oldHref,
+  versionHref,
 }: {
   comments: Comments;
   // The selected comments (a count in the doc selects all of its own); the
@@ -127,8 +134,9 @@ export function CommentRail({
   onSelect: (c: DocComment) => void;
   // The comment under the pointer (its cell is highlighted in the doc).
   onHover?: (id: number | null) => void;
-  // The page for the version a comment was left on.
-  oldHref: (version: string) => string;
+  // The page for a version (null: the latest), scrolled to comment
+  // `comment` when given.
+  versionHref: VersionHref;
 }) {
   const [tab, setTab] = useState<CommentTab>("Open");
   const list = comments.list;
@@ -188,7 +196,7 @@ export function CommentRail({
               onSelect={() => onSelect(c)}
               onHover={onHover}
               act={comments.act}
-              oldHref={oldHref}
+              versionHref={versionHref}
             />
           ))}
         </ol>
@@ -197,7 +205,10 @@ export function CommentRail({
   );
 }
 
-const STATE_LABEL = { open: "Open", resolved: "Resolved", stale: "Stale" } as const;
+export type VersionHref = (version: string | null, comment?: number) => string;
+
+// A comment whose place is gone from the shown version is "outdated" here.
+const STATE_LABEL = { open: "Open", resolved: "Resolved", stale: "Outdated" } as const;
 
 function CommentCard({
   c,
@@ -205,19 +216,21 @@ function CommentCard({
   onSelect,
   onHover,
   act,
-  oldHref,
+  versionHref,
 }: {
   c: DocComment;
   selected: boolean;
   onSelect: () => void;
   onHover?: (id: number | null) => void;
   act: Comments["act"];
-  oldHref: (version: string) => string;
+  versionHref: VersionHref;
 }) {
   const where = whereOf(c);
   const [replying, setReplying] = useState(false);
   const state = where.stale && c.state === "open" ? "stale" : c.state;
   const place = `${where.label}${where.section ? ` · ${where.section}` : ""}`;
+  // The version it was written on, scrolled to it.
+  const own = versionHref(c.version, c.id);
   return (
     <li
       className={cx(styles.card, selected && styles.selected)}
@@ -228,7 +241,7 @@ function CommentCard({
       <div className={styles.where}>
         {where.stale ? (
           // Its place is gone here: it opens the version it was left on.
-          <a href={oldHref(c.version)} className={styles.whereLink} title="Open the version it was left on">
+          <a href={own} className={styles.whereLink} title="Open the version it was written on">
             {place}
           </a>
         ) : c.kind === "general" ? (
@@ -243,13 +256,25 @@ function CommentCard({
       {where.changed && (
         <p className={styles.changed}>
           Original text changed ·{" "}
-          <a href={oldHref(c.version)}>version {c.version.slice(0, 8)}</a>
+          <a href={own}>version {c.version.slice(0, 8)}</a>
         </p>
       )}
       {where.stale && (
         <p className={styles.changed}>
-          Not in this version ·{" "}
-          <a href={oldHref(c.version)}>version {c.version.slice(0, 8)}</a>
+          Outdated: not in this version · written on{" "}
+          <a href={own}>version {c.version.slice(0, 8)}</a>
+        </p>
+      )}
+      {where.latest && (
+        // An older version's page: the comment in the latest version.
+        <p className={styles.changed}>
+          {where.latest === "outdated" ? (
+            "Outdated in the latest version"
+          ) : (
+            <a href={versionHref(null, c.id)}>
+              {where.latest === "changed" ? "Latest version (text changed)" : "Show in the latest version"}
+            </a>
+          )}
         </p>
       )}
       {c.anchor.quote && <blockquote className={styles.quote}>{c.anchor.quote}</blockquote>}
@@ -357,6 +382,14 @@ export function Composer({
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const area = useRef<HTMLTextAreaElement>(null);
+  // A box opened from the doc takes the keyboard at once, where it opened:
+  // not with autoFocus, which focuses (and scrolls to) the box before the
+  // overlay has placed it (at the top of the doc until then), but after
+  // the commit, without scrolling.
+  useEffect(() => {
+    if (autoFocus) area.current?.focus({ preventScroll: true });
+  }, [autoFocus]);
   const send = async () => {
     if (!text.trim() || busy) return;
     setBusy(true);
@@ -386,8 +419,7 @@ export function Composer({
         aria-label={label}
         placeholder={placeholder}
         value={text}
-        // A box opened from the doc takes the keyboard at once.
-        autoFocus={autoFocus}
+        ref={area}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void send();
@@ -437,13 +469,18 @@ export function AskBot({
   comments: Comments;
   lastAuthor?: string;
 }) {
-  const n = openCount(comments.list || []);
+  // What waits for a bot (needsBot): a new comment, or a person's reply
+  // or reopen on an open thread, the bot's own answers aside.
+  const n = botCount(comments.list || []);
   const fallback = defaultBot(lastAuthor);
   const [picking, setPicking] = useState(false);
   const [bots, setBots] = useState<string[] | null>(null);
   const [bot, setBot] = useState("");
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState("");
+  // The hand-off the bot was sent: each comment with its thread, what is
+  // new since the bot last answered marked.
+  const [sent, setSent] = useState("");
   const [error, setError] = useState("");
   useEffect(() => {
     if (!picking || bots) return;
@@ -459,14 +496,16 @@ export function AskBot({
     setBusy(true);
     setError("");
     setDone("");
+    setSent("");
     try {
-      const r = await portalWrite<{ bot: string; comments: number[] }>(
+      const r = await portalWrite<{ bot: string; comments: number[]; note?: string }>(
         base,
         "POST",
         "/api/docs/comments/ask",
         name ? { path, bot: name } : { path },
       );
       setDone(`Asked ${r.bot} to handle ${r.comments.length}.`);
+      setSent(r.note || "");
       setPicking(false);
     } catch (e) {
       setError(errorText(e));
@@ -479,7 +518,13 @@ export function AskBot({
       <Button
         variant="primary"
         disabled={n === 0 || busy}
-        title={fallback ? `Wake ${fallback}, which last wrote this doc` : "Pick a bot to wake"}
+        title={
+          n === 0
+            ? "Nothing waits for a bot: a new comment or reply does"
+            : fallback
+              ? `Wake ${fallback}, which last wrote this doc`
+              : "Pick a bot to wake"
+        }
         onClick={() => (fallback ? ask(null) : setPicking((p) => !p))}
       >
         Ask bot to handle ({n})
@@ -514,6 +559,12 @@ export function AskBot({
         <span className={styles.done} role="status">
           {done}
         </span>
+      )}
+      {sent && (
+        <details className={styles.sent}>
+          <summary>What the bot was sent</summary>
+          <pre>{sent}</pre>
+        </details>
       )}
       {error && <span className={styles.error}>{error}</span>}
     </div>
@@ -573,10 +624,36 @@ function textIndex(root: HTMLElement) {
   return { nodes, ...keyIndex(nodes.map((n) => n.data), breaks) };
 }
 
+// Where a comment's quote is looked for first (findQuote's `prefer`): its
+// own block, in the version it was left on (block indexes move in another
+// version), then its section.
+function preferSpans(root: HTMLElement, c: DocComment, idx: ReturnType<typeof textIndex>, heads: Heading[]) {
+  const span = (from: [number, number], to: [number, number]) => keySpan(idx.map, from[0], to[0] - (to[1] ? 0 : 1));
+  const spans: ([number, number] | null)[] = [];
+  const same = (c.placement?.version ?? c.version) === c.version;
+  const b = same && typeof c.anchor.block === "number" ? root.querySelectorAll(BLOCKS)[c.anchor.block] : null;
+  spans.push(b ? span(textPos(idx.nodes, b, 0), textPos(idx.nodes, b, b.childNodes.length)) : null);
+  const h = findSection(heads, c.anchor.section);
+  const next = h && heads[heads.indexOf(h) + 1];
+  spans.push(h ? span(textPos(idx.nodes, h.el, 0), next ? textPos(idx.nodes, next.el, 0) : [idx.nodes.length, 0]) : null);
+  return spans;
+}
+
 // The DOM range of a comment's quote in `root`, if it is there.
-function quoteRange(root: HTMLElement, c: DocComment, idx: ReturnType<typeof textIndex>) {
+function quoteRange(
+  root: HTMLElement,
+  c: DocComment,
+  idx: ReturnType<typeof textIndex>,
+  heads: Heading[],
+) {
   const q = commentKey(c.anchor.quote || "");
-  const at = findQuote(idx.key, q, commentKey(c.anchor.prefix || ""), commentKey(c.anchor.suffix || ""));
+  const at = findQuote(
+    idx.key,
+    q,
+    commentKey(c.anchor.prefix || ""),
+    commentKey(c.anchor.suffix || ""),
+    preferSpans(root, c, idx, heads),
+  );
   if (at < 0 || !q) return null;
   const [sp, so] = idx.map[at];
   const [ep, eo] = idx.map[at + q.length - 1];
@@ -587,7 +664,9 @@ function quoteRange(root: HTMLElement, c: DocComment, idx: ReturnType<typeof tex
 }
 
 // Where each comment is on screen: its quote's range and block, or its
-// heading. Stale and general comments have no place.
+// heading. Stale and general comments have no place. Resolved ones are
+// placed too (a link to one, or a pick in the rail, scrolls to it) but get
+// no count or mark.
 type Spot = { ids: number[]; el: HTMLElement };
 function placeAll(root: HTMLElement, list: DocComment[]) {
   const idx = textIndex(root);
@@ -599,7 +678,7 @@ function placeAll(root: HTMLElement, list: DocComment[]) {
     const status = c.placement?.status ?? "anchored";
     if (status === "stale") continue;
     if (c.kind === "line" && status === "anchored") {
-      const r = quoteRange(root, c, idx);
+      const r = quoteRange(root, c, idx, heads);
       const b = r && blockOf(r.startContainer, root);
       if (r && b) {
         ranges.set(c.id, r);
@@ -625,6 +704,16 @@ function highlight(ranges: Range[], focus: Range | null) {
 }
 
 type Open = { draft: Draft; quote?: string; el: HTMLElement; label: string };
+
+// A line anchor's context from the whole doc around the quote (from DOM
+// point `start` to `end`), not just its block: a whole cell or paragraph
+// has none in its own block, and a value repeated in several cells needs
+// its neighbours to be told apart.
+function withContext(root: HTMLElement, anchor: CommentAnchor, start: [Node, number], end: [Node, number]) {
+  const idx = textIndex(root);
+  const ctx = keyContext(idx.key, idx.map, textPos(idx.nodes, ...start), textPos(idx.nodes, ...end));
+  return { ...anchor, ...ctx };
+}
 
 // The hover bubble's (and its box's) name: what it comments on.
 function labelFor(block: HTMLElement) {
@@ -701,10 +790,12 @@ export function MarkdownComments({
   useLayoutEffect(() => {
     const r = root.current;
     if (!r || !list) return;
-    const { ranges, els } = placeAll(r, list.filter((c) => c.state !== "resolved"));
+    const { ranges, els } = placeAll(r, list);
+    const done = new Set(list.filter((c) => c.state === "resolved").map((c) => c.id));
     // One count per block, and per table row.
     const byEl = new Map<HTMLElement, number[]>();
     els.forEach((block, id) => {
+      if (done.has(id)) return;
       const el = bubbleRow(block) as HTMLElement;
       byEl.set(el, [...(byEl.get(el) || []), id]);
     });
@@ -719,8 +810,12 @@ export function MarkdownComments({
   }, []);
   const first = selected[0] ?? null;
   useEffect(() => {
-    highlight(Array.from(spots.ranges.values()), (first !== null && spots.ranges.get(first)) || null);
-  }, [spots, first]);
+    const open = Array.from(spots.ranges).filter(([id]) => !list?.some((c) => c.id === id && c.state === "resolved"));
+    highlight(
+      open.map(([, r]) => r),
+      (first !== null && spots.ranges.get(first)) || null,
+    );
+  }, [spots, first, list]);
   // The cells the bubble, the box, the selected comments and the rail's
   // hovered comment are for.
   useEffect(() => {
@@ -736,14 +831,17 @@ export function MarkdownComments({
   const lastX = useRef(0);
   useEffect(() => () => clearTimeout(hold.current), []);
   useEffect(() => () => highlight([], null), []);
-  // A comment picked in the rail scrolls into view in the doc.
+  // A comment picked in the rail (or linked to) scrolls into view in the
+  // doc: once per pick, as soon as it is placed (a link's comment is picked
+  // before the doc has placed the list).
+  const scrolled = useRef(0);
   useEffect(() => {
-    if (first === null || !focus) return;
+    if (first === null || !focus || scrolled.current === focus) return;
     const el = spots.els.get(first);
-    el?.scrollIntoView({ block: "center", behavior: scrollBehavior() });
-    // Only on a pick, not on every placement.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focus]);
+    if (!el) return;
+    scrolled.current = focus;
+    el.scrollIntoView({ block: "center", behavior: scrollBehavior() });
+  }, [focus, first, spots]);
 
   const draftFor = (block: HTMLElement): Open => {
     const r = root.current!;
@@ -758,7 +856,12 @@ export function MarkdownComments({
     }
     const text = block.textContent || "";
     const blocks = Array.from(r.querySelectorAll(BLOCKS));
-    const anchor = lineAnchor(text, 0, text.length, blocks.indexOf(block), sectionOf(block, heads));
+    const anchor = withContext(
+      r,
+      lineAnchor(text, 0, text.length, blocks.indexOf(block), sectionOf(block, heads)),
+      [block, 0],
+      [block, block.childNodes.length],
+    );
     return { draft: { kind: "line", anchor }, quote: anchor.quote, el: block, label: labelFor(block) };
   };
   // A text selection in one block: its quote with context.
@@ -777,7 +880,12 @@ export function MarkdownComments({
     const end = Math.min(text.length, start + range.toString().length);
     if (!text.slice(start, end).trim()) return setPick(null);
     const blocks = Array.from(r.querySelectorAll(BLOCKS));
-    const anchor = lineAnchor(text, start, end, blocks.indexOf(block), sectionOf(block, headingsOf(r)));
+    const anchor = withContext(
+      r,
+      lineAnchor(text, start, end, blocks.indexOf(block), sectionOf(block, headingsOf(r))),
+      [range.startContainer, range.startOffset],
+      [range.endContainer, range.endOffset],
+    );
     setPick({
       rect: range.getBoundingClientRect(),
       open: { draft: { kind: "line", anchor }, quote: anchor.quote, el: block, label: "Comment on this line" },

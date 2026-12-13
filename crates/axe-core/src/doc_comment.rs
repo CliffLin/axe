@@ -177,6 +177,11 @@ pub struct Comment {
     /// Where it is in the version asked for (set by the server's list).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub placement: Option<Placement>,
+    /// Where it is in the doc's latest version, when the version asked for
+    /// is an older one (set by the server's list): an old version's page
+    /// links each comment to its place now, or says it is outdated there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latest: Option<Placement>,
 }
 
 /// A new comment.
@@ -319,6 +324,7 @@ fn row_comment(r: &rusqlite::Row) -> rusqlite::Result<(Comment, String)> {
             updated_at: r.get(9)?,
             replies: Vec::new(),
             placement: None,
+            latest: None,
         },
         kind,
     ))
@@ -391,12 +397,115 @@ fn add_entry(conn: &Connection, id: i64, kind: &str, author: &str, body: &str) -
     Ok(())
 }
 
-/// Adds `actor`'s reply to comment `id`'s thread.
+/// Adds `actor`'s reply to comment `id`'s thread. A person's reply to a
+/// resolved comment opens it again (a `reopen` entry first): it is
+/// something new for a bot to handle ([`needs_bot`]).
 pub fn reply(conn: &Connection, actor: &Actor, id: i64, body: &str) -> Result<Comment> {
     let body = check_body(body)?;
-    get(conn, id)?;
+    let c = get(conn, id)?;
+    if c.state == "resolved" && !is_bot(&actor.name) {
+        set_state(conn, actor, id, "open", None)?;
+    }
     add_entry(conn, id, "reply", &actor.name, &body)?;
     get(conn, id)
+}
+
+/// Whether comment `c` waits for a bot: not resolved, and a person spoke
+/// last in its thread. A person's comment, reply or reopen is something to
+/// handle until a bot answers (replies, resolves) after it; the server's
+/// own stale/unstale notes do not count either way. The "Ask bot to
+/// handle" button counts these (`needsBot` in web/lib/doc-comments.ts).
+pub fn needs_bot(c: &Comment) -> bool {
+    if c.state == "resolved" {
+        return false;
+    }
+    let mut person = !is_bot(&c.author);
+    for r in &c.replies {
+        if is_bot(&r.author) {
+            person = false;
+        } else if r.author != "axe" && matches!(r.kind.as_str(), "reply" | "reopen") {
+            person = true;
+        }
+    }
+    person
+}
+
+/// The entries of `c`'s thread a bot has not answered yet: those after the
+/// last bot entry (all of them when no bot has written).
+fn unanswered(c: &Comment) -> &[Reply] {
+    let from = c
+        .replies
+        .iter()
+        .rposition(|r| is_bot(&r.author))
+        .map_or(0, |i| i + 1);
+    &c.replies[from..]
+}
+
+/// Longest comment or reply text quoted in a hand-off, in characters.
+const HANDOFF_TEXT: usize = 1500;
+
+fn handoff_text(s: &str) -> String {
+    let one = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if one.chars().count() > HANDOFF_TEXT {
+        format!("{}…", clip(&one, HANDOFF_TEXT))
+    } else {
+        one
+    }
+}
+
+/// The wake note asking a bot to handle `pending` ([`needs_bot`]) on
+/// `path`: what to run, then each comment with where it is, its quote and
+/// its thread, the entries the bot has not answered yet marked `NEW`.
+pub fn handoff(path: &str, pending: &[Comment]) -> String {
+    let ids: Vec<String> = pending.iter().map(|c| format!("#{}", c.id)).collect();
+    let mut out = format!(
+        "Doc comments to handle on {path}: {n} waiting for a bot ({ids}). Read them with `axe doc comments {path}`; answer each with `axe doc comment reply <id> --body ...`, revise the doc if needed (`axe doc set`), and close each with `axe doc comment resolve <id> --note ...`.",
+        n = pending.len(),
+        ids = ids.join(", "),
+    );
+    for c in pending {
+        let new = unanswered(c);
+        let fresh = new.len() == c.replies.len();
+        out.push_str(&format!("\n\n#{} {} comment", c.id, c.kind.as_str()));
+        if let Some(s) = c.anchor.section.as_ref().filter(|s| !s.text.is_empty()) {
+            out.push_str(&format!(" in \"{}\"", s.text));
+        }
+        out.push_str(&format!(" (left on version {})", short(&c.version)));
+        if let Some(p) = &c.placement {
+            match p.status {
+                Status::Anchored => {}
+                Status::Changed => out.push_str(", its text has changed since"),
+                Status::Stale => out.push_str(", no longer in the current version"),
+            }
+        }
+        out.push(':');
+        if let Some(q) = c.anchor.quote.as_deref().filter(|q| !q.trim().is_empty()) {
+            out.push_str(&format!("\n  quote: \"{}\"", handoff_text(q)));
+        }
+        let mark = |new: bool| if new { "NEW " } else { "" };
+        out.push_str(&format!(
+            "\n  {}{}: {}",
+            mark(fresh && !is_bot(&c.author)),
+            c.author,
+            handoff_text(&c.body)
+        ));
+        let old = c.replies.len() - new.len();
+        for (i, r) in c.replies.iter().enumerate() {
+            let what = match r.kind.as_str() {
+                "reply" => "replied",
+                "resolve" => "resolved",
+                "reopen" => "reopened",
+                "stale" => "noted it stale",
+                "unstale" => "noted it found again",
+                k => k,
+            };
+            out.push_str(&format!("\n  {}{} {what}", mark(i >= old), r.author));
+            if !r.body.trim().is_empty() {
+                out.push_str(&format!(": {}", handoff_text(&r.body)));
+            }
+        }
+    }
+    out
 }
 
 /// Resolves comment `id` (open or stale), with an optional note in its
@@ -933,9 +1042,19 @@ fn common_prefix(a: &str, b: &str) -> usize {
 }
 
 /// Where `quote` best sits in `text` (byte offset), all in [`key`] form: of
-/// every exact occurrence, the one whose surroundings share the most with
-/// `prefix` and `suffix`.
-pub fn find_quote(text: &str, quote: &str, prefix: &str, suffix: &str) -> Option<usize> {
+/// every exact occurrence, one inside `within` (the comment's section, a
+/// byte range of `text`) when there is one there, and of those the one
+/// whose surroundings share the most with `prefix` and `suffix`. A value
+/// repeated in several places (a table cell's) stays in its own section.
+/// As the dashboard's `findQuote` (which also prefers the comment's own
+/// block in the version it was left on).
+pub fn find_quote(
+    text: &str,
+    quote: &str,
+    prefix: &str,
+    suffix: &str,
+    within: Option<(usize, usize)>,
+) -> Option<usize> {
     if quote.is_empty() {
         return None;
     }
@@ -943,7 +1062,9 @@ pub fn find_quote(text: &str, quote: &str, prefix: &str, suffix: &str) -> Option
     let mut from = 0;
     while let Some(i) = text[from..].find(quote) {
         let at = from + i;
-        let score = common_suffix(text[..at].trim_end(), prefix.trim_end())
+        let inside = within.is_some_and(|(a, b)| at >= a && at + quote.len() <= b);
+        let score = usize::from(inside) * 1_000_000
+            + common_suffix(text[..at].trim_end(), prefix.trim_end())
             + common_prefix(text[at + quote.len()..].trim_start(), suffix.trim_start());
         if best.is_none_or(|(_, s)| score > s) {
             best = Some((at, score));
@@ -971,10 +1092,19 @@ pub fn locate(kind: Kind, anchor: &Anchor, doc: &DocText) -> Placement {
             let quote = key(anchor.quote.as_deref().unwrap_or(""));
             let prefix = key(anchor.prefix.as_deref().unwrap_or(""));
             let suffix = key(anchor.suffix.as_deref().unwrap_or(""));
-            if let Some(at) = find_quote(&doc.text, &quote, &prefix, &suffix) {
+            let section = anchor.section.as_ref().and_then(|s| find_section(doc, s));
+            let within = section.map(|h| {
+                let end = doc
+                    .headings
+                    .iter()
+                    .find(|n| n.at > h.at)
+                    .map_or(doc.text.len(), |n| n.at);
+                (h.at, end)
+            });
+            if let Some(at) = find_quote(&doc.text, &quote, &prefix, &suffix, within) {
                 return place(Status::Anchored, section_at(doc, at));
             }
-            match anchor.section.as_ref().and_then(|s| find_section(doc, s)) {
+            match section {
                 Some(h) => place(Status::Changed, Some(h)),
                 None => place(Status::Stale, None),
             }
@@ -1256,6 +1386,165 @@ mod tests {
                 .map(|r| r.kind.as_str())
                 .collect::<Vec<_>>(),
             ["stale", "unstale"]
+        );
+    }
+
+    #[test]
+    fn replies_and_reopens_wait_for_a_bot() {
+        let c = conn();
+        let owner = Actor::new("owner");
+        let bot = Actor::new("bot:ops");
+        let made = create(
+            &c,
+            &owner,
+            &New {
+                path: "a.md".into(),
+                version: "v1".into(),
+                kind: Kind::Line,
+                anchor: line("first cut", "Plan"),
+                body: "Why Monday?".into(),
+            },
+        )
+        .unwrap();
+        // A new comment waits; the bot's answer and resolve settle it.
+        assert!(needs_bot(&made));
+        reply(&c, &bot, made.id, "Because of the train.").unwrap();
+        assert!(!needs_bot(&get(&c, made.id).unwrap()));
+        resolve(&c, &bot, made.id, Some("done")).unwrap();
+        // A person's reply to the resolved thread reopens it and waits.
+        let back = reply(&c, &owner, made.id, "Which train?").unwrap();
+        assert_eq!(back.state, "open");
+        assert_eq!(
+            back.replies
+                .iter()
+                .map(|r| (r.kind.as_str(), r.author.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("reply", "bot:ops"),
+                ("resolve", "bot:ops"),
+                ("reopen", "owner"),
+                ("reply", "owner")
+            ]
+        );
+        assert!(needs_bot(&back));
+        // A bot's reply to a resolved thread leaves it resolved.
+        resolve(&c, &owner, made.id, None).unwrap();
+        assert!(!needs_bot(&get(&c, made.id).unwrap()));
+        let r = reply(&c, &bot, made.id, "noted").unwrap();
+        assert_eq!(r.state, "resolved");
+        // A reopen alone waits too; the server's notes change nothing.
+        let r = reopen(&c, &owner, made.id, None).unwrap();
+        assert!(needs_bot(&r));
+        reply(&c, &bot, made.id, "on it").unwrap();
+        add_entry(&c, made.id, "stale", "axe", "anchor not found").unwrap();
+        assert!(!needs_bot(&get(&c, made.id).unwrap()));
+
+        // The hand-off: each thread, the unanswered entries marked NEW.
+        reply(&c, &owner, made.id, "Still unclear.").unwrap();
+        let mut one = get(&c, made.id).unwrap();
+        one.placement = Some(Placement {
+            status: Status::Changed,
+            version: "v2".into(),
+            section: None,
+        });
+        let note = handoff("a.md", &[one]);
+        assert!(
+            note.starts_with("Doc comments to handle on a.md: 1 waiting for a bot (#1)."),
+            "{note}"
+        );
+        assert!(note.contains("axe doc comments a.md"), "{note}");
+        assert!(
+            note.contains(
+                "#1 line comment in \"Plan\" (left on version v1), its text has changed since:"
+            ),
+            "{note}"
+        );
+        assert!(note.contains("\n  quote: \"first cut\""), "{note}");
+        assert!(note.contains("\n  owner: Why Monday?"), "{note}");
+        assert!(
+            note.contains("\n  bot:ops replied: Because of the train."),
+            "{note}"
+        );
+        assert!(
+            note.contains("\n  owner reopened\n  owner replied: Which train?"),
+            "{note}"
+        );
+        // (The server's note after the bot's answer is news for it too.)
+        assert!(note.contains("\n  bot:ops replied: on it\n  NEW axe noted it stale: anchor not found\n  NEW owner replied: Still unclear."), "{note}");
+        assert_eq!(note.matches("NEW ").count(), 2, "{note}");
+        // A comment no bot has answered: all of it is new.
+        let fresh = create(
+            &c,
+            &owner,
+            &New {
+                path: "a.md".into(),
+                version: "v2".into(),
+                kind: Kind::General,
+                anchor: Anchor::default(),
+                body: "Overall fine".into(),
+            },
+        )
+        .unwrap();
+        reply(&c, &owner, fresh.id, "and one more").unwrap();
+        let note = handoff("a.md", &[get(&c, fresh.id).unwrap()]);
+        assert!(
+            note.contains("\n  NEW owner: Overall fine\n  NEW owner replied: and one more"),
+            "{note}"
+        );
+    }
+
+    #[test]
+    fn a_repeated_cell_value_stays_in_its_section() {
+        // Like asset-db-design: "legacy_key" in a list in section 2 and in a
+        // table cell in section 3.3; a cell comment saved with no context.
+        let html = "<html><body><h2 id=\"arch\">2. Architecture</h2><p>genesis, asset, legacy_key, provenance</p>\
+            <h3 id=\"keys\">3.3 Keys</h3><table><tr><th>Field</th><th>Rule</th></tr>\
+            <tr><td>legacy_key</td><td>UNIQUE (namespace, key)</td></tr></table>\
+            <h3 id=\"names\">3.4 Names</h3><p>invalid legacy_key rows</p></body></html>";
+        let doc = doc_text("r.html", html);
+        let cell = Anchor {
+            quote: Some("legacy_key".into()),
+            prefix: Some(String::new()),
+            suffix: Some(String::new()),
+            block: Some(7),
+            section: Some(Section {
+                id: "keys".into(),
+                text: "3.3 Keys".into(),
+            }),
+        };
+        let p = locate(Kind::Line, &cell, &doc);
+        assert_eq!(p.status, Status::Anchored);
+        assert_eq!(p.section.unwrap().id, "keys");
+        // With its neighbours as context (as the page now keeps), too.
+        let ctx = Anchor {
+            prefix: Some("Field Rule".into()),
+            suffix: Some("UNIQUE (namespace, key)".into()),
+            ..cell.clone()
+        };
+        assert_eq!(locate(Kind::Line, &ctx, &doc).section.unwrap().id, "keys");
+        // Its section gone: the best context anywhere.
+        let elsewhere = Anchor {
+            prefix: Some("invalid".into()),
+            section: Some(Section {
+                id: "gone".into(),
+                text: "Gone".into(),
+            }),
+            ..cell.clone()
+        };
+        assert_eq!(
+            locate(Kind::Line, &elsewhere, &doc).section.unwrap().id,
+            "names"
+        );
+        // The section is a preference, not a limit: a quote moved out of it
+        // is still found.
+        let moved = Anchor {
+            quote: Some("genesis, asset".into()),
+            ..cell
+        };
+        let p = locate(Kind::Line, &moved, &doc);
+        assert_eq!(
+            (p.status, p.section.unwrap().id.as_str()),
+            (Status::Anchored, "arch")
         );
     }
 

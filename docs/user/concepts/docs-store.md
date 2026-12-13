@@ -80,7 +80,10 @@ deleted; on a newer version it is placed again: its quote found (even
 moved) stays where it is now; a quote gone while its section's heading is
 still there sits on that section, marked "original text changed" with a link
 to the old version; a section gone makes it stale (the write marks it
-`stale`, and it opens its own version). General comments never go stale.
+`stale`, shown as Outdated). Follow the version link to the original
+passage. An older page links back to the latest location or says the
+comment is outdated there. Resolving a thread applies across versions.
+General comments never go stale.
 HTML docs work the same, inside their sandboxed frame. People start
 comments; bots (`bot:<name>`) reply and resolve them:
 `axe doc comments <path>` (open and stale; `--state all`, `--json`) prints
@@ -89,7 +92,10 @@ each with its anchor, quote and context, section, version and thread;
 `axe doc comment resolve <id> --note <text>`, `axe doc comment reopen <id>`
 and `axe doc comment show <id>`. The page's "Ask bot to handle (N)" button
 wakes a bot (by default the bot that last wrote the doc) with the doc path
-and the open comment ids (`POST /api/docs/comments/ask`). The comments live
+and the threads waiting for a response (`POST /api/docs/comments/ask`).
+The count includes unresolved comments where a person last commented,
+replied or reopened the thread. A person's reply to a resolved thread
+reopens it. The wake marks unanswered messages `NEW`. The comments live
 in two tables of their own, `doc_comments` and `doc_comment_replies`,
 created at server start with `CREATE TABLE IF NOT EXISTS` outside the
 numbered schema migrations; `DROP TABLE doc_comment_replies; DROP TABLE

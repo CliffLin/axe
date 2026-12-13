@@ -274,15 +274,17 @@ function HtmlDoc({
     if (ready) frame.current?.contentWindow?.postMessage({ axeDoc: "hover", id: hovered }, "*");
   }, [ready, hovered]);
   const focus = comments?.focus ?? 0;
+  // Once per pick, when the frame is ready (a link's comment is picked
+  // before the frame has loaded); after the comments, which it places.
+  const focused = useRef(0);
   useEffect(() => {
     const first = selected?.[0];
-    if (!ready || !focus || first === undefined) return;
+    if (!ready || !focus || first === undefined || focused.current === focus) return;
+    focused.current = focus;
     const f = frame.current;
     if (f && f.getBoundingClientRect().top < 0) f.scrollIntoView({ behavior: scrollBehavior() });
     f?.contentWindow?.postMessage({ axeDoc: "focus", id: first }, "*");
-    // Only on a pick.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focus]);
+  }, [focus, ready, selected]);
   const [active, setActive] = useState("");
   const spy = view === "Rendered" && entries.length > 0;
   useEffect(() => {

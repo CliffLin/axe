@@ -14,7 +14,9 @@ import { Alert, Button, Select, Skeleton, cx } from "../ui";
 import { fullDate, type DocVersion } from "./store-viewer";
 import styles from "./doc-history.module.css";
 
-export type DocView = { version?: string; diff?: { from?: string; to?: string } };
+// `comment`: a comment to select and scroll to (a link from another
+// version's page).
+export type DocView = { version?: string; diff?: { from?: string; to?: string }; comment?: number };
 export type DocHref = (view: DocView) => string;
 
 const short = (v: string) => v.slice(0, 7);

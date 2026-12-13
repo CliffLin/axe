@@ -313,6 +313,49 @@ fn ask_wakes_the_bot_that_last_wrote_the_doc() {
             .any(|x| x.body.contains("axe doc comments notes/ask.md")),
         "{wakes:?}"
     );
+    // The bot answers and resolves #1 and answers #2: nothing waits.
+    for (id, verb, text) in [
+        (&c1["id"], "reply", "Done."),
+        (&c1["id"], "resolve", "fixed"),
+        (&c2["id"], "reply", "Which part?"),
+    ] {
+        let (s, v) = post(
+            &srv,
+            &format!("/api/docs/comments/{id}/{verb}"),
+            json!({"body": text, "note": text, "actor": "bot:writer"}),
+        );
+        assert_eq!(s, 200, "{v}");
+    }
+    let (s, e) = post(&srv, "/api/docs/comments/ask", json!({"path": p}));
+    assert_eq!(s, 400, "{e}");
+    assert!(
+        e["error"].as_str().unwrap().contains("waiting for a bot"),
+        "{e}"
+    );
+    // A person's reply on each: the resolved one opens again, and both go
+    // to the bot with their threads, the new replies marked.
+    let (_, r1) = post(
+        &srv,
+        &format!("/api/docs/comments/{}/reply", c1["id"]),
+        json!({"body": "Not quite: the table too."}),
+    );
+    assert_eq!(r1["state"], "open", "{r1}");
+    post(
+        &srv,
+        &format!("/api/docs/comments/{}/reply", c2["id"]),
+        json!({"body": "The second half."}),
+    );
+    let (s, w) = post(&srv, "/api/docs/comments/ask", json!({"path": p}));
+    assert_eq!(s, 201, "{w}");
+    assert_eq!(w["comments"], json!([c1["id"], c2["id"]]));
+    let note = w["note"].as_str().unwrap();
+    for want in [
+        "\n  human: one",
+        "\n  bot:writer replied: Done.\n  bot:writer resolved: fixed\n  NEW human reopened\n  NEW human replied: Not quite: the table too.",
+        "\n  bot:writer replied: Which part?\n  NEW human replied: The second half.",
+    ] {
+        assert!(note.contains(want), "{want:?} in {note}");
+    }
     // An explicit pick, and a doc a person wrote last needs one.
     let (s, w) = post(
         &srv,
@@ -327,4 +370,61 @@ fn ask_wakes_the_bot_that_last_wrote_the_doc() {
         e["error"].as_str().unwrap_or("").contains("pick the bot"),
         "{e}"
     );
+}
+
+#[test]
+fn an_old_version_lists_where_each_comment_is_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let srv = Server::start(dir.path());
+    let p = "notes/old.md";
+    let v1 = write(&srv, p, V1, "bot:ops");
+    let (_, kept) = post(
+        &srv,
+        "/api/docs/comments",
+        json!({"path": p, "kind": "line", "body": "Why Monday?",
+               "anchor": {"quote": "first cut on Monday", "section": {"id": "plan", "text": "Plan"}}}),
+    );
+    let (_, gone) = post(
+        &srv,
+        "/api/docs/comments",
+        json!({"path": p, "kind": "line", "body": "Which db?",
+               "anchor": {"quote": "may move", "section": {"id": "risks", "text": "Risks"}}}),
+    );
+    let (_, done) = post(
+        &srv,
+        "/api/docs/comments",
+        json!({"path": p, "kind": "general", "body": "ok"}),
+    );
+    post(
+        &srv,
+        &format!("/api/docs/comments/{}/resolve", done["id"]),
+        json!({}),
+    );
+    let v2 = write(
+        &srv,
+        p,
+        "# Rollout\n\nA new intro.\n\n## Plan\n\nWe ship the **first** cut on Monday.\n",
+        "bot:ops",
+    );
+    // The latest version: the v1 comments placed in it, no `latest`.
+    let now = comments(&srv, p, &format!("&state=all&version={v2}"));
+    assert!(now["latest"].is_null(), "{now}");
+    assert_eq!(by_id(&now, &kept["id"])["placement"]["status"], "anchored");
+    assert_eq!(by_id(&now, &gone["id"])["placement"]["status"], "stale");
+    assert_eq!(by_id(&now, &gone["id"])["version"], v1.as_str());
+    assert!(by_id(&now, &kept["id"]).get("latest").is_none());
+    // Resolved stays resolved across versions.
+    assert_eq!(by_id(&now, &done["id"])["state"], "resolved");
+    // The v1 page: placed in v1, and where each is in the latest.
+    let old = comments(&srv, p, &format!("&state=all&version={v1}"));
+    assert_eq!(old["version"], v1.as_str());
+    assert_eq!(old["latest"], v2.as_str());
+    let k = by_id(&old, &kept["id"]);
+    assert_eq!(k["placement"]["status"], "anchored");
+    assert_eq!(k["latest"]["status"], "anchored");
+    assert_eq!(k["latest"]["version"], v2.as_str());
+    let g = by_id(&old, &gone["id"]);
+    assert_eq!(g["placement"]["status"], "anchored");
+    assert_eq!(g["latest"]["status"], "stale");
+    assert_eq!(by_id(&old, &done["id"])["state"], "resolved");
 }
