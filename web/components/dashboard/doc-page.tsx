@@ -22,7 +22,7 @@ import {
   type StoreDoc,
 } from "../../lib/store";
 import { Alert, cx, Skeleton, TocFold, TocRail, useHeadings, useScrollSpy } from "../ui";
-import { DocComments } from "./doc-comments";
+import { DocComments, type RailTab } from "./doc-comments";
 import { DocFile, type HtmlToc } from "./doc-file";
 import {
   DocDiffView,
@@ -48,11 +48,14 @@ export function DocPage({
   path,
   view = {},
   href,
+  navSlot,
 }: {
   base: string;
   path: string;
   view?: DocView;
   href: DocHref;
+  // The page's top bar slot for the Comments button (app/d).
+  navSlot?: HTMLElement | null;
 }) {
   const session = useStoreSession(base);
   const [doc, setDoc] = useState<DocBody | null>(null);
@@ -60,6 +63,10 @@ export function DocPage({
   const [store, setStore] = useState<StoreFacts | null>(null);
   const [error, setError] = useState("");
   const [htmlToc, setHtmlToc] = useState<HtmlToc | null>(null);
+  // The metadata rail's Info | Comments switch: its tab, and the slot at the
+  // rail's top that DocComments renders the switch and its panel into.
+  const [railTab, setRailTab] = useState<RailTab>("info");
+  const [railSlot, setRailSlot] = useState<HTMLElement | null>(null);
   useEffect(() => {
     if (!session.read) return;
     let live = true;
@@ -135,6 +142,8 @@ export function DocPage({
   const [dir, name] = [doc.path.slice(0, cut), doc.path.slice(cut)];
   return (
     <DocLayout
+      railTop={single && !diff ? <div ref={setRailSlot} className={styles.railSlot} /> : null}
+      railTab={single && !diff ? railTab : "info"}
       markdown={markdown}
       htmlToc={single && !diff ? htmlToc : null}
       bodyKey={`${doc.version}${diff ? ":diff" : ""}`}
@@ -231,6 +240,8 @@ export function DocPage({
           markdown={markdown}
           latestAuthor={versions?.[0]?.author}
           pageUrl={typeof location === "undefined" ? "" : location.origin + location.pathname}
+          navSlot={navSlot}
+          rail={{ slot: railSlot, tab: railTab, onTab: setRailTab }}
         >
           {fileSections}
         </DocComments>
@@ -305,12 +316,18 @@ const NO_ENTRIES: ReturnType<typeof tocEntries> = [];
 
 function DocLayout({
   meta,
+  railTop,
+  railTab,
   markdown,
   htmlToc,
   bodyKey,
   children,
 }: {
   meta: ReactNode;
+  // Above the metadata: a single doc's Info | Comments switch slot; with
+  // the side rails, the Comments tab hides the metadata (doc-page.module.css).
+  railTop: ReactNode;
+  railTab: RailTab;
   markdown: boolean;
   htmlToc: HtmlToc | null;
   bodyKey: string;
@@ -336,8 +353,9 @@ function DocLayout({
     <div className={cx(styles.layout, shown && styles.withToc)}>
       <TocRail {...toc} fixed className={styles.tocRail} />
       <TocFold {...toc} className={styles.tocFold} />
-      <aside className={styles.meta} aria-label="Doc metadata">
-        {meta}
+      <aside className={styles.meta} aria-label="Doc metadata" data-rail-tab={railTab}>
+        {railTop}
+        <div className={styles.info}>{meta}</div>
       </aside>
       <article ref={body} className={styles.body}>
         {children}

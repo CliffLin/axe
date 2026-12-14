@@ -1,13 +1,21 @@
 "use client";
 // Doc comments on a doc's page (store doc
-// harvis/docs/decisions/axe-doc-comments.md, option A): a quiet
-// "Comments N" button over the doc opens a non-modal review drawer (Open,
-// Resolved, All); on a Markdown doc a text selection offers a Comment pill
-// and a small composer, and commented text is marked with a CSS highlight
-// (nothing is added to the rendered Markdown); every doc kind has a
-// discussion below it for comments on the whole doc. Ask a bot opens a
-// prefilled note and a bot picker that always shows the target; sending is
-// one background wake (lib/doc-comments.ts `askBot`).
+// harvis/docs/decisions/axe-doc-comments.md, option A, rev 2.2). Every
+// comment lives in one Comments pane: the threads by state (Open, Resolved,
+// All; doc-level ones too) and, at its foot, the box for a comment on the
+// whole doc (owner msg #9813: nothing below the doc). With the side rails (a
+// wide window, `bp-doc-rails`) the pane is the metadata rail's Comments tab
+// (`rail`, an Info | Comments switch) beside the doc, which keeps its width;
+// narrower, a quiet "Comments N" button in the page's sticky top bar
+// (beside the theme toggle, `navSlot`) opens it as a non-modal drawer. On a
+// Markdown doc a text selection offers a Comment pill and a small composer,
+// and commented text is marked with a CSS highlight (nothing is added to the
+// rendered Markdown). Posting never opens the drawer: the highlight and the
+// count are the confirmation (task 3500); only the button or a tap on marked
+// text opens it. A comment or a reply is deleted after a confirm (its author
+// or the owner; the server decides). Ask a bot opens a prefilled note and a
+// bot picker that always shows the target; sending is one background wake
+// (lib/doc-comments.ts `askBot`).
 import {
   useCallback,
   useEffect,
@@ -18,7 +26,7 @@ import {
   type RefObject,
 } from "react";
 import { createPortal } from "react-dom";
-import { Button, Dialog, Select, Tabs, cx } from "@axe-os/ui";
+import { AlertDialog, Button, Dialog, Select, Tabs, cx } from "@axe-os/ui";
 import {
   COMMENT_TABS,
   addComment,
@@ -35,6 +43,7 @@ import {
   openCount,
   placementNote,
   quoteAt,
+  removeComment,
   sectionSpan,
   suggestedBot,
   type CommentAnchor,
@@ -49,6 +58,16 @@ import styles from "./doc-comments.module.css";
 
 type BotRow = { name: string; archived?: boolean };
 
+// The metadata rail's Info | Comments switch (doc-page.tsx owns its tab).
+export type RailTab = "info" | "comments";
+export type CommentRail = { slot: HTMLElement | null; tab: RailTab; onTab: (t: RailTab) => void };
+
+// Whether the rail's slot shows (the page's side rails, `bp-doc-rails`:
+// doc-page.module.css `.railSlot`): then comments show in the metadata
+// rail, else in the drawer.
+const inRail = (rail?: CommentRail): rail is CommentRail & { slot: HTMLElement } =>
+  !!rail?.slot && getComputedStyle(rail.slot).display !== "none";
+
 export function DocComments({
   base,
   path,
@@ -56,6 +75,8 @@ export function DocComments({
   markdown,
   latestAuthor,
   pageUrl,
+  navSlot,
+  rail,
   children,
 }: {
   base: string;
@@ -67,6 +88,11 @@ export function DocComments({
   // Who wrote the doc's latest version: Ask a bot's suggestion.
   latestAuthor?: string;
   pageUrl: string;
+  // The page's top bar slot the Comments button renders into (app/d); the
+  // button sits over the doc without one.
+  navSlot?: HTMLElement | null;
+  // The metadata rail's switch and Comments panel (wide windows).
+  rail?: CommentRail;
   children: ReactNode;
 }) {
   const [list, setList] = useState<CommentList | null>(null);
@@ -110,32 +136,90 @@ export function DocComments({
     );
   }, []);
 
+  // One comment deleted with its thread: out of the list.
+  const removed = useCallback((id: number) => {
+    setList((l) => (l ? { ...l, comments: l.comments.filter((x) => x.id !== id) } : l));
+    setActive((a) => (a === id ? null : a));
+  }, []);
+
   const comments = list?.comments ?? [];
   const open = openCount(comments);
-  const general = comments.filter((c) => c.kind === "general");
+  // Wide: the rail switches to Comments; narrow: the drawer opens.
   const show = (id: number | null) => {
     setActive(id);
-    setDrawer(true);
+    if (inRail(rail)) rail.onTab("comments");
+    else setDrawer(true);
   };
+  const addGeneral = async (text: string) =>
+    update(await addComment(base, path, version, "general", {}, text));
+  const thread = (c: DocComment) => (
+    <Thread
+      key={c.id}
+      base={base}
+      c={c}
+      onRemoved={removed}
+      onChange={(next) => {
+        update(next);
+        // A resolved thread leaves the Open tab; no thread is active.
+        if (next.state === "resolved") setActive(null);
+      }}
+      active={c.id === active}
+      onSelect={() => setActive(c.id)}
+    />
+  );
+  // Focus goes back to the button without scrolling: it sits in the sticky
+  // top bar, and a plain focus() scrolled the page to it (owner msg #9811).
   const close = () => {
     setDrawer(false);
-    trigger.current?.focus();
+    trigger.current?.focus({ preventScroll: true });
   };
 
+  const button = (
+    <Button
+      ref={trigger}
+      variant="ghost"
+      aria-expanded={drawer}
+      aria-controls="doc-comments-drawer"
+      className={styles.navButton}
+      data-comment-ui
+      onClick={() => (drawer ? close() : show(null))}
+    >
+      Comments{open > 0 && <span className={styles.count}>{open}</span>}
+    </Button>
+  );
   return (
     <>
-      <div className={styles.bar} data-comment-ui>
-        {error && <span className={styles.error}>Comments unavailable: {error}</span>}
-        <Button
-          ref={trigger}
-          variant="ghost"
-          aria-expanded={drawer}
-          aria-controls="doc-comments-drawer"
-          onClick={() => (drawer ? close() : show(null))}
-        >
-          Comments{open > 0 && <span className={styles.count}>{open}</span>}
-        </Button>
-      </div>
+      {navSlot ? createPortal(button, navSlot) : null}
+      {rail?.slot &&
+        createPortal(
+          <>
+            <Tabs
+              tabs={["Info", open > 0 ? `Comments ${open}` : "Comments"]}
+              value={rail.tab === "info" ? "Info" : open > 0 ? `Comments ${open}` : "Comments"}
+              onChange={(t) => rail.onTab(t === "Info" ? "info" : "comments")}
+              aria-label="Doc panel"
+              className={styles.railTabs}
+            />
+            {rail.tab === "comments" && (
+              <section className={styles.panel} aria-label="Comments" data-comment-ui>
+                {open > 0 && (
+                  <Button variant="secondary" className={styles.panelAsk} onClick={ask}>
+                    Ask a bot
+                  </Button>
+                )}
+                <ThreadList comments={comments} active={active} onActive={setActive} thread={thread} />
+                <Composer onAdd={addGeneral} />
+              </section>
+            )}
+          </>,
+          rail.slot,
+        )}
+      {(error || !navSlot) && (
+        <div className={styles.bar} data-comment-ui>
+          {error && <span className={styles.error}>Comments unavailable: {error}</span>}
+          {!navSlot && button}
+        </div>
+      )}
       <div ref={body} className={styles.body}>
         {children}
       </div>
@@ -145,20 +229,18 @@ export function DocComments({
           comments={comments}
           active={active}
           onOpen={show}
+          // With the rail, the pill switches it to Comments (the drawer
+          // stays closed: on a phone it covers the doc).
+          onCompose={() => inRail(rail) && rail.onTab("comments")}
           onCreate={async (anchor, text) => {
+            // The new highlight and the count confirm it; the drawer stays
+            // closed (owner msg #9773). In the rail the new thread is active.
             const c = await addComment(base, path, version, "line", anchor, text);
             update(c);
-            show(c.id);
+            if (inRail(rail)) setActive(c.id);
           }}
         />
       )}
-      <Discussion
-        comments={general}
-        open={open}
-        onAsk={ask}
-        onAdd={async (text) => update(await addComment(base, path, version, "general", {}, text))}
-        thread={(c) => <Thread key={c.id} base={base} c={c} onChange={update} />}
-      />
       {drawer && (
         <Drawer
           comments={comments}
@@ -167,20 +249,8 @@ export function DocComments({
           onActive={setActive}
           onClose={close}
           onAsk={ask}
-          thread={(c) => (
-            <Thread
-              key={c.id}
-              base={base}
-              c={c}
-              onChange={(next) => {
-                update(next);
-                // A resolved thread leaves the Open tab; no thread is active.
-                if (next.state === "resolved") setActive(null);
-              }}
-              active={c.id === active}
-              onSelect={() => setActive(c.id)}
-            />
-          )}
+          onAdd={addGeneral}
+          thread={thread}
         />
       )}
       <AskBot
@@ -206,6 +276,7 @@ function Drawer({
   onActive,
   onClose,
   onAsk,
+  onAdd,
   thread,
 }: {
   comments: DocComment[];
@@ -214,20 +285,10 @@ function Drawer({
   onActive: (id: number | null) => void;
   onClose: () => void;
   onAsk: () => void;
+  onAdd: (text: string) => Promise<void>;
   thread: (c: DocComment) => ReactNode;
 }) {
-  const [chosen, setTab] = useState<CommentTab>("Open");
   const ref = useRef<HTMLElement>(null);
-  // The active thread shows in its own tab, and in view.
-  const current = comments.find((x) => x.id === active);
-  const tab: CommentTab =
-    current && !inTab(current, chosen) ? (current.state === "resolved" ? "Resolved" : "Open") : chosen;
-  useEffect(() => {
-    if (active == null) return;
-    ref.current
-      ?.querySelector(`[data-comment="${active}"]`)
-      ?.scrollIntoView({ block: "nearest" });
-  }, [active, tab]);
   // Focus moves into the drawer when it opens; Esc closes it (after any
   // open dialog or menu, which takes Esc first).
   const closeRef = useRef(onClose);
@@ -242,7 +303,6 @@ function Drawer({
     window.addEventListener("keydown", esc);
     return () => window.removeEventListener("keydown", esc);
   }, []);
-  const shown = comments.filter((c) => inTab(c, tab));
   return (
     <aside
       ref={ref}
@@ -266,6 +326,41 @@ function Drawer({
           </svg>
         </Button>
       </header>
+      <ThreadList comments={comments} active={active} onActive={onActive} thread={thread} />
+      <div className={styles.drawerFoot}>
+        <Composer onAdd={onAdd} />
+      </div>
+    </aside>
+  );
+}
+
+// The threads by state (Open, Resolved, All), the active one in its tab
+// and in view: the drawer's and the rail panel's.
+function ThreadList({
+  comments,
+  active,
+  onActive,
+  thread,
+}: {
+  comments: DocComment[];
+  active: number | null;
+  onActive: (id: number | null) => void;
+  thread: (c: DocComment) => ReactNode;
+}) {
+  const [chosen, setTab] = useState<CommentTab>("Open");
+  const ref = useRef<HTMLDivElement>(null);
+  const current = comments.find((x) => x.id === active);
+  const tab: CommentTab =
+    current && !inTab(current, chosen) ? (current.state === "resolved" ? "Resolved" : "Open") : chosen;
+  useEffect(() => {
+    if (active == null) return;
+    ref.current
+      ?.querySelector(`[data-comment="${active}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [active, tab]);
+  const shown = comments.filter((c) => inTab(c, tab));
+  return (
+    <>
       <Tabs
         tabs={[...COMMENT_TABS]}
         value={tab}
@@ -276,7 +371,7 @@ function Drawer({
         aria-label="Comment states"
         className={styles.tabs}
       />
-      <div className={styles.threads}>
+      <div ref={ref} className={styles.threads}>
         {shown.length ? (
           shown.map(thread)
         ) : (
@@ -285,7 +380,7 @@ function Drawer({
           </p>
         )}
       </div>
-    </aside>
+    </>
   );
 }
 
@@ -295,16 +390,22 @@ function Thread({
   base,
   c,
   onChange,
+  onRemoved,
   active = false,
   onSelect,
 }: {
   base: string;
   c: DocComment;
   onChange: (c: DocComment) => void;
+  // The comment was deleted with its thread.
+  onRemoved: (id: number) => void;
   active?: boolean;
   onSelect?: () => void;
 }) {
   const [reply, setReply] = useState<string | null>(null);
+  // What the delete confirm is for: the whole comment, or one reply.
+  const [deleting, setDeleting] = useState<{ reply?: number } | null>(null);
+  const replies = c.replies.filter((r) => r.kind === "reply").length;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const act = async (verb: "reply" | "resolve" | "reopen", text = "") => {
@@ -337,7 +438,13 @@ function Thread({
       <Entry author={c.author} at={c.created_at} body={c.body} />
       {c.replies.map((r) =>
         r.kind === "reply" ? (
-          <Entry key={r.id} author={r.author} at={r.created_at} body={r.body} />
+          <Entry
+            key={r.id}
+            author={r.author}
+            at={r.created_at}
+            body={r.body}
+            onDelete={() => setDeleting({ reply: r.id })}
+          />
         ) : (
           <p key={r.id} className={styles.system}>
             {authorLabel(r.author)} {VERBS[r.kind] ?? r.kind}
@@ -379,21 +486,44 @@ function Thread({
         </form>
       ) : (
         <div className={styles.actions}>
-          <Button variant="link" onClick={() => setReply("")}>
+          <Button variant="link" className={styles.act} onClick={() => setReply("")}>
             Reply
           </Button>
           {c.state === "resolved" ? (
-            <Button variant="link" busy={busy} onClick={() => act("reopen")}>
+            <Button variant="link" className={styles.act} busy={busy} onClick={() => act("reopen")}>
               Reopen
             </Button>
           ) : (
-            <Button variant="link" busy={busy} onClick={() => act("resolve")}>
+            <Button variant="link" className={styles.act} busy={busy} onClick={() => act("resolve")}>
               Resolve
             </Button>
           )}
+          <Button variant="link" className={cx(styles.act, styles.delete)} onClick={() => setDeleting({})}>
+            Delete
+          </Button>
         </div>
       )}
       {error && <p className={styles.error}>{error}</p>}
+      <AlertDialog
+        open={deleting !== null}
+        onOpenChange={(o) => !o && setDeleting(null)}
+        title={deleting?.reply ? "Delete this reply?" : "Delete this comment?"}
+        description={
+          deleting?.reply
+            ? "The reply is removed from the thread. This cannot be undone."
+            : replies > 0
+              ? `The comment goes with its thread (${replies} repl${replies === 1 ? "y" : "ies"}). This cannot be undone.`
+              : "The comment is removed. This cannot be undone."
+        }
+        confirmLabel="Delete"
+        errorText={errorText}
+        onConfirm={async () => {
+          const r = deleting?.reply;
+          const out = await removeComment(base, c.id, r);
+          if (r === undefined) onRemoved(c.id);
+          else onChange(out as DocComment);
+        }}
+      />
     </article>
   );
 }
@@ -405,7 +535,18 @@ const VERBS: Record<string, string> = {
   unstale: "found it again",
 };
 
-function Entry({ author, at, body }: { author: string; at: string; body: string }) {
+function Entry({
+  author,
+  at,
+  body,
+  onDelete,
+}: {
+  author: string;
+  at: string;
+  body: string;
+  // A reply's own Delete (the comment's is in its actions).
+  onDelete?: () => void;
+}) {
   return (
     <div className={styles.entry}>
       <p className={styles.byline}>
@@ -413,95 +554,91 @@ function Entry({ author, at, body }: { author: string; at: string; body: string 
           {authorLabel(author)}
         </span>
         <span className={styles.time}>{fullDate(at)}</span>
+        {onDelete && (
+          <Button
+            variant="link"
+            className={cx(styles.act, styles.delete)}
+            aria-label="Delete reply"
+            onClick={onDelete}
+          >
+            Delete
+          </Button>
+        )}
       </p>
       <p className={styles.text}>{body}</p>
     </div>
   );
 }
 
-// --- the discussion below the doc ---
+// --- the box for a comment on the whole doc ---
 
-function Discussion({
-  comments,
-  open,
-  onAsk,
-  onAdd,
-  thread,
-}: {
-  comments: DocComment[];
-  open: number;
-  onAsk: () => void;
-  onAdd: (text: string) => Promise<void>;
-  thread: (c: DocComment) => ReactNode;
-}) {
-  const [draft, setDraft] = useState<string | null>(null);
+// At the foot of the Comments pane (the rail's tab or the drawer). It is
+// always there, so a tap focuses it where
+// it is (no button swapped for a form, which moved the page on a phone);
+// its actions show while it is in use.
+function Composer({ onAdd }: { onAdd: (text: string) => Promise<void> }) {
+  const [draft, setDraft] = useState("");
+  const [focused, setFocused] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const shown = comments.filter((c) => c.state !== "resolved");
-  const resolved = comments.length - shown.length;
+  const box = useRef<HTMLTextAreaElement>(null);
+  const cancel = () => {
+    setDraft("");
+    setError("");
+    box.current?.blur();
+  };
   return (
-    <section className={styles.discussion} aria-label="Discussion" data-comment-ui>
-      <div className={styles.discussionHead}>
-        <p className={styles.label}>Discussion</p>
-        {open > 0 && (
-          <Button variant="secondary" onClick={onAsk}>
-            Ask a bot
+    <form
+      className={styles.composer}
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (!draft.trim()) return;
+        setBusy(true);
+        setError("");
+        try {
+          await onAdd(draft);
+          setDraft("");
+          box.current?.blur();
+        } catch (err) {
+          setError(errorText(err));
+        } finally {
+          setBusy(false);
+        }
+      }}
+    >
+      <textarea
+        ref={box}
+        className={cx(styles.input, styles.general)}
+        aria-label="Comment on this doc"
+        placeholder="Add a comment on this doc…"
+        value={draft}
+        rows={focused || draft ? 3 : 1}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onChange={(e) => setDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.form?.requestSubmit();
+          if (e.key === "Escape") cancel();
+        }}
+      />
+      {(focused || draft.trim() !== "" || busy) && (
+        <div className={styles.actions}>
+          <Button variant="ghost" onMouseDown={(e) => e.preventDefault()} onClick={cancel}>
+            Cancel
           </Button>
-        )}
-      </div>
-      {shown.map(thread)}
-      {resolved > 0 && (
-        <p className={styles.system}>
-          {resolved} resolved comment{resolved === 1 ? "" : "s"} in Comments
-        </p>
+          <Button
+            type="submit"
+            variant="primary"
+            busy={busy}
+            disabled={!draft.trim()}
+            onMouseDown={(e) => e.preventDefault()}
+          >
+            Comment
+          </Button>
+        </div>
       )}
-      {draft === null ? (
-        <button type="button" className={styles.trigger} onClick={() => setDraft("")}>
-          Add a comment on this doc…
-        </button>
-      ) : (
-        <form
-          className={styles.composer}
-          onSubmit={async (e) => {
-            e.preventDefault();
-            if (!draft.trim()) return;
-            setBusy(true);
-            setError("");
-            try {
-              await onAdd(draft);
-              setDraft(null);
-            } catch (err) {
-              setError(errorText(err));
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          <textarea
-            className={styles.input}
-            aria-label="Comment on this doc"
-            placeholder="Add a comment on this doc…"
-            value={draft}
-            autoFocus
-            rows={3}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.form?.requestSubmit();
-              if (e.key === "Escape") setDraft(null);
-            }}
-          />
-          <div className={styles.actions}>
-            <Button variant="ghost" onClick={() => setDraft(null)}>
-              Cancel
-            </Button>
-            <Button type="submit" variant="primary" busy={busy} disabled={!draft.trim()}>
-              Comment
-            </Button>
-          </div>
-          {error && <p className={styles.error}>{error}</p>}
-        </form>
-      )}
-    </section>
+      {error && <p className={styles.error}>{error}</p>}
+    </form>
   );
 }
 
@@ -559,12 +696,15 @@ function InlineLayer({
   comments,
   active,
   onOpen,
+  onCompose,
   onCreate,
 }: {
   root: RefObject<HTMLDivElement | null>;
   comments: DocComment[];
   active: number | null;
   onOpen: (id: number) => void;
+  // The pill was pressed: the composer opens.
+  onCompose: () => void;
   onCreate: (anchor: CommentAnchor, text: string) => Promise<void>;
 }) {
   const [pill, setPill] = useState<Pill | null>(null);
@@ -575,12 +715,17 @@ function InlineLayer({
   const ranges = useRef<Map<number, Range>>(new Map());
   // The pill and composer sit at page coordinates (set on the element: no
   // inline style literals), kept 8px inside the viewport at their own width.
+  // The composer takes focus only once it is in place: focused before (as
+  // autoFocus does), it sat at the end of the page and the browser scrolled
+  // there (owner msg #9793).
   const at = (p: Pill | null) => (el: HTMLElement | null) => {
     if (el && p) {
       const min = window.scrollX + EDGE;
       const max = window.scrollX + window.innerWidth - el.offsetWidth - EDGE;
       el.style.top = `${p.top}px`;
       el.style.left = `${Math.max(min, Math.min(p.left, max))}px`;
+      if (el instanceof HTMLFormElement && !el.contains(document.activeElement))
+        el.querySelector("textarea")?.focus({ preventScroll: true });
     }
   };
 
@@ -754,6 +899,7 @@ function InlineLayer({
           data-comment-ui
           onMouseDown={(e) => e.preventDefault()}
           onClick={() => {
+            onCompose();
             setComposing(pill);
             setPill(null);
             setDraft("");
@@ -791,7 +937,6 @@ function InlineLayer({
             aria-label="Comment"
             placeholder="Comment on this text…"
             value={draft}
-            autoFocus
             rows={3}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
