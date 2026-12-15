@@ -15,11 +15,12 @@
     "test:browser": "playwright test",
     "test:electron": "electron-vite build && playwright test --config playwright.electron.config.ts",
     "test:macos": "electron-vite build && playwright test --config playwright.macos.config.ts",
-    "dist:mac": "electron-vite build && electron-builder --mac --arm64 --config electron-builder.yml"
+    "dist:mac": "electron-vite build && CSC_IDENTITY_AUTO_DISCOVERY=${CSC_IDENTITY_AUTO_DISCOVERY:-false} electron-builder --mac --arm64 --config electron-builder.yml"
   },
   "dependencies": {
     "@axe-os/ui": "*",
     "@tanstack/react-query": "^5.108.7",
+    "electron-updater": "^6.8.11",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "react-markdown": "^10.1.0",
