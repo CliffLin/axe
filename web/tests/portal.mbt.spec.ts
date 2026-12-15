@@ -1,10 +1,21 @@
 import { createHash } from "node:crypto";
 import { test, expect, type Locator, type Page } from "@playwright/test";
-import { Coverage, FAULTS, faultArb, fc, mbtCommands, mbtConfig, runMbt, type Fault } from "@axe-os/ui/testing";
+import {
+  Coverage,
+  HTTP_FAULTS,
+  HTTP_STATUS,
+  fc,
+  httpFaultArb,
+  mbtCommands,
+  mbtConfig,
+  runMbt,
+  type HttpFault,
+} from "@axe-os/ui/testing";
 import { display } from "../lib/runtimes";
 import { notice } from "./fixtures";
 import { openView } from "./nav";
 import {
+  LATE_MS,
   LIVE_TASK,
   MockServer,
   RUNTIMES,
@@ -18,7 +29,11 @@ import {
 // App-level model-based test of the portal (store doc axe-ui-ux-plan.md
 // §6.2; method: axe-mbt.md). The real rendered portal (the static build) is
 // the system under test; the axe server's API and change stream are the
-// mocked boundary (portal-mbt-fixture.ts). Generated sequences move across
+// mocked boundary (portal-mbt-fixture.ts, on the shared HttpMock and
+// EventStreamMock of @axe-os/ui/testing), and the page's clock is paused:
+// its timers (the 5 s poll while the stream is down, the 3 s reopen, pane
+// motion, toast timeouts) run only when a step moves the Scheduler, so no
+// step sleeps and a sequence replays the same. Generated sequences move across
 // Tasks, Bots, Access and Settings at desktop and phone widths, open and
 // close panes and overlays, run the portal's existing writes (no new ones:
 // mint and revoke an API key, remove a runtime, reset the owner, archive and
@@ -31,7 +46,7 @@ import {
 // focus returns to the opener, a confirm never moves a table column, the
 // phone shows the detail instead of the list, and nothing overflows.
 //
-// AXE_MBT_CASES (default 16), AXE_MBT_SEED (replay), AXE_MBT_PATH (one shrunk
+// AXE_MBT_CASES (default 24), AXE_MBT_SEED (replay), AXE_MBT_PATH (one shrunk
 // case), AXE_MBT_REPORT (coverage report directory).
 
 type View = "tasks" | "bots" | "access" | "settings";
@@ -62,7 +77,7 @@ type Real = { page: Page; srv: MockServer };
 const COMMAND = "cd web && npx playwright test tests/portal.mbt.spec.ts";
 // Pinned for pull requests (axe-mbt.md rollout): this seed and these cases
 // reach the whole model in about a minute; AXE_MBT_SEED/AXE_MBT_CASES explore.
-const config = mbtConfig({ cases: 16, seed: 3 });
+const config = mbtConfig({ cases: 24, seed: 3 });
 const cov = new Coverage("portal", {
   states: [
     "tasks",
@@ -124,7 +139,7 @@ const cov = new Coverage("portal", {
     "live_task_converges",
     "stream_status_honest",
   ],
-  faults: [...FAULTS, ...SSE_FAULTS, "sse_unavailable"],
+  faults: [...HTTP_FAULTS, "late", ...SSE_FAULTS.map((f) => `sse_${f}`), "sse_unavailable"],
 });
 
 const fingerprint = createHash("sha256");
@@ -150,15 +165,17 @@ const paneOpen = (m: Model) => (m.view === "tasks" && m.task !== null) || (m.vie
 /** A table's column widths, to prove a confirm moves none. */
 const columns = (table: Locator) =>
   table.locator("thead th").evaluateAll((ths) => ths.map((th) => Math.round(th.getBoundingClientRect().width)));
-/** The widths once the layout has settled (a pane that just closed animates). */
+/** The widths once the layout has settled (a pane that just closed animates): no sleeps, its animations' end. */
 async function settledColumns(table: Locator) {
-  let last = "";
-  for (;;) {
-    const now = JSON.stringify(await columns(table));
-    if (now === last) return JSON.parse(now) as number[];
-    last = now;
-    await table.page().waitForTimeout(150);
-  }
+  await table.evaluate(() =>
+    Promise.all(
+      document
+        .getAnimations()
+        .filter((a) => a.effect?.getTiming().iterations !== Infinity)
+        .map((a) => a.finished.catch(() => {})),
+    ),
+  );
+  return columns(table);
 }
 
 /** The page matches the model (checked after every step). */
@@ -192,12 +209,12 @@ async function check(m: Model, { page }: Real) {
       if (!m.tokens.length) await expect(card).toContainText("No API keys or browser sessions yet.");
       cov.invariant("rows_match_server");
     } else if (m.view === "settings") {
-      // Runtimes refetch every 5 s (and after a write); the owner follows the stream.
+      // Runtimes refetch after a write and on a change; the owner follows the stream.
       const rt = runtimesCard(page);
-      await expect(rt.locator("[data-runtime]:visible")).toHaveCount(m.runtimes.length, { timeout: 8000 });
+      await expect(rt.locator("[data-runtime]:visible")).toHaveCount(m.runtimes.length);
       if (!m.runtimes.length) await expect(rt).toContainText("No runtime yet.");
       const reset = ownerCard(page).getByRole("button", { name: "Reset owner…" });
-      await expect(reset).toHaveCount(m.owner ? 1 : 0, { timeout: 8000 });
+      await expect(reset).toHaveCount(m.owner ? 1 : 0);
       cov.invariant("rows_match_server");
     } else if (m.view === "tasks") {
       await expectLiveTask(m, page);
@@ -228,7 +245,6 @@ async function expectLiveTask(m: Model, page: Page) {
         const rev = Number(text.match(/ r(\d+)$/)?.[1] ?? -1);
         return rev >= m.minRev && rev <= m.rev;
       },
-      { timeout: 8000 },
     )
     .toBe(true);
   cov.invariant("live_task_converges");
@@ -257,7 +273,19 @@ const opener = (m: Model, page: Page): Locator => {
 async function goTo(m: Model, page: Page, view: View) {
   if (m.view === view) return;
   await openView(page, viewLabel[view]);
+  await motion();
   Object.assign(m, { view, task: null, bot: false });
+}
+
+/** The sequence's mocked server (its Scheduler runs the page's clock). */
+let running: MockServer | null = null;
+/**
+ * Lets a pane open or close: the portal ends that motion on its own clock
+ * (a frame, then a --duration-layout timer, 275 ms), so the paused clock
+ * runs a frame and then past the timer, the page settling in between.
+ */
+async function motion() {
+  for (const ms of [20, 300]) await running!.sched!.advance(ms);
 }
 
 /** The bot pane's Settings tab (where Archive lives), opened from the Bots list. */
@@ -273,6 +301,7 @@ async function openBotPane(m: Model, page: Page) {
     if ((await toggle.textContent())?.startsWith("Archived")) await toggle.click();
   }
   await list.locator("#bot-ops-bot").click();
+  await motion();
   await botPane(page).getByRole("tab", { name: /settings/i }).click();
   await expect(archiveCard(page)).toBeVisible();
   m.bot = true;
@@ -283,8 +312,19 @@ abstract class Step implements fc.AsyncCommand<Model, Real> {
   abstract check: (m: Readonly<Model>) => boolean;
   abstract act(m: Model, r: Real): Promise<void>;
   async run(m: Model, r: Real) {
+    try {
+      await this.step(m, r);
+    } catch (e) {
+      // The mock's last requests explain most failures.
+      if (e instanceof Error) e.message += `\nLast requests: ${r.srv.http.log.slice(-8).join(" | ")}`;
+      throw e;
+    }
+  }
+  private async step(m: Model, r: Real) {
     const from = stateOf(m);
     await this.act(m, r);
+    // Every step ends with the page's motion run out (a fixed amount of its clock).
+    await motion();
     cov.transition(from, this.name, stateOf(m));
     if (m.width === 390) cov.state("phone");
     if (!m.streamUp) cov.state("stream:down");
@@ -491,30 +531,70 @@ class OpenArchive extends Step {
   }
 }
 
-const failText: Partial<Record<Fault, RegExp>> = {
-  conflict: /HTTP 409/,
-  server_error: /HTTP 500/,
-  timeout: /Could not reach the server\. Check the connection/,
-  malformed: /reply could not be read\. Reload/,
-};
+/** packages/ui/src/components/toast.tsx `TOAST_TIMEOUT_MS` (that module needs a DOM). */
+const TOAST_TIMEOUT_MS = 4000;
+
+/**
+ * The toasts time out on the page's clock (paused): run it past their
+ * timeout, the pointer off them (hover pauses a toast), so none covers the
+ * phone's Views menu at the next step.
+ */
+async function toastsTimeOut({ page, srv }: Real) {
+  await page.mouse.move(0, 0);
+  await srv.sched!.advance(TOAST_TIMEOUT_MS);
+  await expect(page.getByRole("region", { name: "Notifications" }).locator("[data-kind]")).toHaveCount(0);
+}
+
+/** What a failed write says, by fault (web/lib/portal-write.ts `failure`). */
+const failText = (f: HttpFault): RegExp =>
+  f === "malformed"
+    ? /reply could not be read\. Reload/
+    : f === "network" || f === "timeout"
+      ? /Could not reach the server\. Check the connection/
+      : new RegExp(`HTTP ${HTTP_STATUS[f]}`);
 /** What a person should never read in an error: a JS exception or parser's words. */
 const RAW_ERROR = /TypeError|SyntaxError|Failed to fetch|Unexpected token|JSON|^Error:/;
 
 /** A failed write's text names the cause and the next step, never a raw error. */
-async function readableError(el: Locator, fault: Fault) {
-  if (failText[fault]) await expect(el).toContainText(failText[fault]!);
+async function readableError(el: Locator, fault: HttpFault) {
+  await expect(el).toContainText(failText(fault));
   expect(await el.textContent()).not.toMatch(RAW_ERROR);
   cov.invariant("error_text_readable");
 }
 
-/** The open dialog's confirm, answered with `fault`. */
+/**
+ * Sends the planned write and runs it out: a late reply is held while the
+ * dialog stays busy (Esc does nothing), then released on the page's clock;
+ * a timed-out one hangs until its connection fails.
+ */
+async function answer({ page, srv }: Real, fault: HttpFault, late: boolean, press: () => Promise<void>, busy?: Locator) {
+  srv.planWrite(fault, late);
+  await press();
+  if (!late && fault !== "timeout") return;
+  await expect.poll(() => srv.http.pending().length).toBe(1);
+  if (busy) {
+    await expect(busy).toHaveAttribute("aria-busy", "true");
+    cov.guard("esc:dismisses_when_idle", false);
+    await page.keyboard.press("Escape");
+    await expect(dialogOf(page)).toHaveCount(1);
+    cov.invariant("busy_dialog_ignores_esc");
+  }
+  if (fault === "timeout") await srv.http.abortHung();
+  else await srv.sched!.advance(LATE_MS);
+}
+
+/** The open dialog's confirm, answered with `fault` (`late`: after LATE_MS). */
 class Confirm extends Step {
   name = "confirm";
-  constructor(readonly fault: Fault) {
+  constructor(
+    readonly fault: HttpFault,
+    readonly late: boolean,
+  ) {
     super();
   }
   check = (m: Readonly<Model>) => !!m.overlay && m.overlay !== "mint_secret";
-  async act(m: Model, { page, srv }: Real) {
+  async act(m: Model, r: Real) {
+    const { page, srv } = r;
     const dialog = dialogOf(page);
     const label =
       m.overlay === "mint"
@@ -526,22 +606,14 @@ class Confirm extends Step {
             : m.overlay === "reset"
               ? "Reset owner"
               : "Archive ops-bot";
-    srv.nextFault = this.fault;
-    await dialog.getByRole("button", { name: label, exact: true }).click();
     // The confirm is the footer's last button (by position: busy hides its label).
     const confirm = dialog.locator("footer button").last();
-    if (this.fault === "late") {
-      // While the write is out the dialog is busy: Esc does nothing.
-      await expect(confirm).toHaveAttribute("aria-busy", "true");
-      cov.guard("esc:dismisses_when_idle", false);
-      await page.keyboard.press("Escape");
-      await expect(dialog).toHaveCount(1);
-      cov.invariant("busy_dialog_ignores_esc");
-    }
-    const ok = this.fault === "ok" || this.fault === "late";
-    if (!ok) {
+    // While the write is out the dialog is busy: Esc does nothing.
+    await answer(r, this.fault, this.late, () => dialog.getByRole("button", { name: label, exact: true }).click(), confirm);
+    if (this.late) cov.fault("late", true);
+    if (this.fault !== "ok") {
       const alert = dialog.getByRole("alert");
-      await expect(alert).toBeVisible({ timeout: 5000 });
+      await expect(alert).toBeVisible();
       await readableError(alert, this.fault);
       // What the user typed survives the failure, ready to retry.
       if (m.overlay === "mint") {
@@ -559,7 +631,7 @@ class Confirm extends Step {
     const was = m.overlay;
     m.failed = false;
     if (was === "mint") {
-      await expect(page.getByRole("dialog", { name: "Copy your new API key" })).toBeVisible({ timeout: 5000 });
+      await expect(page.getByRole("dialog", { name: "Copy your new API key" })).toBeVisible();
       await expect(page.locator("[data-secret]")).toContainText("axe_k_");
       m.minted++;
       m.tokens.push({ id: srv.tokens.at(-1)!.id, label: `device ${m.minted}` });
@@ -567,7 +639,7 @@ class Confirm extends Step {
       cov.fault(this.fault, true);
       return;
     }
-    await expect(dialog).toHaveCount(0, { timeout: 5000 });
+    await expect(dialog).toHaveCount(0);
     const toast =
       was === "revoke"
         ? `Revoked api key ${m.tokens.find((t) => String(t.id) === m.target)!.label}.`
@@ -578,6 +650,7 @@ class Confirm extends Step {
             : "Archived:";
     await expect(notice(page, toast).first()).toBeVisible();
     cov.invariant("success_toast");
+    await toastsTimeOut(r);
     if (was === "revoke") m.tokens = m.tokens.filter((t) => String(t.id) !== m.target);
     if (was === "remove") m.runtimes = m.runtimes.filter((n) => n !== m.target);
     if (was === "reset") m.owner = false;
@@ -588,7 +661,7 @@ class Confirm extends Step {
     cov.fault(this.fault, true);
   }
   toString() {
-    return `confirm(${this.fault})`;
+    return `confirm(${this.fault}${this.late ? ", late" : ""})`;
   }
 }
 
@@ -606,11 +679,15 @@ class MintDone extends Step {
 /** Unarchive needs no confirm: its outcome, or its error, is a toast. */
 class Unarchive extends Step {
   name = "unarchive";
-  constructor(readonly fault: Fault) {
+  constructor(
+    readonly fault: HttpFault,
+    readonly late: boolean,
+  ) {
     super();
   }
   check = (m: Readonly<Model>) => !m.overlay;
-  async act(m: Model, { page, srv }: Real) {
+  async act(m: Model, r: Real) {
+    const { page } = r;
     await openBotPane(m, page);
     cov.guard("unarchive:archived", m.archived);
     const button = archiveCard(page).getByRole("button", { name: "Unarchive" });
@@ -618,23 +695,25 @@ class Unarchive extends Step {
       await expect(button).toHaveCount(0);
       return;
     }
-    srv.nextFault = this.fault;
-    await button.click();
-    if (this.fault === "ok" || this.fault === "late") {
-      await expect(notice(page, /^Unarchived/).first()).toBeVisible({ timeout: 5000 });
+    await answer(r, this.fault, this.late, () => button.click());
+    if (this.late) cov.fault("late", true);
+    if (this.fault === "ok") {
+      await expect(notice(page, /^Unarchived/).first()).toBeVisible();
       cov.invariant("success_toast");
+      await toastsTimeOut(r);
       m.archived = false;
       if (m.streamUp) catchUp(m);
     } else {
       const error = page.getByRole("region", { name: "Notifications" }).locator('[data-kind="error"]').first();
-      await expect(error).toBeVisible({ timeout: 5000 });
+      await expect(error).toBeVisible();
       await readableError(error, this.fault);
       await expect(button).toBeEnabled();
+      await toastsTimeOut(r);
     }
     cov.fault(this.fault, true);
   }
   toString() {
-    return `unarchive(${this.fault})`;
+    return `unarchive(${this.fault}${this.late ? ", late" : ""})`;
   }
 }
 
@@ -659,12 +738,13 @@ class ServerChange extends Step {
     m.rev++;
     const told = srv.deliver(this.fault);
     if (!m.streamUp) {
-      // No stream: the portal polls every 5 s meanwhile.
+      // No stream: the portal polls every 5 s of its clock meanwhile.
+      await srv.sched!.advance(5000);
       catchUp(m);
-      cov.fault(this.fault, true);
+      cov.fault(`sse_${this.fault}`, true);
     } else if (told) {
       catchUp(m);
-      cov.fault(this.fault, true);
+      cov.fault(`sse_${this.fault}`, true);
     } else {
       m.dropped++;
     }
@@ -679,11 +759,8 @@ class StreamDown extends Step {
   name = "stream_down";
   check = (m: Readonly<Model>) => m.streamUp;
   async act(m: Model, { page, srv }: Real) {
-    srv.up = false;
-    srv.dropClients();
-    await expect(page.locator("#app-nav span[data-live]")).toHaveAttribute("title", "Reconnecting · polling 5s", {
-      timeout: 5000,
-    });
+    srv.sse.down();
+    await expect(page.locator("#app-nav span[data-live]")).toHaveAttribute("title", "Reconnecting · polling 5s");
     cov.invariant("stream_status_honest");
     m.streamUp = false;
   }
@@ -694,8 +771,14 @@ class StreamUp extends Step {
   name = "stream_up";
   check = (m: Readonly<Model>) => !m.streamUp;
   async act(m: Model, { page, srv }: Real) {
-    srv.up = true;
-    await expect(page.locator("#app-nav span[data-live]")).toHaveAttribute("title", "Live · SSE", { timeout: 12000 });
+    srv.sse.up();
+    // The page reopens the stream every 3 s of its clock.
+    const opened = srv.sse.opened;
+    for (let i = 0; i < 4 && srv.sse.opened === opened; i++) {
+      await srv.sched!.advance(3000);
+      await expect.poll(() => srv.sse.opened, { timeout: 2000 }).toBeGreaterThan(opened).catch(() => {});
+    }
+    await expect(page.locator("#app-nav span[data-live]")).toHaveAttribute("title", "Live · SSE");
     cov.invariant("stream_status_honest");
     m.streamUp = true;
     // Reconnecting reloads, and later changes arrive again.
@@ -706,7 +789,8 @@ class StreamUp extends Step {
 
 const views: View[] = ["tasks", "bots", "access", "settings"];
 const go = fc.constantFrom(...views).map((v) => new Go(v));
-const confirm = faultArb({ ok: 3 }).map((f) => new Confirm(f));
+const late = fc.boolean();
+const confirm = fc.tuple(httpFaultArb({ ok: 6 }), late).map(([f, l]) => new Confirm(f, l));
 // Confirm (and Esc) apply only while a dialog is open: weighed up so most
 // dialogs get answered, with every fault.
 const commands = [
@@ -716,12 +800,15 @@ const commands = [
   fc.constant(new OpenBot()),
   fc.constant(new Esc()),
   fc.constant(new OpenMint()),
+  // Applies only on the new key's secret: weighed up so Done is pressed, not only Esc.
+  fc.constant(new MintDone()),
+  fc.constant(new MintDone()),
   fc.constant(new MintDone()),
   fc.nat(5).map((i) => new OpenRevoke(i)),
   fc.nat(3).map((i) => new OpenRemove(i)),
   fc.constant(new OpenReset()),
   fc.constant(new OpenArchive()),
-  faultArb({ ok: 3 }).map((f) => new Unarchive(f)),
+  fc.tuple(httpFaultArb({ ok: 3 }), late).map(([f, l]) => new Unarchive(f, l)),
   confirm,
   confirm,
   confirm,
@@ -747,6 +834,7 @@ test.describe.configure({ mode: "serial" });
 test(`portal matches its model over ${config.cases} seeded sequences (seed ${config.seed})`, async ({ browser }) => {
   test.setTimeout(Math.max(10, config.cases) * 30_000);
   const srv = new MockServer();
+  srv.serve();
   await srv.start();
   try {
     await runMbt(
@@ -762,7 +850,7 @@ test(`portal matches its model over ${config.cases} seeded sequences (seed ${con
         mbtCommands(config, traced, { maxCommands: 30, size: "max" }),
         async (width, start, cmds) => {
           cov.sequence();
-          srv.reset(start);
+          await srv.reset(start);
           const context = await browser.newContext({
             viewport: { width, height: width === 390 ? 844 : 1000 },
             timezoneId: "UTC",
@@ -773,7 +861,10 @@ test(`portal matches its model over ${config.cases} seeded sequences (seed ${con
           context.setDefaultTimeout(10_000);
           try {
             const page = await mount(context, srv);
+            running = srv;
             await page.goto(`/${start.view}?server=http://axe.test`);
+            // The stream's leader election waits 300 ms of the page's clock.
+            await srv.sched!.advance(400);
             await expect(page.locator("#app-nav span[data-live]")).toHaveAttribute("title", "Live · SSE");
             const m: Model = {
               width,
