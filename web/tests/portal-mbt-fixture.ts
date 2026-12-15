@@ -2,7 +2,7 @@ import { createServer, type Server, type ServerResponse } from "node:http";
 import type { BrowserContext, Page, Route } from "@playwright/test";
 import { faultResponse, type Fault } from "@axe-os/ui/testing";
 import { bot as fixtureBot, bots as fixtureBots, mockBots } from "./bots-fixture";
-import { tasks as fixtureTasks } from "./fixtures";
+import { taskListAnswer, tasks as fixtureTasks } from "./fixtures";
 
 // The mocked axe server behind the portal MBT (portal.mbt.spec.ts): the
 // reads the Tasks, Bots, Access and Settings views make, the five existing
@@ -199,8 +199,9 @@ export async function mount(context: BrowserContext, srv: MockServer): Promise<P
 
   // Tasks: the list and the live task follow the server's revision.
   await page.route(/^http:\/\/axe\.test\/api\/tasks(\/\d+)?(\?.*)?$/, (route) => {
-    const path = new URL(route.request().url()).pathname;
-    if (path === "/api/tasks") return reply(route, srv.tasks());
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    if (path === "/api/tasks") return reply(route, taskListAnswer(url, srv.tasks()));
     const id = Number(path.split("/").pop());
     return reply(route, srv.tasks().find((t) => t.id === id));
   });
