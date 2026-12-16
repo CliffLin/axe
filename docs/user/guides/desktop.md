@@ -13,13 +13,13 @@ you should see so a person or an agent can verify the install end to end.
 
 ## 1. Download and install the DMG
 
-Builds live on [GitHub Releases](https://github.com/popodidi/axe/releases) in
-two channels (`desktop/electron-builder.yml`, `.github/workflows/build-desktop.yml`):
+Builds live on [GitHub Releases](https://github.com/popodidi/axe/releases),
+in the same releases as Axe Core (the `axe` binary), in two channels (`desktop/electron-builder.yml`, `.github/workflows/build-desktop.yml`):
 
 | Channel | GitHub release | Asset |
 |---|---|---|
-| **Beta** | `vX.Y.Z` release | `Axe-Desktop-X.Y.Z-arm64.dmg` |
-| **Edge** | `desktop-v…-edge…` prerelease (builds of `main`) | `Axe-Desktop-<version>-arm64.dmg` |
+| **Beta** | `vX.Y.Z` release (`Axe vX.Y.Z`) | `Axe-Desktop-X.Y.Z-arm64.dmg` |
+| **Edge** | the `edge` prerelease (`Axe edge`, the build of `main`'s head) | `Axe-Desktop-<version>-arm64.dmg` |
 
 1. Download the `.dmg` for your chosen channel (Beta for tested releases; Edge
    for the latest `main` build).
