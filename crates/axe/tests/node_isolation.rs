@@ -53,7 +53,8 @@
 //!   once. Test 2: b's key naming a is refused on the node routes and the
 //!   WebSocket link.
 //! - Node lifecycle (§3.6): `axe node add|list|show|drain|undrain|
-//!   rotate-key|reconcile|rm`; a drained node claims nothing new; a bot
+//!   rotate-key|reconcile|rm`; a drained node claims no new task (its bots
+//!   keep answering); a bot
 //!   moved with `axe bot set --node` loses its sessions and tunnels, is
 //!   told by a wake, and runs only on its new node; `rm` is refused while
 //!   bots live on a node, `rm --force` pauses and unbinds them. All of it
@@ -2169,8 +2170,10 @@ fn a_bot_runs_only_on_its_own_nodes_runtimes() {
     let explained = srv.ok(&["rule", "explain", "--bot", "y"]);
     assert!(explained.contains("node: b (runtimes: "), "{explained}");
     srv.ok(&["task", "add", "--title", "routed", "--owner", "bot:y"]);
+    // Claimed first, then refused: wait for the refusal itself.
     wait("b to refuse the routed task", 60, || {
-        srv.get("/api/tasks/1")["state"] != "pending"
+        srv.ok(&["task", "log", "1"])
+            .contains("no configured agent for any use entry")
     });
     let log = srv.ok(&["task", "log", "1"]);
     assert!(
@@ -2557,8 +2560,8 @@ impl Rng {
 /// undrain nodes), bots x and y (create tasks for anyone, change, note on
 /// and abort any task) and nodes a and b (list, claim and finish tasks and
 /// wakes). After every step: every task or wake a node claimed belongs to
-/// work bound to that node (its owner bot's node, or default), never while
-/// it drains; every bot write went through only on its own work. At the
+/// work bound to that node (its owner bot's node, or default), a task never
+/// while it drains (its bots' wakes still run); every bot write went through only on its own work. At the
 /// end, every task event by a bot is on that bot's task. `AXE_MBT_CASES`
 /// sets the number of sequences (default 6).
 #[test]
@@ -2766,8 +2769,9 @@ fn model_case(seed: u64) {
                 let (_, ready) = send("bot_ready", json!({}));
                 for name in ready.as_array().unwrap() {
                     let b = BOTS.iter().position(|x| name == x).unwrap();
+                    // A draining node's bots keep answering (soft drain).
                     assert!(
-                        runs_on(&bot_node[b], n) && !draining[n],
+                        runs_on(&bot_node[b], n),
                         "{}",
                         log(step, &format!("{} listed bot {name}", NODES[n]))
                     );
@@ -2780,7 +2784,7 @@ fn model_case(seed: u64) {
                 assert_eq!(s, 200, "{}", log(step, &v.to_string()));
                 if let Some(run) = v["run"].as_i64() {
                     assert!(
-                        runs_on(&bot_node[b], n) && !draining[n],
+                        runs_on(&bot_node[b], n),
                         "{}",
                         log(
                             step,
