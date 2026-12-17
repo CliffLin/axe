@@ -22,7 +22,7 @@ import { ProfileSetup } from "./components/profile-setup";
 import { ProfileSwitcher } from "./components/profile-switcher";
 import { SettingsDialog, type SettingsSection } from "./components/settings-dialog";
 import { useVoiceSettingsRequest } from "./stt";
-import { ChromeButton, DockGlyph, FloatGlyph, GearGlyph, PortalGlyph, SearchGlyph, TitleBar } from "./components/title-bar";
+import { ChromeButton, DockGlyph, FloatGlyph, MoonGlyph, PortalGlyph, SearchGlyph, SunGlyph, TitleBar } from "./components/title-bar";
 import shell from "./components/shell.module.css";
 import { workspaceInsets } from "./companion-geometry";
 import { NotifyOffer } from "./components/notify-offer";
@@ -118,7 +118,7 @@ function Shell() {
     lastActive.current = activeId;
     store.setState({ chatId: null, threadId: null, threadDraft: null, cmdk: false, lightbox: null });
   }, [activeId, store]);
-  useTheme(state?.app.theme);
+  const resolvedTheme = useTheme(state?.app.theme);
   useClientSettings(active);
   useRcUi(api, store, activeId ?? undefined);
   if (!state) return <Frame>{null}</Frame>;
@@ -153,8 +153,12 @@ function Shell() {
           <ChromeButton label="Open Portal" disabled={!activeId} onClick={() => void api.openPortal()}>
             <PortalGlyph />
           </ChromeButton>
-          <ChromeButton label="Settings" onClick={openSettings} testId="chrome-settings">
-            <GearGlyph />
+          <ChromeButton
+            label={resolvedTheme === "light" ? "Switch to dark theme" : "Switch to light theme"}
+            onClick={() => void api.setAppSettings({ theme: resolvedTheme === "light" ? "dark" : "light" })}
+            testId="chrome-theme"
+          >
+            {resolvedTheme === "light" ? <MoonGlyph /> : <SunGlyph />}
           </ChromeButton>
           {activeId && (
             <ChromeButton label={docked ? "Float companion (⌘B)" : `Dock companion ${side} (⌘B)`} pressed={docked} onClick={() => store.getState().toggleDock()} testId="chrome-dock">
