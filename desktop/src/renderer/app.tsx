@@ -28,7 +28,7 @@ import { ChromeButton, DockGlyph, FloatGlyph, GearGlyph, PortalGlyph, SearchGlyp
 import shell from "./components/shell.module.css";
 import { workspaceInsets } from "./companion-geometry";
 import { NotifyOffer } from "./components/notify-offer";
-import { UpdateBanner, useUpdates } from "./components/update-banner";
+import { UpdateBanner, UpdateRequired, useUpdates } from "./components/update-banner";
 import banners from "./components/activation-banner.module.css";
 import { clampWidth, createHud, HudContext, useHud, useHudStore, type HudStore } from "./hud-store";
 import { useAxe } from "./api";
@@ -66,7 +66,7 @@ export function Providers({
 
 /** The frame: the chrome strip, the workspace card (the canvas) and what
  * comes over them. The workspace yields room to a docked companion. */
-function Frame({ start, end, children }: { start?: React.ReactNode; end?: React.ReactNode; children: React.ReactNode }) {
+function Frame({ start, middle, end, children }: { start?: React.ReactNode; middle?: React.ReactNode; end?: React.ReactNode; children: React.ReactNode }) {
   const form = useHud((s) => s.form);
   const side = useHud((s) => s.side);
   const width = useHud((s) => s.width);
@@ -75,7 +75,7 @@ function Frame({ start, end, children }: { start?: React.ReactNode; end?: React.
   const vars = { "--ws-left": `${i.left}px`, "--ws-right": `${i.right}px` } as React.CSSProperties;
   return (
     <div className={shell.root} style={vars} data-form={form} data-side={side} data-resizing={resizing || undefined}>
-      <TitleBar start={start} end={end} />
+      <TitleBar start={start} middle={middle} end={end} />
       <main className={shell.workspace} data-testid="workspace" aria-label="Workspace">
         <DotCanvas />
       </main>
@@ -133,6 +133,13 @@ function Shell() {
   const docked = form === "side";
   return (
     <Frame
+      middle={
+        <div className={banners.pills}>
+          <ActivationBanner state={state} onSettings={openSettings} />
+          {!state.activation.error && <CliBanner />}
+          <UpdateBanner state={updates} />
+        </div>
+      }
       start={
         activeId && (
           <ChromeButton label="Search (⌘K)" pressed={cmdk} onClick={() => store.getState().setCmdk(!cmdk)} testId="chrome-search">
@@ -158,9 +165,7 @@ function Shell() {
       }
     >
       <div className={banners.stack}>
-        <ActivationBanner state={state} onSettings={openSettings} />
-        {!state.activation.error && <CliBanner />}
-        <UpdateBanner state={updates} />
+        <UpdateRequired state={updates} />
         <NotifyOffer profile={activeId ?? null} />
       </div>
       {activeId && (
