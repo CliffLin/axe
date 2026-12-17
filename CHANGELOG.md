@@ -4,6 +4,12 @@ User-facing changes per release, newest first. Each `## vX.Y.Z` section is
 written in the release's version-bump pull request and opens that release's
 GitHub release notes as "What's new" (`scripts/release_notes.py`).
 
+## Unreleased
+
+### Fixes
+
+- **Picking a chat or thread in axe Desktop no longer scrolls through it.** A ⌘K pick of a thread in another chat, or of another thread in the open chat, could glide the lane through its whole history to the end, because the list kept the last chat's position and took your own newer messages there as just sent. Now each chat and thread opens at its latest message at once, and the chat beside an open thread stays where it was. (task 3790)
+
 ## v0.13.0
 
 Upgrading from v0.12.0: the server moves the database from schema v53 to v55 in place on first open (v54 moves bot subscriptions into a shared `subscriptions` table unchanged and adds notifications; v55 adds each run's `end_reason`); back up first (`axe backup`). `axe form ask` now needs `--channel chat` or `--channel tg`, and `--no-telegram` is gone: add `--channel tg` where you pass `--bot`; a test form that used `--no-telegram` goes to a test chat with `--channel chat --chat ID`. (#533, #548, #552)
