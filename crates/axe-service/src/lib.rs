@@ -13,11 +13,12 @@
 //! requests from the same [`Op`]s.
 //!
 //! Nouns move here one at a time (`rule`, `repo`, `stt`, `task`, `goal`,
-//! `routine` so far, and the `rc` relay); the server's own route table
+//! `routine` so far, `chat`'s empty-thread upkeep, and the `rc` relay); the server's own route table
 //! (`crates/axe-server/src/server.rs`, `access.rs`) still serves the rest.
 //! `crates/axe/tests/service_ops.rs` keeps the registry, the server, the CLI
 //! and `docs/user/reference/api.md` in step.
 mod caller;
+mod chat_ops;
 mod error;
 mod goal_ops;
 mod host;
@@ -89,6 +90,8 @@ pub static OPS: &[&Op] = &[
     &routine_ops::RESUME,
     &routine_ops::TRIGGER,
     &routine_ops::RM,
+    &chat_ops::EMPTY,
+    &chat_ops::PRUNE,
     &rc_ops::LIST,
     &rc_ops::SHOW,
     &rc_ops::SET,
@@ -119,6 +122,9 @@ pub mod ops {
             Add, Change, Record, Rename, Set, ACTIVATE, ADD, DONE, JOIN, LEAVE, LIST, LOG, PAUSE,
             RECORD, RENAME, RESUME, RM, SET, SHOW,
         };
+    }
+    pub mod chat {
+        pub use crate::chat_ops::{EMPTY, PRUNE};
     }
     pub mod rc {
         pub use crate::rc_ops::{client_error, rc_error, DO, LIST, ONLY, SET, SHOW, TIMEOUT};

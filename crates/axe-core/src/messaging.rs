@@ -1412,6 +1412,45 @@ pub fn thread(
     Ok((c, true))
 }
 
+/// The threads nobody wrote in: opened, never posted to (before task 3826,
+/// Desktop opened a thread when Reply in thread was pressed, not on the
+/// first message), oldest first. A thread with a bot context is kept (a
+/// bot ran there), as is any thread with a message, even a deleted one.
+/// `apply` deletes them (their chat and member rows; the root message
+/// keeps no marker), else they are only listed. Who may: the caller's
+/// gate (`chat.empty` / `chat.prune`, owner only); the caller then tells
+/// each thread's readers (a chat change: `chat_removed`).
+pub fn prune_empty_threads(conn: &mut Connection, apply: bool) -> Result<Vec<Chat>> {
+    let behavior = if apply {
+        TransactionBehavior::Immediate
+    } else {
+        TransactionBehavior::Deferred
+    };
+    let tx = conn.transaction_with_behavior(behavior)?;
+    let ids: Vec<i64> = tx
+        .prepare(
+            "SELECT c.id FROM chats c WHERE c.kind='thread'
+               AND NOT EXISTS (SELECT 1 FROM chat_messages m WHERE m.chat_id=c.id)
+               AND NOT EXISTS (SELECT 1 FROM bot_contexts b WHERE b.channel='axe_chat'
+                 AND b.chat_id=c.id)
+             ORDER BY c.id",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let found = ids
+        .iter()
+        .map(|&id| load(&tx, iam::OWNER, id))
+        .collect::<Result<Vec<_>>>()?;
+    if apply {
+        for id in &ids {
+            tx.execute("DELETE FROM chat_members WHERE chat_id=?1", [id])?;
+            tx.execute("DELETE FROM chats WHERE id=?1", [id])?;
+        }
+        tx.commit()?;
+    }
+    Ok(found)
+}
+
 /// A press of button `data` on message `msg` of chat `chat` (the button
 /// row a bot posted, `flags.buttons`): stored as a `button` message
 /// replying to it, whose text is the button's data and `flags.press` says
@@ -2116,7 +2155,8 @@ impl Feed {
                 f["chat"] = json!(load(conn, &self.who, chat)?);
                 return Ok(vec![f]);
             }
-            if self.seen.remove(&chat) {
+            // The owner sees every chat: one it no longer sees is gone.
+            if self.seen.remove(&chat) || is_owner(&self.who) {
                 return Ok(vec![json!({"type": "chat_removed", "chat_id": chat})]);
             }
             return Ok(Vec::new());

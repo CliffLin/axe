@@ -6820,6 +6820,14 @@ enum ChatCmd {
         #[arg(long)]
         undo: bool,
     },
+    /// List threads nobody wrote in (opened, no message); --apply deletes
+    /// them (the owner only)
+    Prune {
+        #[arg(long)]
+        apply: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -10889,6 +10897,33 @@ fn run_chat(c: &Client, actor: &str, command: &ChatCmd) -> Result<()> {
         ChatCmd::Archive { chat, undo } => {
             let v: Value = c.send("PATCH", &base(chat_id(chat)?), json!({"archived": !undo}))?;
             println!("{}", chat_line(&v));
+        }
+        ChatCmd::Prune { apply, json } => {
+            use axe_service::ops::chat::{EMPTY, PRUNE};
+            let op = if *apply { &PRUNE } else { &EMPTY };
+            let v: Value = if *apply {
+                c.send(op.method(), &op.url(&[]), json!({}))?
+            } else {
+                c.get(&op.url(&[]), &[])?
+            };
+            if *json {
+                println!("{v}");
+                return Ok(());
+            }
+            let threads = v["threads"].as_array().cloned().unwrap_or_default();
+            for t in &threads {
+                println!("{}", chat_line(t));
+            }
+            let n = threads.len();
+            println!(
+                "{n} empty thread{} {}",
+                if n == 1 { "" } else { "s" },
+                if *apply {
+                    "deleted"
+                } else {
+                    "(--apply deletes them)"
+                }
+            );
         }
     }
     Ok(())

@@ -50,6 +50,7 @@ impl Host for Db {
         Err(ServiceError::bad_request("not in this test"))
     }
     fn changed(&self) {}
+    fn chat_changed(&self, _: i64) {}
     fn rc_clients(&self) -> Vec<Value> {
         Vec::new()
     }

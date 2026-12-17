@@ -97,6 +97,7 @@ export function Hud({
   const resizing = useHud((s) => s.resizing);
   const chatId = useHud((s) => s.chatId);
   const threadId = useHud((s) => s.threadId);
+  const threadDraft = useHud((s) => s.threadDraft);
   const cmdk = useHud((s) => s.cmdk);
   const lightbox = useHud((s) => s.lightbox);
   const connected = conn.status === "connected" || conn.status === "reconnecting";
@@ -130,6 +131,16 @@ export function Hud({
 
   const focusComposer = () =>
     (card.current?.querySelector<HTMLTextAreaElement>('[data-pane="primary"] textarea') ?? null)?.focus();
+  /** Focus left the thread's composer: writing goes on in the chat's. */
+  const typingInThread = () => !!document.activeElement?.matches('[data-pane="thread"] textarea');
+  /** After a thread closes: the chat's composer when one was writing in
+   * the thread (task 3826: the thread's composer had taken focus on open),
+   * else what opened the thread. */
+  const returnFocus = useCallback((typing: boolean) => {
+    const o = opener.current;
+    const main = () => card.current?.querySelector<HTMLTextAreaElement>('[data-pane="primary"] textarea')?.focus();
+    requestAnimationFrame(() => (!typing && o?.isConnected ? o.focus() : main()));
+  }, []);
 
   /** Opens (or finds) the owner's chat with `name` and shows it, composer focused. */
   const openBot = useCallback(
@@ -240,19 +251,17 @@ export function Hud({
         e.preventDefault();
         store.getState().takeOver();
       } else if (e.key === "Escape" && !e.defaultPrevented) {
+        const typing = typingInThread();
         const before = store.getState();
         const closed = before.escape();
         if (closed) e.preventDefault();
-        if (closed === "thread") {
-          const o = opener.current;
-          requestAnimationFrame(() => (o?.isConnected ? o.focus() : focusComposer()));
-        }
+        if (closed === "thread") returnFocus(typing);
         if (closed === "card") requestAnimationFrame(() => pill.current?.focus());
       }
     };
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
-  }, [store]);
+  }, [store, returnFocus]);
 
   const openFromPill = () => {
     store.getState().open();
@@ -260,9 +269,9 @@ export function Hud({
   };
 
   const closeThread = () => {
+    const typing = typingInThread();
     store.getState().closeThread();
-    const o = opener.current;
-    requestAnimationFrame(() => (o?.isConnected ? o.focus() : focusComposer()));
+    returnFocus(typing);
   };
 
   const bot = chat ? chatTitle(chat, me) : (botsOf(list[0] ?? { members: [] })[0] ?? "axe");
@@ -387,9 +396,19 @@ export function Hud({
         capabilities={conn.capabilities}
         status={status}
         onSwitcher={() => store.getState().setCmdk(true)}
+        draft={threadDraft}
         onOpenThread={(t, o) => {
+          // A draft's first send keeps the draft's opener (and the focus).
+          const s = store.getState();
+          s.openThread(t.id);
+          if (!o) return;
           opener.current = o;
-          store.getState().openThread(t.id);
+          // Opened by a click: its composer takes focus (task 3826).
+          s.focusComposer(t.id);
+        }}
+        onDraftThread={(root, o) => {
+          opener.current = o;
+          store.getState().draftThread(root);
         }}
         onCloseThread={closeThread}
         onChat={(id) => store.getState().setChat(id)}

@@ -19,6 +19,13 @@ async function openThread(page: Page) {
   await expect(page.locator('[data-pane="thread"]')).toBeVisible();
 }
 
+/** A draft thread's first send (task 3826): the thread exists from here on. */
+async function firstReply(page: Page, text: string) {
+  await page.getByRole("textbox", { name: "Reply in thread" }).fill(text);
+  await page.getByRole("textbox", { name: "Reply in thread" }).press("Enter");
+  await expect(page.getByRole("log", { name: "Thread messages" })).toContainText(text);
+}
+
 test("narrow: the thread replaces the primary chat in place", async ({ page }) => {
   await openThread(page);
   const surface = await box(page, '[data-testid="chat-surface"]');
@@ -60,15 +67,22 @@ test("wide: primary left and thread right, side by side; the switch keeps thread
 
 test("closing the thread returns focus to what opened it", async ({ page }) => {
   await openThread(page);
+  await firstReply(page, "first");
   await page.keyboard.press(`${mod}+Shift+F`);
   const msg = page.locator("article").filter({ hasText: "Hello, I am" });
   await page.getByRole("button", { name: "Close thread" }).click();
   await expect(page.locator('[data-pane="thread"]')).toHaveCount(0);
   await expect(msg.getByRole("button", { name: "Reply in thread" })).toBeFocused();
-  // Opened from its pill, Esc closes it with the same focus return.
-  const pill = msg.getByRole("button", { name: /replies/ });
+  // Opened from its pill, its input takes focus (task 3826); Esc while
+  // writing there goes back to the chat's input, else to the pill.
+  const pill = msg.getByRole("button", { name: /^↳ 1 reply/ });
   await pill.click();
-  await expect(page.locator('[data-pane="thread"]')).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Reply in thread" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.locator('[data-pane="thread"]')).toHaveCount(0);
+  await expect(page.getByLabel("Message", { exact: true })).toBeFocused();
+  await pill.click();
+  await pill.focus();
   await page.keyboard.press("Escape");
   await expect(page.locator('[data-pane="thread"]')).toHaveCount(0);
   await expect(pill).toBeFocused();
@@ -667,11 +681,12 @@ test.describe("reduced motion: the working glyph", () => {
 
 test("thread: the root scrolls away with the replies; one N-replies row sits between", async ({ page }) => {
   await openThread(page);
+  await firstReply(page, `Reply 1: ${"a longer line of text to fill the pane. ".repeat(3)}`);
   await page.evaluate(() => {
     type Api = { chats: { id: number; kind: string }[]; say(chat: number, sender: string, text: string): void };
     const api = (window as unknown as { lab: { api: Api } }).lab.api;
     const t = api.chats.find((c) => c.kind === "thread")!;
-    for (let i = 1; i <= 14; i++) api.say(t.id, "bot:cos", `Reply ${i}: ${"a longer line of text to fill the pane. ".repeat(3)}`);
+    for (let i = 2; i <= 14; i++) api.say(t.id, "bot:cos", `Reply ${i}: ${"a longer line of text to fill the pane. ".repeat(3)}`);
   });
   const log = page.getByRole("log", { name: "Thread messages" });
   const sep = log.getByRole("separator", { name: "14 replies" });
@@ -683,7 +698,8 @@ test("thread: the root scrolls away with the replies; one N-replies row sits bet
     const s = getComputedStyle(el);
     return [s.borderLeftWidth, s.backgroundColor, s.position, s.paddingLeft];
   };
-  expect(await root.evaluate(look)).toEqual(await log.locator("article").nth(1).evaluate(look));
+  // Against a reply from the same sender (the first reply is the owner's).
+  expect(await root.evaluate(look)).toEqual(await log.locator("article").nth(2).evaluate(look));
   expect(await root.evaluate((el) => getComputedStyle(el).position)).not.toBe("sticky");
   // The separator's rule is a hairline right of the label.
   const rule = await sep.evaluate((el) => {
@@ -984,5 +1000,34 @@ for (const scheme of ["dark", "light"] as const) {
     await shot("5-transcribed");
     await page.keyboard.press("Enter");
     await expect.poll(() => calls("sendMessage")).toBe(1);
+  });
+}
+
+for (const scheme of ["dark", "light"] as const) {
+  test(`draft thread: Reply in thread focuses its composer and creates only on first send (${scheme})`, async ({ page }, info) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.goto("/");
+    if (scheme === "light") await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
+    await expect(page.locator('[data-pane="primary"] textarea[data-composer="primary"]')).toBeVisible();
+    await page.keyboard.press(`${mod}+Shift+F`);
+    await expect(page.getByTestId("hud")).toHaveAttribute("data-form", "focus");
+    const msg = page.locator('[data-pane="primary"] article').filter({ hasText: "Hello, I am" });
+    await msg.hover();
+    await msg.getByRole("button", { name: "Reply in thread" }).click();
+    await expect(page.locator('[data-pane="thread"]')).toBeVisible();
+    const input = page.getByRole("textbox", { name: "Reply in thread" });
+    await expect(input).toBeFocused();
+    // No thread created yet: no reply pill on the root message.
+    await expect(msg.getByRole("button", { name: /^↳/ })).toHaveCount(0);
+    await expect.poll(async () => Math.round((await box(page, '[data-pane="thread"]')).width)).toBe(400);
+    await page.mouse.move(5, 5);
+    await page.getByTestId("chat-surface").screenshot({ path: info.outputPath(`thread-draft-focused-${scheme}.png`) });
+    // First send creates the thread and posts the reply.
+    await page.keyboard.type("First reply in this thread");
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("log", { name: "Thread messages" })).toContainText("First reply in this thread");
+    await expect(msg.getByRole("button", { name: /^↳ 1 reply/ })).toBeVisible();
+    await expect(input).toBeFocused();
+    await page.getByTestId("chat-surface").screenshot({ path: info.outputPath(`thread-first-send-${scheme}.png`) });
   });
 }

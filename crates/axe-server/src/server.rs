@@ -922,6 +922,12 @@ impl axe_service::Host for State {
         self.changes.bump(&Topics::all());
     }
 
+    fn chat_changed(&self, chat: i64) {
+        use crate::messaging::EventSink;
+        self.chat_sink()
+            .emit(crate::messaging::CoreEvent::ChatChanged { chat });
+    }
+
     fn rc_clients(&self) -> Vec<serde_json::Value> {
         self.rc
             .list()
