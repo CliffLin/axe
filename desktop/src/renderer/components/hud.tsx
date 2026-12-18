@@ -33,6 +33,7 @@ import { useCompanionLayout, useWindowSize } from "../companion-motion";
 import { clampRailWidth, clampWidth } from "../hud-store";
 import { botsOf, isReadOnly, isThread, unchatted, type Chat, type NewBot } from "../../shared/api-types";
 import { unwrap, useAxe } from "../api";
+import { useLinkDispatch } from "../canvas/link-context";
 import { useHubBots, useHubChats, useHubRuntimes, useHubTouch } from "../hub-client";
 import { runtimeReady } from "../../shared/api-types";
 import { RAIL_WIDTH, SIDE_WIDTH } from "../../shared/profiles";
@@ -107,6 +108,7 @@ export function Hud({
   flashCompanion?: boolean;
 } = {}) {
   const api = useAxe();
+  const links = useLinkDispatch();
   const touch = useHubTouch();
   const conn = useConnection();
   const me = conn.principal;
@@ -709,6 +711,14 @@ export function Hud({
           onPick={(i) => {
             const s = store.getState();
             s.setCmdk(false);
+            if (links) {
+              if (i.bot !== null) {
+                void links.openLink(`bot:${i.bot}`);
+              } else {
+                void links.openLink(`chat:${i.chat}`, i.thread !== null ? { threadId: i.thread } : undefined);
+              }
+              return;
+            }
             s.open();
             if (i.bot !== null) return void openBot(i.bot);
             s.setChat(i.chat);
