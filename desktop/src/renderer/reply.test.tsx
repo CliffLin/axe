@@ -16,7 +16,7 @@ import { snippetOf } from "./components/reply-quote";
 
 const messages = () => [...screen.getByRole("log", { name: "Messages" }).querySelectorAll<HTMLElement>("article")];
 const byText = (t: string) => messages().find((a) => a.textContent?.includes(t));
-const composer = () => document.querySelector<HTMLTextAreaElement>('textarea[data-composer="primary"]')!;
+const composer = () => document.querySelector<HTMLElement>('[data-composer="primary"]')!;
 const sends = (api: MockApi) => api.calls.filter((c) => c.method === "sendMessage").map((c) => c.args[0] as { text: string; replyTo?: number });
 
 async function ready() {
@@ -162,7 +162,7 @@ describe("Reply", () => {
     await eventually(() => expect(pane.querySelector("article")).toBeTruthy());
     expect(within(pane.querySelector("article")!).queryByRole("button", { name: "Reply" })).toBeNull();
     // A draft (task 3826): the first send creates the thread.
-    await app.user.type(pane.querySelector("textarea")!, "first in thread{Enter}");
+    await app.user.type(pane.querySelector<HTMLElement>("[data-composer-input]")!, "first in thread{Enter}");
     await eventually(() => expect(app.hud.getState().threadId).not.toBeNull());
     const inPane = () => [...pane.querySelectorAll<HTMLElement>("article")].find((a) => a.textContent?.includes("first in thread"));
     await eventually(() => expect(inPane()).toBeTruthy());

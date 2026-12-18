@@ -343,7 +343,7 @@ test("full-area left chat list: selection, unread, per-chat drafts, toggle, keyb
     lab.api.say(2, "bot:ops", "All pods healthy.");
     lab.api.say(2, "bot:ops", "Cluster check complete.");
   });
-  const primaryInput = page.locator('[data-pane="primary"] textarea[data-composer="primary"]');
+  const primaryInput = page.locator('[data-pane="primary"] [data-composer="primary"]');
   await primaryInput.fill("Draft for cos kept across chat switches");
 
   // Wide floating mode stays focused on chat (no left chat list).
@@ -379,11 +379,11 @@ test("full-area left chat list: selection, unread, per-chat drafts, toggle, keyb
   // Switch back to cos via click: cos's draft is preserved.
   await cosItem.click();
   await expect(cosItem).toHaveAttribute("aria-current", "true");
-  await expect(primaryInput).toHaveValue("Draft for cos kept across chat switches");
+  await expect(primaryInput).toHaveText("Draft for cos kept across chat switches");
 
   // Switch to ops again: ops's draft is preserved too.
   await opsItem.click();
-  await expect(primaryInput).toHaveValue("Draft for ops");
+  await expect(primaryInput).toHaveText("Draft for ops");
 
   // Collapse and reopen the left chat list via the header toggle.
   const toggle = page.getByTestId("chat-list-toggle");
@@ -418,5 +418,5 @@ test("full-area left chat list: selection, unread, per-chat drafts, toggle, keyb
   await expect(form(page)).toHaveAttribute("data-form", "focus");
   await expect(rail).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Switch chat (current: ops)" })).toBeVisible();
-  await expect(primaryInput).toHaveValue("Draft for ops");
+  await expect(primaryInput).toHaveText("Draft for ops");
 });

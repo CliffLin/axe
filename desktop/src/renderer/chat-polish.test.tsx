@@ -10,12 +10,12 @@
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MockApi, botOf } from "../test/mock-api";
-import { eventually, mountApp, settle } from "../test/render";
+import { composerValue, eventually, mountApp, settle } from "../test/render";
 import { botState } from "./components/bot-status";
 import { ago, cmdkItems } from "./components/cmdk";
 import { THREAD_DEFAULT, THREAD_MAX, THREAD_MIN, THREAD_WIDTH_KEY } from "./components/chat-surface";
 
-const composer = () => document.querySelector<HTMLTextAreaElement>('[data-pane="primary"] textarea[data-composer="primary"]')!;
+const composer = () => document.querySelector<HTMLElement>('[data-pane="primary"] [data-composer="primary"]')!;
 const chips = () => [...document.querySelectorAll<HTMLLIElement>('[aria-label="Attachments"] li')];
 
 function paste(files: File[]) {
@@ -99,7 +99,7 @@ describe("attachment chips", () => {
     await eventually(() => expect(screen.queryByRole("dialog")).toBeNull());
     const secondPreviewBtn = screen.getByRole("button", { name: "Preview second.png" });
     expect(document.activeElement).toBe(secondPreviewBtn);
-    expect(composer().value).toBe("draft note before send");
+    expect(composerValue(composer())).toBe("draft note before send");
     expect(chips().map((c) => c.textContent)).toEqual([expect.stringContaining("first.png"), expect.stringContaining("second.png"), expect.stringContaining("readme.txt")]);
 
     // Clicking the filename on the first image opens the first image; Close returns focus.
@@ -123,7 +123,7 @@ describe("attachment chips", () => {
     await eventually(() => expect(chips()).toHaveLength(2));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(revoked).toEqual(["blob:preview-0"]);
-    expect(composer().value).toBe("draft note before send");
+    expect(composerValue(composer())).toBe("draft note before send");
   });
 
   it("works in the thread composer and Escape closes only the lightbox", async () => {
@@ -132,9 +132,9 @@ describe("attachment chips", () => {
     await eventually(() => expect(document.querySelector("article")).toBeTruthy());
     const msg = [...document.querySelectorAll("article")].find((a) => a.textContent?.includes("Hello, I am"))!;
     await app.user.click(within(msg).getByRole("button", { name: "Reply in thread" }));
-    await eventually(() => expect(document.querySelector('textarea[data-composer="thread"]')).toBeTruthy());
+    await eventually(() => expect(document.querySelector('[data-composer="thread"]')).toBeTruthy());
 
-    const threadBox = document.querySelector<HTMLTextAreaElement>('textarea[data-composer="thread"]')!;
+    const threadBox = document.querySelector<HTMLElement>('[data-composer="thread"]')!;
     await app.user.type(threadBox, "thread draft");
     fireEvent.paste(threadBox, { clipboardData: { files: [new File([new Uint8Array([9])], "thread-img.png", { type: "image/png" })], types: ["Files"] } });
     await eventually(() => expect(screen.getByRole("button", { name: "Preview thread-img.png" })).toBeTruthy());
@@ -145,7 +145,7 @@ describe("attachment chips", () => {
     await eventually(() => expect(screen.queryByRole("dialog")).toBeNull());
     // Thread pane and draft remain open; focus returns to the pill.
     expect(document.querySelector('[data-pane="thread"]')).toBeTruthy();
-    expect(threadBox.value).toBe("thread draft");
+    expect(composerValue(threadBox)).toBe("thread draft");
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Preview thread-img.png" }));
   });
 
@@ -338,7 +338,7 @@ describe("thread root and separator", () => {
 
     // A draft until the first send (task 3826), which creates the thread.
     expect(api.chats.some((c) => c.kind === "thread")).toBe(false);
-    const box = document.querySelector<HTMLTextAreaElement>('textarea[data-composer="thread"]')!;
+    const box = document.querySelector<HTMLElement>('[data-composer="thread"]')!;
     await app.user.type(box, "first reply{Enter}");
     await eventually(() => expect(screen.getByRole("separator", { name: "1 reply" })).toBeTruthy());
     const thread = api.chats.find((c) => c.kind === "thread")!;

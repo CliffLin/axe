@@ -9,13 +9,13 @@
 import { fireEvent, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import { chatOf, MockApi } from "../test/mock-api";
-import { eventually, mountApp, settle } from "../test/render";
+import { composerValue, eventually, mountApp, settle } from "../test/render";
 import { createHud } from "./hud-store";
 
 const messages = () => [...screen.getByRole("log", { name: "Messages" }).querySelectorAll<HTMLElement>("article")];
 const hello = () => messages().find((a) => a.textContent?.includes("Hello, I am"));
 const pane = () => screen.queryByRole("region", { name: "Thread" });
-const threadBox = () => document.querySelector<HTMLTextAreaElement>('textarea[data-composer="thread"]');
+const threadBox = () => document.querySelector<HTMLElement>('[data-composer="thread"]');
 const pill = (a: HTMLElement) => [...a.querySelectorAll("button")].find((b) => b.textContent?.startsWith("↳"));
 const methods = (api: MockApi) => api.calls.map((c) => c.method).filter((m) => m === "openThread" || m === "sendMessage");
 
@@ -38,7 +38,7 @@ describe("draft thread", () => {
     const log = within(pane()!).getByRole("log", { name: "Thread messages" });
     await eventually(() => expect(log.querySelector("article")?.dataset.messageId).toBe(String(root)));
     expect(log.textContent).toContain("No replies yet");
-    expect(threadBox()!.value).toBe("");
+    expect(composerValue(threadBox())).toBe("");
     expect(app.hud.getState()).toMatchObject({ threadId: null, threadDraft: root });
     // Typed and left unsent, then closed.
     await app.user.type(threadBox()!, "never mind");
@@ -82,7 +82,7 @@ describe("draft thread", () => {
     const log = within(pane()!).getByRole("log", { name: "Thread messages" });
     await eventually(() => expect(log.textContent).toContain("first words"));
     expect(screen.getByRole("separator", { name: "1 reply" })).toBeTruthy();
-    expect(threadBox()!.value).toBe("");
+    expect(composerValue(threadBox())).toBe("");
     // The root shows its thread in the chat.
     await eventually(() => expect(pill(hello()!)?.textContent).toContain("1 reply"));
     // A second send goes straight to the thread.
@@ -98,7 +98,7 @@ describe("draft thread", () => {
     api.failing.set("sendMessage", { status: 503, error: "server busy" });
     await app.user.type(threadBox()!, "hello thread{Enter}");
     await eventually(() => expect(within(pane()!).getByText(/server busy/)).toBeTruthy());
-    expect(threadBox()!.value).toBe("hello thread");
+    expect(composerValue(threadBox())).toBe("hello thread");
     expect(app.hud.getState().threadId).toBeNull();
     // The thread exists but is empty: it shows as none.
     expect(pill(hello()!)).toBeUndefined();
@@ -140,12 +140,12 @@ describe("thread composer focus (owner msg #487)", () => {
     // Typing goes straight in; the first send keeps the focus there.
     await app.user.keyboard("first{Enter}");
     await eventually(() => expect(app.hud.getState().threadId).not.toBeNull());
-    await eventually(() => expect(threadBox()!.value).toBe(""));
+    await eventually(() => expect(composerValue(threadBox())).toBe(""));
     expect(document.activeElement).toBe(threadBox());
     // Esc while writing in the thread: back to the chat's own input.
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     await eventually(() => expect(pane()).toBeNull());
-    const main = document.querySelector<HTMLTextAreaElement>('textarea[data-composer="primary"]');
+    const main = document.querySelector<HTMLElement>('[data-composer="primary"]');
     await eventually(() => expect(document.activeElement).toBe(main));
     // The thread exists now: its pill opens it, input focused.
     await app.user.click(pill(hello()!)!);

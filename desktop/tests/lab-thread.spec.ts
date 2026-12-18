@@ -37,7 +37,7 @@ async function openSeededThread(page: Page) {
   const thread = page.locator('[data-pane="thread"]');
   await expect(thread).toBeVisible();
   // Create a real thread with enough replies to scroll.
-  const input = thread.locator('textarea[data-composer="thread"]');
+  const input = thread.locator('[data-composer="thread"]');
   for (let i = 1; i <= 10; i++) {
     await input.fill(`Synthetic thread reply ${i} — checking reading position and header controls.`);
     await input.press("Enter");
@@ -94,9 +94,9 @@ test("compact thread header exposes Dock, Full area and Collapse; preserves thre
   }
 
   // Stage a draft, a pasted image attachment, and a scrolled-up reading position.
-  const threadInput = thread.locator('textarea[data-composer="thread"]');
+  const threadInput = thread.locator('[data-composer="thread"]');
   await threadInput.fill("Unsent thread draft kept across view switches");
-  await pasteImage(page, '[data-pane="thread"] textarea[data-composer="thread"]', "thread-note.png");
+  await pasteImage(page, '[data-pane="thread"] [data-composer="thread"]', "thread-note.png");
   await expect(thread.getByRole("button", { name: "Preview thread-note.png" })).toBeVisible();
 
   const stream = thread.getByRole("log", { name: "Thread messages" });
@@ -131,7 +131,7 @@ test("compact thread header exposes Dock, Full area and Collapse; preserves thre
   await expect(thread.getByRole("button", { name: "Collapse" })).toBeHidden();
 
   // Thread, draft, attachment and reading position all survived expanding to full-area.
-  await expect(threadInput).toHaveValue("Unsent thread draft kept across view switches");
+  await expect(threadInput).toHaveText("Unsent thread draft kept across view switches");
   await expect(thread.getByRole("button", { name: "Preview thread-note.png" })).toBeVisible();
   expect(await stream.evaluate((el) => el.scrollTop)).toBeLessThan(20);
 
@@ -139,7 +139,7 @@ test("compact thread header exposes Dock, Full area and Collapse; preserves thre
   await page.keyboard.press("Enter");
   await expect(hud).toHaveAttribute("data-form", "focus");
   await expect(page.getByTestId("chat-rail")).toHaveCount(0);
-  await expect(threadInput).toHaveValue("Unsent thread draft kept across view switches");
+  await expect(threadInput).toHaveText("Unsent thread draft kept across view switches");
   await expect(thread.getByRole("button", { name: "Preview thread-note.png" })).toBeVisible();
 
   // 3. Narrow again -> compact thread -> collapsed (Pill) -> reopen directly to wide Focus with same thread.
@@ -157,7 +157,7 @@ test("compact thread header exposes Dock, Full area and Collapse; preserves thre
   await expect(hud).toHaveAttribute("data-form", "focus");
   await expect(thread).toBeVisible();
   await expect(threadInput).toBeFocused();
-  await expect(threadInput).toHaveValue("Unsent thread draft kept across view switches");
+  await expect(threadInput).toHaveText("Unsent thread draft kept across view switches");
   await expect(thread.getByRole("button", { name: "Preview thread-note.png" })).toBeVisible();
   expect(await stream.evaluate((el) => el.scrollTop)).toBeLessThan(20);
   await page.waitForTimeout(350);
