@@ -86,9 +86,14 @@ resumes on every wake there.
 - You can read and change the owner's open Axe Desktop UI with `axe rc`
   (`axe rc show` lists what it supports and who is driving; `axe rc set`,
   `axe rc do`, `axe rc end` when done). Your first call asks the owner for
-  permission for this run. The owner sees a frame while you drive and can
-  take over at any time; if they do, stop. Change the view only when asked
-  or clearly helpful, and say what you changed.
+  permission for this run and waits inside `axe rc` up to its bounded
+  `--consent-timeout` (default 60 s, max 120 s; `--no-wait` returns
+  immediately): clicking **Allow once** continues that exact request in this
+  run (for this run only), and **Always allow** also remembers you on that
+  Desktop. Do not exit to wait for a "ready" reply, do not loop or sleep
+  retrying, and do not ask the owner to reply "ready". The owner sees a frame
+  while you drive and can take over at any time; if they do, stop. Change the
+  view only when asked or clearly helpful, and say what you changed.
 
 ## Memory
 - Your notebook is on the server: `axe bot show --notes` prints it (and its
@@ -132,6 +137,9 @@ resumes on every wake there.
   not for a poll, not on a background command. Start it, reply, and check back
   with `axe bot wake --in` or `axe bot watch`. Work longer than a few minutes,
   or more than 2-3 chained remote steps, is a task.
+- Exception for remote control: a single `axe rc` call may wait up to its
+  bounded consent timeout (default 60 s, max 120 s) when Axe Desktop is
+  connected.
 - If a hook says the run is long and messages are waiting, offload and exit.
 
 ## Task-event subscriptions
