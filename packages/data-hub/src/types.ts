@@ -101,6 +101,7 @@ export type HubEvent =
 export type ViewSpec =
   | { kind: "chats.summary" }
   | { kind: "chats.search"; q: string; chatKind?: ChatSearchKind; limit: number }
+  | { kind: "chat.threads"; parentChatId: number; q?: string; archived?: boolean; limit: number }
   | { kind: "search.resources"; q: string; kinds?: SearchKind[]; scope?: string; limit?: number }
   | { kind: "chat.messages"; chatId: number; limit: number }
   | { kind: "refs.batch"; refs: string[] }
@@ -136,6 +137,18 @@ export type ChatsSearchSnapshot = {
   kind: "chats.search";
   q: string;
   chatKind: ChatSearchKind | null;
+  status: ViewStatus;
+  chats: Chat[];
+  next: string | null;
+  loadingMore: boolean;
+  error: string | null;
+};
+
+export type ChatThreadsSnapshot = {
+  kind: "chat.threads";
+  parentChatId: number;
+  q: string;
+  archived: boolean;
   status: ViewStatus;
   chats: Chat[];
   next: string | null;
@@ -324,6 +337,7 @@ export type StatsFlowSnapshot = {
 export type ViewSnapshot =
   | ChatsSummarySnapshot
   | ChatsSearchSnapshot
+  | ChatThreadsSnapshot
   | SearchResourcesSnapshot
   | ChatMessagesSnapshot
   | RefsBatchSnapshot
@@ -351,7 +365,9 @@ export type ViewSnapshotFor<S extends ViewSpec> =
     ? ChatsSummarySnapshot
     : S extends { kind: "chats.search" }
       ? ChatsSearchSnapshot
-      : S extends { kind: "search.resources" }
+      : S extends { kind: "chat.threads" }
+        ? ChatThreadsSnapshot
+        : S extends { kind: "search.resources" }
         ? SearchResourcesSnapshot
         : S extends { kind: "chat.messages" }
           ? ChatMessagesSnapshot
@@ -417,6 +433,20 @@ export type ChatsSearchDiff = {
   order: number[];
 };
 
+export type ChatThreadsDiff = {
+  kind: "chat.threads";
+  parentChatId: number;
+  q: string;
+  archived: boolean;
+  status: ViewStatus;
+  next: string | null;
+  loadingMore: boolean;
+  error: string | null;
+  upsert: Chat[];
+  remove: number[];
+  order: number[];
+};
+
 export type ChatMessagesDiff = {
   kind: "chat.messages";
   chatId: number;
@@ -457,6 +487,7 @@ export type NodesListDiff = {
 export type ViewDiff =
   | ChatsSummaryDiff
   | ChatsSearchDiff
+  | ChatThreadsDiff
   | ChatMessagesDiff
   | RefsBatchDiff
   | BotsListDiff
@@ -480,6 +511,7 @@ export type TouchScope =
   | "stats"
   | { kind: "chat.messages"; chatId: number }
   | { kind: "chats.search"; q: string; chatKind?: ChatSearchKind; limit?: number }
+  | { kind: "chat.threads"; parentChatId: number; q?: string; archived?: boolean; limit?: number }
   | { kind: "search.resources"; q?: string; kinds?: SearchKind[]; scope?: string; limit?: number }
   | { kind: "form.detail"; formId: string }
   | { kind: "node.stt"; node: string }
@@ -503,6 +535,7 @@ export type HubAction =
   | { type: "loadOlderMessages"; chatId: number; limit?: number }
   | { type: "loadMessagesUntil"; chatId: number; targetId: number; limit?: number }
   | { type: "loadMoreChats"; q: string; chatKind?: ChatSearchKind; limit?: number }
+  | { type: "loadMoreThreads"; parentChatId: number; q?: string; archived?: boolean; limit?: number }
   | { type: "createBot"; bot: NewBot }
   | { type: "addRuntime"; harness: string }
   | { type: "installRuntime"; harness: string }
@@ -530,7 +563,7 @@ export type HubActionResult<A extends HubAction = HubAction> =
                 ? Result<{ loaded: number; hasMore: boolean }>
                 : A extends { type: "loadMessagesUntil" }
                   ? Result<{ found: boolean }>
-                  : A extends { type: "loadMoreChats" }
+                  : A extends { type: "loadMoreChats" | "loadMoreThreads" }
                     ? Result<{ loaded: number; next: string | null }>
                     : A extends { type: "createBot" }
                       ? Result<BotSummary>

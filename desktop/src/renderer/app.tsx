@@ -24,7 +24,22 @@ import { ProfileSetup } from "./components/profile-setup";
 import { ProfileSwitcher } from "./components/profile-switcher";
 import { SettingsDialog, type SettingsSection } from "./components/settings-dialog";
 import { useVoiceSettingsRequest } from "./stt";
-import { ChromeButton, DockGlyph, FloatGlyph, MoonGlyph, PortalGlyph, SearchGlyph, SunGlyph, TitleBar } from "./components/title-bar";
+import {
+  ChromeButton,
+  ChromeDivider,
+  CollapseGlyph,
+  DockGlyph,
+  ExpandGlyph,
+  FloatGlyph,
+  MoonGlyph,
+  PortalGlyph,
+  RestoreGlyph,
+  SearchGlyph,
+  SidebarGlyph,
+  SunGlyph,
+  TitleBar,
+} from "./components/title-bar";
+import { useWindowSize } from "./companion-motion";
 import shell from "./components/shell.module.css";
 import { workspaceInsets } from "./companion-geometry";
 import { NotifyOffer } from "./components/notify-offer";
@@ -144,6 +159,11 @@ function Shell() {
   const form = useHud((s) => s.form);
   const side = useHud((s) => s.side);
   const cmdk = useHud((s) => s.cmdk);
+  const railCollapsed = useHud((s) => s.railCollapsed);
+  const narrowRailOpen = useHud((s) => s.narrowRailOpen);
+  const win = useWindowSize();
+  const isNarrowFull = win.w < 760;
+  const railVisible = form === "full" && (isNarrowFull ? narrowRailOpen : !railCollapsed);
   const lastActive = useRef(activeId);
   useEffect(() => {
     if (lastActive.current === activeId) return;
@@ -196,6 +216,8 @@ function Shell() {
       </Frame>
     );
   const docked = form === "side";
+  const isFull = form === "full";
+  const isPill = form === "pill";
   return (
     <Frame
       theme={resolvedTheme}
@@ -210,9 +232,21 @@ function Shell() {
       }
       start={
         activeId && (
-          <ChromeButton label="Search (⌘K)" pressed={cmdk} onClick={() => store.getState().setCmdk(!cmdk)} testId="chrome-search">
-            <SearchGlyph />
-          </ChromeButton>
+          <>
+            {isFull && (
+              <ChromeButton
+                label={railVisible ? "Hide chat list" : "Show chat list"}
+                pressed={railVisible}
+                onClick={() => store.getState().toggleRail(isNarrowFull)}
+                testId="chat-list-toggle"
+              >
+                <SidebarGlyph />
+              </ChromeButton>
+            )}
+            <ChromeButton label="Search (⌘K)" pressed={cmdk} onClick={() => store.getState().setCmdk(!cmdk)} testId="chrome-search">
+              <SearchGlyph />
+            </ChromeButton>
+          </>
         )
       }
       end={
@@ -229,9 +263,36 @@ function Shell() {
             {resolvedTheme === "light" ? <MoonGlyph /> : <SunGlyph />}
           </ChromeButton>
           {activeId && (
-            <ChromeButton label={docked ? "Float companion (⌘B)" : `Dock companion ${side} (⌘B)`} pressed={docked} onClick={() => store.getState().toggleDock()} testId="chrome-dock">
-              {docked ? <FloatGlyph /> : <DockGlyph side={side} />}
-            </ChromeButton>
+            <>
+              <ChromeDivider />
+              <ChromeButton label={docked ? "Float companion (⌘B)" : `Dock companion ${side} (⌘B)`} pressed={docked} onClick={() => store.getState().toggleDock()} testId="chrome-dock">
+                {docked ? <FloatGlyph /> : <DockGlyph side={side} />}
+              </ChromeButton>
+              <ChromeButton
+                label={isFull ? "Restore wide view (⌘⇧F)" : "Full area (⌘⇧F)"}
+                pressed={isFull}
+                onClick={() => {
+                  const s = store.getState();
+                  if (s.form === "side") s.setForm("full");
+                  else s.toggleFocus();
+                }}
+                testId="chrome-full"
+              >
+                {isFull ? <RestoreGlyph /> : <ExpandGlyph />}
+              </ChromeButton>
+              {!isPill && (
+                <ChromeButton
+                  label="Collapse to HUD pill"
+                  onClick={() => {
+                    store.getState().collapse();
+                    requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-testid="hud-pill"]')?.focus());
+                  }}
+                  testId="chrome-collapse"
+                >
+                  <CollapseGlyph />
+                </ChromeButton>
+              )}
+            </>
           )}
         </>
       }
@@ -243,6 +304,7 @@ function Shell() {
       {activeId && (
         <Hud
           key={activeId}
+          profileId={activeId}
           onSettings={openSettings}
           local={active?.server.mode === "local"}
           nodeRunning={state.activation.node === "running"}

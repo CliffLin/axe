@@ -11,6 +11,8 @@ export type {
   ChatsSearchSnapshot,
   ChatsSummaryDiff,
   ChatsSummarySnapshot,
+  ChatThreadsDiff,
+  ChatThreadsSnapshot,
   DocCommentsSnapshot,
   DocDetailSnapshot,
   DocLogSnapshot,
