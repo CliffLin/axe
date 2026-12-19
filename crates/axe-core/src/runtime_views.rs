@@ -624,7 +624,7 @@ pub fn routing_text(r: &Routing, me: Option<&str>, c: &Clock) -> String {
     if let ([a], true) = (r.accounts.as_slice(), r.bot_rules.is_empty()) {
         if r.tasks
             .iter()
-            .all(|t| t.uses.iter().all(|u| u.harness == a.harness))
+            .all(|t| t.uses.iter().all(|u| u.targets(&a.name, &a.harness)))
             && r.bots
                 .iter()
                 .all(|b| r.resolve(&b.primary).is_some_and(|x| x.name == a.name))
@@ -843,11 +843,15 @@ pub fn bot_routing_text(r: &Routing, me: &str, c: &Clock) -> String {
     if let Some(u) = &b.with {
         out.push(format!("Model rule (bot={me}): {}", rule_use_label(u)));
         if let Some(p) = r.resolve(&b.primary) {
-            if p.harness != u.harness {
-                out.push(format!(
-                    "Note: bot={me} rule targets {} and is ignored on {}.",
-                    tool_name(&u.harness),
+            if !u.targets(&p.name, &p.harness) {
+                let on = if crate::harness::known(&u.harness) {
                     tool_name(&p.harness)
+                } else {
+                    display(&p.name)
+                };
+                out.push(format!(
+                    "Note: bot={me} rule targets {} and is ignored on {on}.",
+                    tool_name(&u.harness)
                 ));
             }
         }
@@ -998,12 +1002,16 @@ pub fn bot_confirm_text(r: &Routing, me: &str, backup: bool, target: Option<&str
     }
     if let (Some(u), Some(rt)) = (&b.with, target) {
         if let Some(a) = r.account(rt) {
-            if a.harness != u.harness {
+            if !u.targets(&a.name, &a.harness) {
+                let on = if crate::harness::known(&u.harness) {
+                    tool_name(&a.harness)
+                } else {
+                    display(&a.name)
+                };
                 out.push(format!(
                     "Note: bot={me} model rule targets {} and stays intact \
-                     (ignored on {}; default model will be used).",
-                    tool_name(&u.harness),
-                    tool_name(&a.harness)
+                     (ignored on {on}; default model will be used).",
+                    tool_name(&u.harness)
                 ));
             }
         }
@@ -1442,6 +1450,47 @@ mod tests {
         assert_eq!(
             bot_switched_text("cos", true, None, false),
             "Updated cos: backup cleared."
+        );
+    }
+
+    #[test]
+    fn exact_runtime_rule_mismatch_names_runtime() {
+        let c = Clock::new("UTC", 0);
+        let b: crate::bot::Bot = serde_json::from_value(json!({
+            "id": 1, "name": "cos", "agent": "codex-1", "identity": "",
+            "conduct": "", "notes": "", "heartbeat_seconds": 0, "nudge_after_seconds": 0,
+            "state": "active", "session_agent": null, "session_id": null, "resume_count": 0,
+            "failures": 0, "created_at": "", "updated_at": ""
+        }))
+        .unwrap();
+        let v = json!({"runtimes": [
+            {"name":"codex-1","agent":"codex","harness":"codex","state":"ok","healthy":true},
+            {"name":"codex-2","agent":"codex","harness":"codex","state":"ok","healthy":true}
+        ]});
+        let mut matcher = crate::rule::Match::default();
+        matcher.set("bot=cos").unwrap();
+        let rule = crate::rule::Rule {
+            id: 1,
+            matcher,
+            uses: vec![crate::rule::Use {
+                harness: "codex-2".into(),
+                model: Some("gpt-5".into()),
+                effort: Some("high".into()),
+            }],
+            priority: 0,
+            owner: None,
+            created_at: String::new(),
+        };
+        let r = Routing::build(&v, &[b], &[rule]);
+        let view = bot_routing_text(&r, "cos", &c);
+        assert!(
+            view.contains("Note: bot=cos rule targets codex-2 and is ignored on Codex 1."),
+            "{view}"
+        );
+        let confirm = bot_confirm_text(&r, "cos", false, Some("codex-1"));
+        assert!(
+            confirm.contains("targets codex-2 and stays intact (ignored on Codex 1;"),
+            "{confirm}"
         );
     }
 }

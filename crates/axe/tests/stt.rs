@@ -5,6 +5,7 @@
 //! the node hears the setting on its next admission reply, and the
 //! install, cancel and remove routes are relayed to it. The node's cache
 //! holds pre-made install folders, so nothing is downloaded.
+#![cfg(target_os = "linux")]
 mod common;
 
 use std::time::{Duration, Instant};
@@ -43,7 +44,6 @@ fn model<'a>(stt: &'a Value, id: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("no {id} in {stt}"))
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn a_node_reports_its_models_and_the_owner_sets_one() {
     let dir = tempfile::tempdir().unwrap();

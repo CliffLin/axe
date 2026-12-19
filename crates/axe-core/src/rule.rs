@@ -225,7 +225,7 @@ impl fmt::Display for Match {
     }
 }
 
-/// One `use` entry: `harness[:model[:effort]]`; an empty part is the
+/// One `use` entry: `target[:model[:effort]]`; an empty part is the
 /// harness's own default. A model may name its provider,
 /// `provider/model` (`deepseek/deepseek-flash`, a [`crate::provider`] row):
 /// the entry then runs only on a runtime holding a working login for that
@@ -233,6 +233,8 @@ impl fmt::Display for Match {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Use {
+    /// A harness or, on a stored rule, an exact runtime name. Keep the
+    /// wire key: older nodes skip a name they do not serve.
     pub harness: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -253,6 +255,56 @@ pub(crate) fn check_param(kind: &str, v: &str) -> Result<()> {
 }
 
 impl Use {
+    /// Split a rule entry before the server knows the runtime's harness.
+    /// Other use layers still require a harness in FromStr.
+    pub fn rule_entry(s: &str) -> Self {
+        let mut parts = s.splitn(3, ':');
+        let harness = parts.next().unwrap_or_default().to_string();
+        let part = |p: Option<&str>| p.filter(|p| !p.is_empty()).map(String::from);
+        Self {
+            harness,
+            model: part(parts.next()),
+            effort: part(parts.next()),
+        }
+    }
+
+    /// Harness names always retain their original meaning, even if a
+    /// runtime has the same name.
+    pub fn targets(&self, name: &str, harness: &str) -> bool {
+        self.harness == harness || (self.harness == name && !crate::harness::known(name))
+    }
+
+    /// Once selected, CLI arguments and model handling use the actual harness.
+    pub fn on_harness(&self, harness: &str) -> Self {
+        Self {
+            harness: harness.into(),
+            model: self.model.clone(),
+            effort: self.effort.clone(),
+        }
+    }
+
+    fn checked_on(&self, runtimes: &[Value]) -> Result<Self> {
+        if crate::harness::known(&self.harness) {
+            return self.checked();
+        }
+        let mut harnesses = runtimes
+            .iter()
+            .filter(|r| r["name"] == self.harness && r["pending"] != true)
+            .filter_map(|r| r["harness"].as_str());
+        let harness = harnesses.next().with_context(|| {
+            format!(
+                "unknown harness or runtime {:?} (see axe runtimes list)",
+                self.harness
+            )
+        })?;
+        if harnesses.any(|h| h != harness) {
+            bail!("runtime {:?} has different harnesses across nodes; scope the rule to an owner or bot", self.harness);
+        }
+        let mut checked = self.on_harness(harness).checked()?;
+        checked.harness.clone_from(&self.harness);
+        Ok(checked)
+    }
+
     /// This entry as it is saved: an Antigravity model as the slug `agy`
     /// takes ([`crate::antigravity::normalize`]), then [`Use::validate`].
     /// Errors when the harness's CLI would reject the selection.
@@ -326,7 +378,11 @@ impl Use {
     ///   `opus` work on another provider's model;
     /// - otherwise any runtime of the harness.
     pub fn fits(&self, harness: &str, providers: &[&str]) -> bool {
-        if harness != self.harness {
+        self.fits_runtime("", harness, providers)
+    }
+
+    pub fn fits_runtime(&self, name: &str, harness: &str, providers: &[&str]) -> bool {
+        if !self.targets(name, harness) {
             return false;
         }
         match self.provider() {
@@ -379,14 +435,7 @@ impl Use {
 impl FromStr for Use {
     type Err = anyhow::Error;
     fn from_str(s: &str) -> Result<Self> {
-        let mut parts = s.splitn(3, ':');
-        let harness = parts.next().unwrap_or_default().to_string();
-        let part = |p: Option<&str>| p.filter(|p| !p.is_empty()).map(String::from);
-        let mut u = Use {
-            harness,
-            model: part(parts.next()),
-            effort: part(parts.next()),
-        };
+        let mut u = Self::rule_entry(s);
         // Best effort here, as stored lists are read back through this too;
         // writes go through [`Use::checked`], which rejects.
         if let Ok(checked) = u.checked() {
@@ -449,12 +498,21 @@ impl NewRule {
 
     /// The rule as it is saved: its entries [`Use::checked`].
     pub fn checked(&self) -> Result<NewRule> {
+        self.checked_on(&[])
+    }
+
+    /// Resolve exact names only against the node's reported runtimes.
+    pub fn checked_on(&self, runtimes: &[Value]) -> Result<NewRule> {
         self.matcher.validate()?;
         if self.uses.is_empty() {
             bail!("a rule needs at least one use entry");
         }
         Ok(NewRule {
-            uses: self.uses.iter().map(Use::checked).collect::<Result<_>>()?,
+            uses: self
+                .uses
+                .iter()
+                .map(|u| u.checked_on(runtimes))
+                .collect::<Result<_>>()?,
             ..self.clone()
         })
     }
@@ -574,7 +632,6 @@ fn insert(
     owner: Option<&str>,
     kind: &str,
 ) -> Result<i64> {
-    let r = &r.checked()?;
     if let Some(o) = owner {
         if !o.starts_with("bot:") {
             return Err(db::Forbidden(format!(
@@ -654,7 +711,7 @@ pub(crate) fn rename_bot(tx: &Transaction, actor: &Actor, old: &str, new: &str) 
 
 /// Adds the owner's rule and logs an `added` event.
 pub fn add(conn: &mut Connection, actor: &Actor, r: &NewRule) -> Result<Rule> {
-    add_owned(conn, actor, r, None)
+    add_owned(conn, actor, r, None, &[])
 }
 
 /// Adds a rule owned by `owner` (`bot:<name>`, which must pass
@@ -664,7 +721,9 @@ pub fn add_owned(
     actor: &Actor,
     r: &NewRule,
     owner: Option<&str>,
+    runtimes: &[Value],
 ) -> Result<Rule> {
+    let r = &r.checked_on(runtimes)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let id = insert(&tx, actor, r, owner, "added")?;
     let rule = get(&tx, id)?;
@@ -748,13 +807,14 @@ pub fn import(conn: &Connection, actor: &Actor, rules: &[NewRule], source: &str)
         v["already"] = json!(true);
         return Ok(v);
     }
-    for r in rules {
-        r.validate()?;
-    }
+    let rules = rules
+        .iter()
+        .map(NewRule::checked)
+        .collect::<Result<Vec<_>>>()?;
     let present: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM rules)", [], |r| r.get(0))?;
     let mut ids = Vec::new();
     if !present {
-        for r in rules {
+        for r in &rules {
             ids.push(insert(conn, actor, r, None, "imported")?);
         }
     }
@@ -1199,6 +1259,7 @@ mod tests {
             &bot_x,
             &new(&["bot=x"], &["claude-code:opus:high"], 0),
             Some("bot:x"),
+            &[],
         )
         .unwrap();
 

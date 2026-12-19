@@ -451,6 +451,7 @@ fn runtime_and_pool_metrics_are_served() {
 }
 
 /// `/metrics`'s `axe_connections` gauge.
+#[cfg(target_os = "linux")]
 fn open_connections(srv: &Server) -> u64 {
     ureq::get(&format!("{}/metrics", srv.url))
         .call()
@@ -465,6 +466,7 @@ fn open_connections(srv: &Server) -> u64 {
 }
 
 /// An open `GET /api/stream` and its bytes up to its first event.
+#[cfg(target_os = "linux")]
 fn event_stream(srv: &Server) -> (TcpStream, String) {
     let mut s = TcpStream::connect(addr(srv)).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -587,6 +589,7 @@ fn event_stream_statuses_off_the_happy_path() {
 }
 
 /// A `/metrics` sample by its exact name.
+#[cfg(target_os = "linux")]
 fn metric(srv: &Server, name: &str) -> u64 {
     let body = ureq::get(&format!("{}/metrics", srv.url))
         .call()
@@ -627,6 +630,7 @@ fn chat_ws(srv: &Server, host: &str, topic: &str, headers: &[(&str, &str)]) -> R
 }
 
 /// The next `{"seq":N}` on a chat socket.
+#[cfg(target_os = "linux")]
 fn chat_seq(ws: &mut Ws) -> u64 {
     loop {
         match ws.read().unwrap() {
@@ -748,6 +752,7 @@ fn chat_websocket_statuses_off_the_happy_path() {
 
 /// `axe_blocking_in_flight`: requests and transfer pieces on the blocking
 /// pool now.
+#[cfg(target_os = "linux")]
 fn blocking_in_flight(srv: &Server) -> u64 {
     ureq::get(&format!("{}/metrics", srv.url))
         .call()

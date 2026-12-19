@@ -22,15 +22,38 @@ with no login and no probe. Each also takes a
 `login_dir` (the CLI's own default, `~/.claude` or `~/.codex`, is adopted in
 place: the node only sets the harness row's `login_env` variables,
 `CLAUDE_CONFIG_DIR` or `CODEX_HOME`, for any other directory and never
-touches the login; `harness.rs`), `plan` and `disabled`. Rules
-pick a harness; the node takes its least-used healthy runtime, skips to
-the next `use` entry when none is healthy, and otherwise returns the task to
-pending until one may be (run refunded). When the listed harnesses have runtimes
+touches the login; `harness.rs`), `plan` and `disabled`.
+
+**Choosing a login.** Each `axe rule add --use` entry takes
+`TARGET[:MODEL[:EFFORT]]`. A harness such as `codex` picks its least-used
+healthy runtime, breaking ties by name. A runtime name such as `codex-2`
+selects only that login, even if another login is idle. The node tries
+entries in order. For example, to prefer Codex 2 for code fixes, then
+Codex 1, then any eligible Claude Code runtime, use
+
+```sh
+axe rule add --match label=code-fix --use codex-2:gpt-6.3-astra:high --use codex-1:gpt-6.3-astra:high --use claude-code:claude-opus-5-5:high
+```
+
+Check names with `axe runtimes list`. The server checks a runtime against
+the last node report and validates its model and effort for that harness.
+A bot or owner match uses that bot's node. A shared rule may name a runtime
+reported on any node. If a name also names a harness, the harness wins.
+A missing, unhealthy, quota-limited or provider-ineligible runtime skips to
+the next entry. `axe rule explain --task 42` shows the selected entry and
+runtime from the last report, including why earlier entries were skipped.
+The node checks health and load again when it claims the task.
+
+For a single task, `axe task add --owner bot:ops --title "Check logs" --agent codex-2`
+accepts a runtime reported on the owner's node or a configured agent.
+A task pin overrides the rule order. If the pinned runtime is unhealthy,
+the node can use a healthy sibling with the same harness and provider logins.
+
+If no entry is ready, the task waits for a runtime to recover (run refunded). When the listed harnesses have runtimes
 but none will recover on its own (each needs a login or is disabled), the
 task runs on the least-used healthy runtime of another harness with that
 harness's defaults, and the run's rule reads `rule:N (...) failover (...)`
-(`Dispatcher::failover` in `dispatch.rs`); a task pin (`--agent`) never fails
-over. A stored session resumes on its own
+(`Dispatcher::failover` in `dispatch.rs`). A task pin stays on its harness. A stored session resumes on its own
 runtime while it is healthy; sessions recorded before runtimes resolve to the
 runtime on the default login. Quota, credit, login and provider failures
 (`failure.rs`) mark the runtime limited, needs_login or degraded

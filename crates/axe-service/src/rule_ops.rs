@@ -124,15 +124,14 @@ fn add(c: &Call) -> Result<Reply, ServiceError> {
     // owned-work gate; `rule::check_bot_rule` again in core), on runtimes
     // its node already runs.
     let owner = c.caller.acts_as(&c.host.conn(true))?;
-    if let Some(o) = &owner {
-        c.host.rule_runtimes_ok(o, &b.rule.checked()?)?;
-    }
+    let runtimes = c.host.rule_runtimes(owner.as_deref(), &b.rule)?;
     let actor = c.caller.actor(b.who.actor, b.who.session);
     Reply::ok(rule::add_owned(
         &mut c.host.conn(false),
         &actor,
         &b.rule,
         owner.as_deref(),
+        &runtimes,
     )?)
 }
 

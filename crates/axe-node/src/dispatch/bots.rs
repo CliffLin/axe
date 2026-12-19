@@ -559,7 +559,7 @@ impl Dispatcher {
         // The resolver's bot arguments for the runtime it runs on, with the
         // rule's model and effort for that runtime.
         let bot_args = config
-            .bot_args(&rt.harness, &rt.providers(), &agent)
+            .bot_args(&rt.name, &rt.harness, &rt.providers(), &agent)
             .with_context(|| format!("agent {} has no bot_args", rt.agent))?;
         let session_mode = agent.session_mode()?;
         let resume = c.session.as_ref().filter(|s| {
@@ -681,7 +681,7 @@ impl Dispatcher {
             Some(_) => agent.resume_cmd.as_ref().expect("resume template checked"),
             None => &agent.cmd,
         };
-        let with = config.with(&rt.harness, &rt.providers());
+        let with = config.with(&rt.name, &rt.harness, &rt.providers());
         let spliced = splice_bot_args(template, &bot_args);
         let argv: Vec<String> = spliced.iter().map(|a| render(a, &vars)).collect();
         // The logged command names the files instead of the inlined system

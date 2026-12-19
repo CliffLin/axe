@@ -15,9 +15,10 @@ pub const VERSION: &str = env!("AXE_VERSION");
 /// and server say to each other (expand: the server keeps serving every
 /// level down to [`MIN_PROTOCOL`]). 0 is every build from before the level
 /// existed; 2 is the one user-scoped chat WebSocket and chat threads.
+/// 3 adds exact runtime targets and a reported pick to rule explain.
 /// Optional features are named in [`CAPABILITIES`] instead, so a client
 /// degrades on what a server lacks rather than refusing it.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 
 /// What this server offers beyond its protocol level, for a client to
 /// check before using it (`GET /api/version` `capabilities`, plus

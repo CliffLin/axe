@@ -54,13 +54,17 @@ impl Host for Db {
     fn owned_work_enforced(&self) -> bool {
         true
     }
-    fn rule_runtimes_ok(&self, _: &str, _: &axe_core::rule::NewRule) -> Result<(), ServiceError> {
-        Ok(())
+    fn rule_runtimes(
+        &self,
+        _: Option<&str>,
+        _: &axe_core::rule::NewRule,
+    ) -> Result<Vec<Value>, ServiceError> {
+        Ok(vec![])
     }
     fn runtime_config(&self, _: Option<i64>, _: Option<&str>) -> Result<Value, ServiceError> {
         Err(ServiceError::bad_request("not in this test"))
     }
-    fn check_agent(&self, _: Option<&str>) -> Result<(), ServiceError> {
+    fn check_agent(&self, _: Option<&str>, _: Option<&str>) -> Result<(), ServiceError> {
         Ok(())
     }
     fn node_stt(&self, _: &str) -> Result<Value, ServiceError> {

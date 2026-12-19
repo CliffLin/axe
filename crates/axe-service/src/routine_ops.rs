@@ -244,7 +244,7 @@ fn log(c: &Call) -> Result<Reply, ServiceError> {
 fn save(c: &Call) -> Result<Reply, ServiceError> {
     let b: Save = c.req.json()?;
     let template = routine::parse_template(b.template)?;
-    c.host.check_agent(template.agent.as_deref())?;
+    c.host.check_agent(template.agent.as_deref(), None)?;
     let id = match c.req.params.is_empty() {
         true => None,
         false => Some(routine_id(c)?),

@@ -461,16 +461,16 @@ impl Routing {
     }
 
     /// Whether any working runtime (other than `out`) is of `harness`.
-    fn tool_works(&self, harness: &str, out: Option<&str>) -> bool {
+    fn tool_works(&self, entry: &Use, out: Option<&str>) -> bool {
         self.accounts
             .iter()
-            .any(|a| a.harness == harness && Self::works(a, out))
+            .any(|a| entry.targets(&a.name, &a.harness) && Self::works(a, out))
     }
 
     /// The index of the `use` entry a task route runs on now (the first
     /// whose provider has a working runtime), with runtime `out` down.
     pub fn task_live(&self, t: &TaskRoute, out: Option<&str>) -> Option<usize> {
-        t.uses.iter().position(|u| self.tool_works(&u.harness, out))
+        t.uses.iter().position(|u| self.tool_works(u, out))
     }
 
     /// Bots whose primary is runtime `name` (resolved), for Remove.
@@ -495,7 +495,7 @@ impl Routing {
         }) || self
             .tasks
             .iter()
-            .any(|t| t.uses.iter().any(|u| u.harness == harness))
+            .any(|t| t.uses.iter().any(|u| u.targets(name, harness)))
     }
 
     /// What changes when runtime `name` is down, against the same state

@@ -1420,7 +1420,7 @@ fn frame(ws: &mut Ws) -> Frame {
 fn catch_up(ws: &mut Ws) -> (Vec<i64>, i64) {
     match frame(ws) {
         Frame::Json(v) if v["type"] == "hello" => {
-            assert_eq!(v["protocol"], 2, "{v}");
+            assert_eq!(v["protocol"], axe::version::PROTOCOL, "{v}");
             let caps = v["capabilities"].as_array().unwrap();
             assert!(caps.iter().any(|c| c == "chat_threads"), "{v}");
             assert!(v["principal"].is_string(), "{v}");

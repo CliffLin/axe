@@ -188,6 +188,114 @@ fn claude_on(dir: &str) -> String {
     )
 }
 
+fn two_codex(second: &str) -> Rig {
+    let login = tempfile::tempdir().unwrap();
+    let rig = Rig::new(&[
+        ("codex-1", CODEX, ""),
+        (
+            "codex-2",
+            &format!("{CODEX}login_dir = {:?}\n", login.path()),
+            second,
+        ),
+        ("claude-1", CLAUDE, ""),
+    ]);
+    rig.dispatch(); // report the registry before adding an exact target
+    rig
+}
+
+#[test]
+fn rule_prefers_the_named_runtime_and_uses_its_harness_arguments() {
+    let rig = two_codex("");
+    rig.set_rule(&["codex-2:gpt-6.3-astra:high", "codex-1:other", "claude-code"]);
+    let id = rig.add();
+    let shown = rig.srv.ok(&["rule", "explain", "--task", &id.to_string()]);
+    assert!(
+        shown.contains("runtime: codex-2 (first healthy entry"),
+        "{shown}"
+    );
+    rig.dispatch();
+    let start = &rig.starts(id)[0];
+    assert_eq!(start["runtime"], "codex-2", "{start}");
+    assert_eq!(start["harness"], "codex");
+    let cmd = start["cmd"].as_array().unwrap();
+    assert!(
+        cmd.windows(2)
+            .any(|a| a == [json!("-m"), json!("gpt-6.3-astra")]),
+        "{start}"
+    );
+    assert!(
+        cmd.contains(&json!("model_reasoning_effort=\"high\"")),
+        "{start}"
+    );
+
+    rig.set_rule(&["codex"]);
+    let id = rig.add();
+    let shown = rig.srv.ok(&["rule", "explain", "--task", &id.to_string()]);
+    assert!(
+        shown.contains("runtime: codex-1 (least-used healthy runtime for codex"),
+        "{shown}"
+    );
+    rig.dispatch();
+    assert_eq!(
+        rig.starts(id)[0]["runtime"],
+        "codex-1",
+        "harness ties still go by name"
+    );
+}
+
+#[test]
+fn limited_runtime_skips_to_the_next_entry_with_its_own_model() {
+    let rig = two_codex(LIMITED);
+    rig.set_rule(&["codex-2:first", "codex-1:second", "claude-code"]);
+    let id = rig.add();
+    let shown = rig.srv.ok(&["rule", "explain", "--task", &id.to_string()]);
+    assert!(
+        shown.contains("codex-2 limited") && shown.contains("runtime: codex-1"),
+        "{shown}"
+    );
+    rig.dispatch();
+    let start = &rig.starts(id)[0];
+    assert_eq!(start["runtime"], "codex-1");
+    assert_eq!(start["use"], "codex:second");
+
+    // A healthy sibling must never take the named entry.
+    rig.set_rule(&["codex-2:first", "claude-code"]);
+    let id = rig.add();
+    rig.dispatch();
+    assert_eq!(rig.starts(id)[0]["runtime"], "claude-1");
+
+    // With no next entry, last-resort failover also excludes Codex siblings.
+    rig.set_state("codex-2", NEEDS_LOGIN);
+    rig.set_rule(&["codex-2"]);
+    let id = rig.add();
+    rig.dispatch();
+    assert_eq!(rig.starts(id)[0]["runtime"], "claude-1");
+}
+
+#[test]
+fn task_agent_accepts_a_reported_runtime_and_rules_reject_unknown_targets() {
+    let rig = two_codex("");
+    for target in ["codex-missing", "codex-2:deepseek/deepseek-flash"] {
+        let out = rig.srv.run(&["rule", "add", "--default", "--use", target]);
+        assert!(!out.status.success(), "{target}");
+    }
+    rig.set_rule(&["codex-1:first", "codex-2:second"]);
+    let id = rig.srv.ok(&[
+        "task",
+        "add",
+        "--owner",
+        common::OWNER,
+        "--title",
+        "pin",
+        "--agent",
+        "codex-2",
+    ]);
+    rig.dispatch();
+    let start = &rig.starts(id.trim().parse().unwrap())[0];
+    assert_eq!(start["runtime"], "codex-2");
+    assert_eq!(start["use"], "codex:second");
+}
+
 #[test]
 fn least_used_healthy_runtime_runs_each_task_on_its_own_login() {
     let d = tempfile::tempdir().unwrap();

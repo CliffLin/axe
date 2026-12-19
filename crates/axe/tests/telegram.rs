@@ -2277,6 +2277,7 @@ printf '%s' "$p" > "$VOICE_OUT/prompt-$AXE_BOT_RUN"
 }
 
 /// Live bot runs in the store.
+#[cfg(target_os = "linux")]
 fn store_live_runs(rig: &Rig) -> i64 {
     rig.db()
         .query_row(
@@ -9536,7 +9537,7 @@ fn telegram_recovery_rule_precedence_and_isolation() {
         (&other_after["agent"], &other_after["backup"])
     );
 
-    // RuntimeConfig::with("codex", &[]) yields None (no Claude model leakage).
+    // RuntimeConfig::with("codex-1", "codex", &[]) yields None (no Claude model leakage).
     let layers = axe_core::runtime_config::Layers::of_bot(&tg.db(), "cos").unwrap();
     let limits = axe_core::runtime_config::Limits {
         max_runs: 1,
@@ -9544,7 +9545,7 @@ fn telegram_recovery_rule_precedence_and_isolation() {
     };
     let bot_cfg = axe_core::runtime_config::RuntimeConfig::resolve(&layers, limits);
     assert_eq!(bot_cfg.runtime.as_deref(), Some("codex-1"));
-    assert_eq!(bot_cfg.with("codex", &[]), None);
+    assert_eq!(bot_cfg.with("codex-1", "codex", &[]), None);
 
     // Explicit wake `--use` still overrides bot pin.
     let mut override_layers = layers;

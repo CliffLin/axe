@@ -759,7 +759,7 @@ impl Runtime {
     /// Whether `u` runs on this runtime, health aside: its harness, and the
     /// provider login the entry's model needs ([`crate::rule::Use::fits`]).
     pub fn serves(&self, u: &crate::rule::Use) -> bool {
-        u.fits(&self.harness, &self.providers())
+        u.fits_runtime(&self.name, &self.harness, &self.providers())
     }
 
     /// Whether `u` can run here at `now`: the runtime is healthy, serves it,
@@ -3050,6 +3050,21 @@ pub fn wake_hold(
     Some(WakeHold { until, why })
 }
 
+/// Report-side equivalent of [`Runtime::serves`].
+pub fn listed_serves(r: &Value, u: &crate::rule::Use) -> bool {
+    let held: Vec<&str> = r["providers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|p| p["id"].as_str())
+        .collect();
+    u.fits_runtime(
+        r["name"].as_str().unwrap_or_default(),
+        r["harness"].as_str().unwrap_or_default(),
+        &held,
+    )
+}
+
 /// Adds each runtime's `uses` to a [`view`]: `primary of <bots>` and
 /// `backup of <bots>` from each bot `(name, primary, backup)`, and `tasks`
 /// when it serves one of `task_uses` (what selection rules pick for tasks:
@@ -3083,14 +3098,7 @@ pub fn with_uses(
                     .collect(),
                 None => vec![],
             };
-            let harness = r["harness"].as_str().unwrap_or_default();
-            let held: Vec<&str> = r["providers"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|p| p["id"].as_str())
-                .collect();
-            if r["pending"] != true && task_uses.iter().any(|u| u.fits(harness, &held)) {
+            if r["pending"] != true && task_uses.iter().any(|u| listed_serves(r, u)) {
                 u.push("tasks".into());
             }
             r["uses"] = json!(u);

@@ -1158,11 +1158,11 @@ proptest! {
             prop_assert_eq!(&body["code"], "upgrade_required");
             prop_assert_eq!(body["client_protocol"].as_u64(), Some(u64::from(l)));
             prop_assert_eq!(body["min_protocol"].as_u64(), Some(u64::from(min)));
-            prop_assert_eq!(body["protocol"].as_u64(), Some(2));
+            prop_assert_eq!(body["protocol"].as_u64(), Some(u64::from(version::PROTOCOL)));
         }
         let v = version::server_version(min, max_blob);
-        prop_assert_eq!(v.protocol, 2);
-        prop_assert_eq!(version::PROTOCOL, 2);
+        prop_assert_eq!(v.protocol, version::PROTOCOL);
+        prop_assert_eq!(version::PROTOCOL, 3);
         for c in version::CAPABILITIES {
             prop_assert!(v.capabilities.iter().any(|x| x == c), "{c} missing");
         }

@@ -142,7 +142,7 @@ fn a_bot_uses_only_its_own_nodes_runtimes() {
     let rule = |who: &str, uses: &[&str]| -> (u16, Value) {
         let uses: Vec<Value> = uses
             .iter()
-            .map(|u| serde_json::to_value(u.parse::<axe::rule::Use>().unwrap()).unwrap())
+            .map(|u| serde_json::to_value(axe::rule::Use::rule_entry(u)).unwrap())
             .collect();
         let r = ureq::post(&format!("{}/api/rules", s.url))
             .set("Authorization", &format!("Bearer {}", key_for(&s.db, who)))
@@ -162,6 +162,14 @@ fn a_bot_uses_only_its_own_nodes_runtimes() {
     );
     let (st, v) = rule("bot:y", &["codex"]);
     assert_eq!(st, 200, "{v}");
+    let (st, v) = rule("bot:y", &["codex-1"]);
+    assert_eq!(st, 403, "{v}");
+    let (st, v) = rule("bot:y", &["codex-2"]);
+    assert_eq!(st, 200, "{v}");
+    let (ok, o) = out(s.run(&[
+        "task", "add", "--owner", "bot:y", "--title", "pin", "--agent", "codex-1",
+    ]));
+    assert!(!ok && o.contains("unknown agent"), "{o}");
 
     // Resolution: `rule explain` names the node and what it cannot serve.
     let shown = s.ok(&["rule", "explain", "--bot", "y"]);

@@ -3910,9 +3910,9 @@ enum RuleCmd {
         default: bool,
         #[arg(
             long = "use",
-            value_name = "HARNESS[:MODEL[:EFFORT]]",
+            value_name = "TARGET[:MODEL[:EFFORT]]",
             required = true,
-            help = use_help()
+            help = format!("TARGET is a harness or an exact runtime name from `axe runtimes list` (e.g. codex-2). {}", use_help())
         )]
         uses: Vec<String>,
         /// Breaks ties between equally specific rules; higher wins
@@ -3927,7 +3927,7 @@ enum RuleCmd {
     /// Remove a rule (a bot: any rule confined to its own area; the owner: any)
     Rm { id: i64 },
     /// The runtime config a task or bot resolves to (default -> label
-    /// rule -> bot -> use layer -> task pin), before runtime health
+    /// rule -> bot -> use layer -> task pin) and the pick from the last report
     Explain {
         #[arg(long, conflicts_with = "bot", required_unless_present = "bot")]
         task: Option<i64>,
@@ -3960,7 +3960,10 @@ fn run_rule(c: &Client, command: RuleCmd) -> Result<()> {
             }
             let rule = crate::rule::NewRule {
                 matcher,
-                uses: uses.iter().map(|u| u.parse()).collect::<Result<_>>()?,
+                uses: uses
+                    .iter()
+                    .map(|u| crate::rule::Use::rule_entry(u))
+                    .collect(),
                 priority,
             };
             let r: crate::rule::Rule = c.send(
@@ -4027,6 +4030,26 @@ fn run_rule(c: &Client, command: RuleCmd) -> Result<()> {
                 println!("  use: {}", uses.join(", "));
                 if let Some(r) = cfg["runtime"].as_str() {
                     println!("  runtime: {r} ({})", cfg["why"].as_str().unwrap_or(""));
+                }
+                for reason in v["on_node"]["skipped"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    println!("  skipped: {reason}");
+                }
+                let pick = &v["on_node"]["pick"];
+                if let Some(r) = pick["runtime"].as_str() {
+                    let report = if v["on_node"]["stale"] == true {
+                        "stale report"
+                    } else {
+                        "last report"
+                    };
+                    println!(
+                        "  runtime: {r} ({}, {report})",
+                        pick["why"].as_str().unwrap_or_default()
+                    );
                 }
                 if let Some(b) = cfg["backup"].as_str() {
                     println!("  backup: {b}");
@@ -5948,7 +5971,7 @@ fn use_arg(uses: &[String], clear: bool) -> Result<Option<Vec<String>>> {
 
 fn use_help() -> String {
     format!(
-        "HARNESS[:MODEL[:EFFORT]], repeatable, tried in order; harnesses: {}; an empty part is \
+        "Repeat to try entries in order. Harnesses: {}. An empty part is \
          the harness's default. A MODEL of PROVIDER/MODEL \
          (`claude-code:deepseek/deepseek-flash`) runs only on a runtime with a working login \
          for that provider",

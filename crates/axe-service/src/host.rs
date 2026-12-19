@@ -18,15 +18,18 @@ pub trait Host: Send + Sync + 'static {
     /// Whether the owned-work gate refuses (`[server] owned_work =
     /// "enforce"`) or only records (`"audit"`).
     fn owned_work_enforced(&self) -> bool;
-    /// Whether bot `owner`'s rule may use `rule`'s entries: each needs an
-    /// enabled runtime its node last reported (403 otherwise).
-    fn rule_runtimes_ok(&self, owner: &str, rule: &NewRule) -> Result<(), ServiceError>;
+    /// Runtime reports for validating a rule. A bot may only select
+    /// enabled runtimes on its own node.
+    fn rule_runtimes(
+        &self,
+        owner: Option<&str>,
+        rule: &NewRule,
+    ) -> Result<Vec<Value>, ServiceError>;
     /// The runtime config a task or bot resolves to, and what its node has
     /// of it (`axe rule explain`).
     fn runtime_config(&self, task: Option<i64>, bot: Option<&str>) -> Result<Value, ServiceError>;
-    /// Whether agent `agent` (a task's or routine's `agent`) is one the
-    /// config names (400 otherwise); `None` is the default.
-    fn check_agent(&self, agent: Option<&str>) -> Result<(), ServiceError>;
+    /// A configured agent, or for a task, a runtime on its owner's node.
+    fn check_agent(&self, agent: Option<&str>, owner: Option<&str>) -> Result<(), ServiceError>;
     /// Node `node`'s speech-to-text view (`GET /api/nodes/<id>`'s `stt`);
     /// 404 for an unknown node.
     fn node_stt(&self, node: &str) -> Result<Value, ServiceError>;
@@ -670,7 +673,7 @@ fn work_denial(
     Ok(match work {
         Work::NewRule(rule) => {
             // Only a rule for the caller's own area; the runtimes it uses
-            // are checked by the handler (`Host::rule_runtimes_ok`).
+            // are checked by the handler (`Host::rule_runtimes`).
             let Some(o) = me else {
                 return Ok(Some(NotYours {
                     owner: "human".into(),

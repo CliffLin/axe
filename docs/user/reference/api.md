@@ -240,12 +240,14 @@ A bot uses only its own node's runtimes. Its primary and backup
 and a bot's own rule (`axe rule add` by a bot) are checked against the
 runtimes that node last reported; a miss is refused with the node and what
 it has (`unknown runtime "claude-1": node b has only codex-2 (codex)`;
-`bot_runtime_ok`, `bot_backup_runtime_ok`, and `bot_rule_runtimes_ok` in
+`bot_runtime_ok`, `bot_backup_runtime_ok`, and `rule_runtimes` in
 `server.rs`, with bot-initiated `backup` and rule writes requiring a reported,
 enabled runtime). When a run is
 resolved, `axe rule explain --bot NAME` (or `--task ID`; `GET
 /api/runtime-config`: `node`, `on_node`) prints the node, its runtimes and
-each entry it cannot serve, and a node that cannot run a pick says so with
+each entry it cannot serve. For unpinned selection, `on_node.pick` gives
+the runtime and reason from the last report, `skipped` lists earlier misses
+and `stale` flags an old report. A node that cannot run a pick says so with
 its id and runtimes (`unknown agent X: node b has …`, `Dispatcher::missing`
 in `crates/axe-node/src/dispatch.rs`). A node's
 `ready`, `bot_ready`, `claim` and `bot_claim` operations, `POST /api/claim`
@@ -899,6 +901,9 @@ CLI level it still serves, its `capabilities` (optional features a client checks
 `chat_kind_filter` — plus `max_blob_bytes:<n>`) and `max_blob_bytes`, the
 largest blob `POST /api/blobs` takes; `version` and `commit` also stay at
 the top level. Protocol 2 is the one user-scoped chat socket and threads.
+Protocol 3 adds runtime names in a stored rule's existing `use[].harness`
+string and the optional selection preview in `GET /api/runtime-config`.
+Older nodes skip exact runtime entries. Upgrade nodes before relying on them.
 The node, the CLI and Axe Desktop send their level on every request and
 WebSocket upgrade as
 `x-axe-protocol: N` (`crates/axe-core/src/version.rs`); a request without it

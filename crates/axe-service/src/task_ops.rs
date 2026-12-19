@@ -454,8 +454,11 @@ fn add(c: &Call) -> Result<Reply, ServiceError> {
     db::fold_project(&mut v);
     let b: Add = serde_json::from_value(v)
         .map_err(|e| ServiceError::bad_request(format!("invalid JSON body: {e}")))?;
-    c.host.check_agent(b.agent.as_deref())?;
     let actor = c.actor()?;
+    if let Some(agent) = &b.agent {
+        let owner = db::work_owner(&c.host.conn(true), &actor, b.owner.as_deref())?;
+        c.host.check_agent(Some(agent), Some(&owner))?;
+    }
     let mut conn = c.host.conn(false);
     let id = db::add_task_full(
         &mut conn,

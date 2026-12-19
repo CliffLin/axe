@@ -56,7 +56,9 @@ runtime and takes the list's model and effort (clear a legacy pin with
 `axe task set ID --no-agent`, or `PATCH /api/tasks/{id}` with `{"clear_agent": true}`). When a task carries its own `--use` entry and that entry is picked, its model and effort win over a routine template's legacy `model`/`effort` fields (leaving the routine and occurrences without a task `--use` unchanged). Runs record it as their
 rule: `task use (codex:gpt-5) > rule:1 (default)`.
 `axe rule explain --task N | --bot NAME` shows what a task or bot resolves to,
-with the use layer's source.
+with the use layer's source. Stored rules can [prefer an exact runtime](runtimes.md)
+by giving its name in place of a harness in `--use`. The use layer on a task,
+routine, wake or schedule still names harnesses.
 A rule matches workload, repo, goal, label, bot and owner; a bot sees only rules that name it. A `use` entry's model may be
 `provider/model`, which runs only on a runtime with that provider's login
 (see [Runtimes](runtimes.md)). The node imports the config's
@@ -72,7 +74,7 @@ own area only: either bare `bot=<itself>` (its own model/effort rule) or
 `owner=bot:<itself>` plus optional `label`, `workload` or `repo`
 (`rule::check_bot_rule`), and each `--use` entry needs a runtime in its node's
 last report that serves it and is neither disabled nor still being added
-(`bot_rule_runtimes_ok` in `crates/axe-server/src/server.rs`); anything else is
+(`rule_runtimes` in `crates/axe-server/src/server.rs`); anything else is
 a 403 naming what to ask the owner. It may also remove any rule confined to its
 own area (`rule::in_bot_area`: `bot=<itself>` without `owner=`, or
 `owner=bot:<itself>` without `bot=`), including owner-created ones; the owner

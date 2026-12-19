@@ -775,7 +775,7 @@ impl Dispatcher {
         // A pinned runtime takes the rule's first entry it serves, else
         // runs on its own default model.
         let pick = |rt: &runtime::Runtime, why: String| {
-            let with = c.with(&rt.harness, &rt.providers());
+            let with = c.with(&rt.name, &rt.harness, &rt.providers());
             let task_use = c.is_task_use(with.as_ref());
             Pick {
                 agent: rt.name.clone(),
@@ -863,7 +863,7 @@ impl Dispatcher {
                             agent: rt.name.clone(),
                             rule: key.clone(),
                             task_use: c.is_task_use(Some(u)),
-                            with: Some(u.clone()),
+                            with: Some(u.on_harness(&rt.harness)),
                             profile: None,
                         });
                     }
@@ -921,7 +921,21 @@ impl Dispatcher {
         if down.is_empty() || runtime::next_lapse_of(serving, now).is_some() {
             return None;
         }
-        let listed: Vec<&str> = c.uses.iter().map(|u| u.harness.as_str()).collect();
+        // A named runtime also lists its harness. Last-resort failover
+        // must not silently substitute a sibling on the same harness.
+        let listed: Vec<&str> = c
+            .uses
+            .iter()
+            .map(|u| {
+                if crate::harness::known(&u.harness) {
+                    u.harness.as_str()
+                } else {
+                    self.runtimes
+                        .get(&u.harness)
+                        .map_or("", |r| r.harness.as_str())
+                }
+            })
+            .collect();
         let providers: Option<Vec<&crate::provider::Provider>> =
             down.iter().map(|(_, u)| u.provider()).collect();
         let (rt, provider) = self
@@ -1962,7 +1976,7 @@ impl Dispatcher {
             let with = self
                 .runtimes
                 .get(&name)
-                .and_then(|r| config.with(&r.harness, &r.providers()));
+                .and_then(|r| config.with(&r.name, &r.harness, &r.providers()));
             let task_use = config.is_task_use(with.as_ref());
             Ok(Pick {
                 agent: name,

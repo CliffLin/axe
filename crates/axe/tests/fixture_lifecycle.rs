@@ -3,7 +3,9 @@
 //! (`SIGTERM` / `SIGKILL`, where Rust `Drop` does not run).
 mod common;
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(target_os = "linux")]
+use std::time::Instant;
 
 use common::Server;
 

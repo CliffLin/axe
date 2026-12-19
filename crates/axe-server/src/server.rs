@@ -709,27 +709,40 @@ fn with_spend(st: &State, view: &mut serde_json::Value) {
     }
 }
 
-/// Whether bot `owner`'s rule may use `rule`'s entries: each needs a
-/// runtime in the node's last report that serves it (its harness, and the
-/// provider login a `provider/model` entry names), is no pending add and is
-/// not disabled. Runtimes and their logins stay the owner's: a bot routes
-/// its work only onto what exists (task 3422). 403 otherwise.
-fn bot_rule_runtimes_ok(st: &State, owner: &str, rule: &crate::rule::NewRule) -> Result<()> {
-    let node = node_bind::owner_node(&st.conn(), Some(owner))?;
+/// A rule scoped to a bot uses its node's report. A shared rule can
+/// name a runtime on any node, and skips it on nodes that lack it.
+fn rule_runtimes(
+    st: &State,
+    owner: Option<&str>,
+    rule: &crate::rule::NewRule,
+) -> Result<Vec<serde_json::Value>> {
+    if owner.is_none() && rule.uses.iter().all(|u| crate::harness::known(&u.harness)) {
+        return Ok(vec![]);
+    }
+    let node = if let Some(o) = owner.or(rule.matcher.owner.as_deref()) {
+        node_bind::owner_node(&st.conn(), Some(o))?
+    } else if let Some(bot) = &rule.matcher.bot {
+        node_bind::bot_node(&st.conn(), bot)?
+    } else {
+        let reports = st.admission.lock().unwrap_or_else(|e| e.into_inner());
+        return Ok(reports
+            .values()
+            .flat_map(|(v, _)| {
+                v["runtimes"]["list"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .cloned()
+            })
+            .collect());
+    };
     let view = crate::runtime::view(&st.node_admission(&node));
-    let shown = node_shown(&node);
     let list = view["runtimes"].as_array().cloned().unwrap_or_default();
+    let Some(owner) = owner else { return Ok(list) };
+    let shown = node_shown(&node);
     let usable = |r: &serde_json::Value| r["pending"] != true && r["state"] != "disabled";
     for u in &rule.uses {
-        let fits = |r: &serde_json::Value| {
-            let providers: Vec<&str> = r["providers"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|p| p["id"].as_str())
-                .collect();
-            u.fits(r["harness"].as_str().unwrap_or_default(), &providers)
-        };
+        let fits = |r: &serde_json::Value| crate::runtime::listed_serves(r, u);
         if list.iter().any(|r| fits(r) && usable(r)) {
             continue;
         }
@@ -762,7 +775,7 @@ fn bot_rule_runtimes_ok(st: &State, owner: &str, rule: &crate::rule::NewRule) ->
         )
         .into());
     }
-    Ok(())
+    Ok(list)
 }
 
 /// Whether bot `owner` may set its own backup runtime to `name` on `node`:
@@ -865,7 +878,7 @@ fn bot_runtime_ok(st: &State, node: &str, name: &str) -> Result<()> {
 /// What node `node` has of resolved `config` (`axe rule explain`):
 /// `runtimes`, the names it reports (`null` without a report), and
 /// `missing`, each pinned runtime or `use` entry it cannot serve, the same
-/// checks as [`bot_runtime_ok`] and [`bot_rule_runtimes_ok`].
+/// checks as [`bot_runtime_ok`] and [`rule_runtimes`].
 fn runtimes_on_node(
     st: &State,
     node: &str,
@@ -883,26 +896,59 @@ fn runtimes_on_node(
         .filter(|n| crate::runtime::resolve_listed(&list, n).is_none())
         .cloned()
         .collect();
+    // Preview fresh selection from the last heartbeat. The node makes
+    // the final choice with live load and health at claim time.
+    let mut pick = None;
+    let mut skipped = Vec::new();
     if config.runtime.is_none() {
         for u in &config.uses {
-            let fits = list.iter().any(|r| {
-                let providers: Vec<&str> = r["providers"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|p| p["id"].as_str())
-                    .collect();
-                r["pending"] != true
-                    && r["state"] != "disabled"
-                    && u.fits(r["harness"].as_str().unwrap_or_default(), &providers)
-            });
-            if !fits {
+            let fit: Vec<_> = list
+                .iter()
+                .filter(|r| r["pending"] != true && crate::runtime::listed_serves(r, u))
+                .collect();
+            if fit.iter().all(|r| r["state"] == "disabled") {
                 missing.push(u.to_string());
+            }
+            if pick.is_some() {
+                continue;
+            }
+            let ready = |r: &&serde_json::Value| {
+                r["healthy"] == true
+                    && u.provider().is_none_or(|p| {
+                        r["providers"].as_array().into_iter().flatten().any(|key| {
+                            key["id"] == p.id
+                                && matches!(key["state"].as_str(), None | Some("ok" | "unchecked"))
+                        })
+                    })
+            };
+            if let Some(r) = fit
+                .iter()
+                .copied()
+                .filter(ready)
+                .min_by_key(|r| (r["in_use"].as_u64().unwrap_or(0), r["name"].as_str()))
+            {
+                let why = if crate::harness::known(&u.harness) {
+                    format!("least-used healthy runtime for {u}")
+                } else {
+                    format!("first healthy entry, {u}")
+                };
+                pick = Some(json!({"runtime":r["name"],"why":why}));
+            } else if fit.is_empty() {
+                skipped.push(format!("{u} unavailable on this node"));
+            } else {
+                for r in fit {
+                    let state = if r["healthy"] == true {
+                        "provider unavailable"
+                    } else {
+                        r["state"].as_str().unwrap_or("unhealthy")
+                    };
+                    skipped.push(format!("{} {state}", r["name"].as_str().unwrap_or("?")));
+                }
             }
         }
     }
     let names: Vec<&str> = list.iter().filter_map(|r| r["name"].as_str()).collect();
-    json!({"runtimes": names, "missing": missing})
+    json!({"runtimes": names, "missing": missing, "pick": pick, "skipped": skipped, "stale":view["stale"]})
 }
 
 /// A task's or bot's resolved runtime config, before runtime health
@@ -954,12 +1000,12 @@ impl axe_service::Host for State {
         self.cfg.server.owned_work == crate::config::OwnedWork::Enforce
     }
 
-    fn rule_runtimes_ok(
+    fn rule_runtimes(
         &self,
-        owner: &str,
+        owner: Option<&str>,
         rule: &crate::rule::NewRule,
-    ) -> Result<(), axe_service::ServiceError> {
-        bot_rule_runtimes_ok(self, owner, rule).map_err(service_error)
+    ) -> Result<Vec<serde_json::Value>, axe_service::ServiceError> {
+        rule_runtimes(self, owner, rule).map_err(service_error)
     }
 
     fn runtime_config(
@@ -970,7 +1016,21 @@ impl axe_service::Host for State {
         runtime_config_view(self, task, bot).map_err(service_error)
     }
 
-    fn check_agent(&self, agent: Option<&str>) -> Result<(), axe_service::ServiceError> {
+    fn check_agent(
+        &self,
+        agent: Option<&str>,
+        owner: Option<&str>,
+    ) -> Result<(), axe_service::ServiceError> {
+        if let (Some(name), Some(owner)) = (agent, owner) {
+            let node = node_bind::owner_node(&self.conn(), Some(owner))?;
+            let view = crate::runtime::view(&self.node_admission(&node));
+            if view["runtimes"].as_array().is_some_and(|list| {
+                list.iter()
+                    .any(|r| r["name"] == name && r["pending"] != true)
+            }) {
+                return Ok(());
+            }
+        }
         State::check_agent(self, |c| c.validate_agent(agent)).map_err(service_error)
     }
 
