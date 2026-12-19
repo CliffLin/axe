@@ -785,12 +785,15 @@ export function Hud({
           splitIntent={cmdkIntent ? { position: cmdkIntent.position } : null}
           onTakeOver={() => void api.rcTakeOver()}
           onClose={() => store.getState().setCmdk(false)}
-          onPick={(i) => {
+          onPick={(i, pickOpts) => {
             const s = store.getState();
             const intent = s.cmdkIntent;
             s.setCmdk(false);
             if (links) {
               const opts: AppLinkOptions = {};
+              if (pickOpts?.newTab) {
+                opts.newTab = true;
+              }
               if (intent) {
                 opts.splitPlacement = {
                   anchorPaneId: intent.anchorPaneId,
@@ -798,7 +801,9 @@ export function Hud({
                 };
               }
               let target: string;
-              if (i.resource) {
+              if (i.url) {
+                target = i.url;
+              } else if (i.resource) {
                 target = i.resource.ref;
                 if (i.resource.kind === "blob" && i.resource.name) {
                   opts.name = i.resource.name;
@@ -814,6 +819,10 @@ export function Hud({
                   toast.error("Could not open item", res.message);
                 }
               });
+              return;
+            }
+            if (i.url) {
+              void api.openExternal(i.url);
               return;
             }
             if (i.resource) {
