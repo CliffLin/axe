@@ -728,6 +728,12 @@ asks for an API key instead (`axe token create`). The key appears in
 `axe token list` as `Axe (<host name>)`; revoke it there to unpair.
 An older link with `code=<join code>` (Axe Cloud's Console) enrolls the
 node with that code and asks for the API key when the server needs one.
+**Also run a local node on this Mac** starts checked only for an Axe Cloud
+server (`https://*.axe-os.app`); any other link, including plain `http://`
+to an `axe-os.app` name, notes **Not an Axe Cloud address** and starts it
+unchecked. A link to plain `http://` on a host that is not this Mac or a LAN
+name or address also notes that the API key and all traffic travel
+unencrypted.
 
 **What you should see:** **Settings** → **Local Node** shows **Node name**
 (with **auto-suffixed** when it got a suffix), **Identity**

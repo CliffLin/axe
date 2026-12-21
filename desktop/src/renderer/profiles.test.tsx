@@ -203,6 +203,28 @@ describe("Settings", () => {
     keyNowhere(api);
   });
 
+  it("notes plain http to a host outside a LAN while editing a remote profile's URL", async () => {
+    const api = twoProfiles();
+    await act(async () => void (await api.switchProfile("hlab")));
+    const { user } = mountApp(api);
+    await eventually(() => expect(screen.getByTestId("hud")).toBeTruthy());
+    const dialog = await openSettings(user);
+    const url = within(dialog).getByLabelText("Server URL") as HTMLInputElement;
+    const warning = () => within(dialog).queryByText(PLAIN_HTTP_WARNING);
+    expect(url.value).toBe("https://axe.example.com");
+    expect(warning()).toBeNull();
+    await user.clear(url);
+    await user.type(url, "http://10-0-0-5.nip.io:8790");
+    expect(warning()).toBeTruthy();
+    // Back to a LAN address, or to https: the note clears.
+    await user.clear(url);
+    await user.type(url, "http://192.168.1.20:8790");
+    expect(warning()).toBeNull();
+    await user.clear(url);
+    await user.type(url, "https://axe.example.com");
+    expect(warning()).toBeNull();
+  });
+
   it("shows a local profile's directories and status, and applies app settings at once", async () => {
     const api = new MockApi();
     const { user } = mountApp(api);

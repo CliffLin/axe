@@ -11,19 +11,24 @@
  * fails (used or expired code, an older server), Connect tests the server
  * and asks for its API key when it answers 401. The dialog names the full address, warns that a
  * node runs that server's work on this Mac, and starts "Also run a local
- * node" on only for an Axe Cloud host (`*.axe-os.app`). Cancel forgets the
- * link.
+ * node" on only for an Axe Cloud server (`https://*.axe-os.app`). A plain
+ * `http://` link to a host outside this Mac or a LAN carries the same
+ * unencrypted-traffic note as the setup form. Cancel forgets the link.
  */
 import { Alert, Button, Dialog, Input } from "@axe-os/ui";
 import { useEffect, useId, useState } from "react";
-import type { KeyStore, PairingRequest, ProbeResult } from "../../shared/profiles";
+import { plainHttpRisk, type KeyStore, type PairingRequest, type ProbeResult } from "../../shared/profiles";
 import { unwrap, useAxe } from "../api";
 import { keyStoreText } from "../profiles";
-import { probeMessage } from "./profile-setup";
+import { PLAIN_HTTP_WARNING, probeMessage } from "./profile-setup";
 import styles from "./pairing-dialog.module.css";
 
 /** Axe Cloud tenant hosts: the node is on by default only for these. */
 export const cloudHost = (host: string) => /(^|\.)axe-os\.app$/i.test(host.replace(/:\d+$/, ""));
+
+/** An Axe Cloud server: a tenant host over `https:` only, since a link may
+ * now carry plain `http:` to any host. */
+export const cloudServer = (req: PairingRequest) => /^https:\/\//i.test(req.server) && cloudHost(req.host);
 
 /** The link waiting for an answer, as Main pushes it. */
 export function usePairing(): [PairingRequest | null, () => void] {
@@ -44,7 +49,7 @@ export function usePairing(): [PairingRequest | null, () => void] {
 export function PairingDialog({ req, keyStore, onDone }: { req: PairingRequest; keyStore: KeyStore; onDone: () => void }) {
   const api = useAxe();
   const id = useId();
-  const cloud = cloudHost(req.host);
+  const cloud = cloudServer(req);
   const [node, setNode] = useState(cloud);
   const [apiKey, setApiKey] = useState("");
   const [probe, setProbe] = useState<ProbeResult | null>(null);
@@ -125,6 +130,11 @@ export function PairingDialog({ req, keyStore, onDone }: { req: PairingRequest; 
         {!cloud && (
           <p className={styles.warn} role="note">
             Not an Axe Cloud address. Connect only to a server you trust: a local node runs that server&apos;s work on this Mac.
+          </p>
+        )}
+        {plainHttpRisk(req.server) && (
+          <p className={styles.warn} role="note">
+            {PLAIN_HTTP_WARNING}.
           </p>
         )}
         <label className={styles.check}>

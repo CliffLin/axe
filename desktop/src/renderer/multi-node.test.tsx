@@ -10,6 +10,7 @@
  */
 import { act, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { PLAIN_HTTP_WARNING } from "./components/profile-setup";
 import { MockApi, runtimeOf } from "../test/mock-api";
 import { eventually, mountApp } from "../test/render";
 import { openSettings } from "../test/settings";
@@ -210,6 +211,30 @@ describe("axe-desktop://connect", () => {
     expect(within(dialog).getByRole("note").textContent).toMatch(/Not an Axe Cloud address\. Connect only to a server you trust/);
     expect((within(dialog).getByRole("checkbox", { name: /Also run a local node/ }) as HTMLInputElement).checked).toBe(false);
     expect(dialog.textContent).not.toContain("from Cloud Console");
+  });
+
+  it("plain http to an Axe Cloud host is not Axe Cloud: warns, notes plain http, and the node starts off", async () => {
+    const api = new MockApi();
+    mountApp(api);
+    await act(async () => api.pushPairing({ server: "http://changhao.axe-os.app", host: "changhao.axe-os.app", code: "ABCD-EFGH" }));
+    const dialog = await screen.findByRole("dialog", { name: "Connect to changhao.axe-os.app?" });
+    const notes = within(dialog).getAllByRole("note").map((n) => n.textContent);
+    expect(notes).toEqual([expect.stringMatching(/^Not an Axe Cloud address\./), `${PLAIN_HTTP_WARNING}.`]);
+    expect((within(dialog).getByRole("checkbox", { name: /Also run a local node/ }) as HTMLInputElement).checked).toBe(false);
+    expect(dialog.textContent).not.toContain("from Cloud Console");
+  });
+
+  it("notes plain http only for a host outside this Mac or a LAN", async () => {
+    const api = new MockApi();
+    mountApp(api);
+    await act(async () => api.pushPairing({ server: "http://10-0-0-5.nip.io:8790", host: "10-0-0-5.nip.io:8790", code: "ABCD-EFGH" }));
+    let dialog = await screen.findByRole("dialog", { name: "Connect to 10-0-0-5.nip.io:8790?" });
+    expect(within(dialog).getByText(`${PLAIN_HTTP_WARNING}.`)).toBeTruthy();
+    expect((within(dialog).getByRole("checkbox", { name: /Also run a local node/ }) as HTMLInputElement).checked).toBe(false);
+    await act(async () => api.pushPairing({ server: "http://192.168.1.20:8790", host: "192.168.1.20:8790", code: "ABCD-EFGH" }));
+    dialog = await screen.findByRole("dialog", { name: "Connect to 192.168.1.20:8790?" });
+    expect(within(dialog).getAllByRole("note").map((n) => n.textContent)).toEqual([expect.stringMatching(/^Not an Axe Cloud address\./)]);
+    expect(within(dialog).queryByText(`${PLAIN_HTTP_WARNING}.`)).toBeNull();
   });
 
   const PAIR = { server: "https://changhao.axe-os.app", host: "changhao.axe-os.app", pair: `axe_p_${"k".repeat(43)}` };
