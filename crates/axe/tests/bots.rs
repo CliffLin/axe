@@ -1131,14 +1131,25 @@ fn the_pause_names_an_error_only_when_every_failed_run_had_it() {
 fn a_bot_without_a_runtime_waits_and_runs_once_one_is_added() {
     let rig = Rig::new(1);
     rig.create(json!({}));
-    rig.db()
-        .execute("UPDATE bots SET agent='claude-1' WHERE name='b'", [])
-        .unwrap();
+    axe::rule::put_bot_target(
+        &rig.db(),
+        &Actor::new("human"),
+        "b",
+        "claude-1",
+        axe::rule::Put::Primary,
+        "t",
+    )
+    .unwrap();
     // More single passes than the failures that pause a bot.
     for _ in 0..4 {
         let out = rig.dispatcher(true, "exit0").wait();
         let err = String::from_utf8_lossy(&out.stderr);
-        assert!(err.contains("bot b held: unknown agent claude-1"), "{err}");
+        assert!(
+            err.contains(
+                "bot b held: rule:1 (bot=b): no configured agent for any use entry (claude-1)"
+            ),
+            "{err}"
+        );
     }
     assert!(rig.runs().is_empty(), "{:?}", rig.runs());
     let b = rig.bot();
@@ -1196,9 +1207,15 @@ fn fail_for_missing_runtime(rig: &Rig) {
 fn paused_for_missing_runtime_resumes_when_given_one() {
     let rig = Rig::new(1);
     rig.create(json!({}));
-    rig.db()
-        .execute("UPDATE bots SET agent='claude-1' WHERE name='b'", [])
-        .unwrap();
+    axe::rule::put_bot_target(
+        &rig.db(),
+        &Actor::new("human"),
+        "b",
+        "claude-1",
+        axe::rule::Put::Primary,
+        "t",
+    )
+    .unwrap();
     fail_for_missing_runtime(&rig);
     assert_eq!(rig.bot()["attention"], true);
     assert!(rig
@@ -1231,9 +1248,15 @@ fn paused_for_missing_runtime_resumes_when_given_one() {
     );
 
     // The owner's pause is not lifted by a runtime change.
-    rig.db()
-        .execute("UPDATE bots SET agent='claude-1' WHERE name='b'", [])
-        .unwrap();
+    axe::rule::put_bot_target(
+        &rig.db(),
+        &Actor::new("human"),
+        "b",
+        "claude-1",
+        axe::rule::Put::Primary,
+        "t",
+    )
+    .unwrap();
     rig.srv
         .ok(&["bot", "wake", "b", "--now", "--note", "again"]);
     fail_for_missing_runtime(&rig);
@@ -1252,9 +1275,15 @@ fn paused_by_failures_stays_paused_on_runtime_change() {
     let d = rig.dispatcher(false, "fail");
     wait_for("paused", 30, || rig.bot()["state"] == "paused");
     drop(d);
-    rig.db()
-        .execute("UPDATE bots SET agent='claude-1' WHERE name='b'", [])
-        .unwrap();
+    axe::rule::put_bot_target(
+        &rig.db(),
+        &Actor::new("human"),
+        "b",
+        "claude-1",
+        axe::rule::Put::Primary,
+        "t",
+    )
+    .unwrap();
     rig.srv
         .ok(&["bot", "set", "b", "--agent", "fake", "--why", "w"]);
     assert_eq!(rig.bot()["state"], "paused");
@@ -2250,7 +2279,7 @@ fn task_dispatch_is_unchanged_while_bots_exist() {
     let out = rig.dispatcher(true, "exit0").wait();
     assert!(out.status.success(), "{out:?}");
     let t: Value = rig.srv.get(&format!("/api/tasks/{id}"));
-    assert_eq!(t["state"], "done");
+    assert_eq!(t["state"], "done", "{}", rig.srv.ok(&["task", "log", id]));
     assert_eq!(t["runs"], 1);
     let ev: Vec<Value> =
         serde_json::from_value(rig.srv.get(&format!("/api/tasks/{id}/events"))).unwrap();
@@ -3481,7 +3510,8 @@ fn rename_keeps_the_bot_and_moves_what_names_it() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(
         stdout.starts_with(
-            "bot b renamed to b2: 1 task owner(s), 1 rule(s), 0 routine(s), 1 attached doc(s) moved"
+            // Its own rule (its runtime, written at `bot add`) and the test's.
+            "bot b renamed to b2: 1 task owner(s), 2 rule(s), 0 routine(s), 1 attached doc(s) moved"
         ),
         "{stdout}"
     );
@@ -3545,9 +3575,16 @@ fn rename_keeps_the_bot_and_moves_what_names_it() {
     assert!(err.contains("was once called b"), "{err}");
 
     // The schedule and the wake fire for b2, resuming its session in its folder.
-    let rule_id = srv.ok(&["rule", "list", "--json"]);
-    let rule_id: Value = serde_json::from_str(&rule_id).unwrap();
-    srv.ok(&["rule", "rm", &rule_id[0]["id"].to_string()]);
+    // The test's rule goes (the fake agent has no claude-code); the bot's
+    // own rule stays.
+    let rules: Value = serde_json::from_str(&srv.ok(&["rule", "list", "--json"])).unwrap();
+    let test_rule = rules
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["use"].to_string().contains("claude-code"))
+        .unwrap_or_else(|| panic!("{rules}"));
+    srv.ok(&["rule", "rm", &test_rule["id"].to_string()]);
     rig.db()
         .execute_batch(
             "UPDATE bot_schedules SET next_at='2020-01-01T00:00:00Z';

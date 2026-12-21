@@ -426,14 +426,14 @@ pub fn context_id(conn: &Connection, bot: &str, key: &str) -> Result<Option<i64>
 }
 
 /// Work ready for a push: a task head or a ready bot context, with its
-/// Stage 1 placement (`placement.rs`: the nodes it may go to, in order)
-/// and the frame body the node gets.
+/// placement plan (`placement.rs`: its allowed nodes and walk list) and
+/// the frame body the node gets.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ready {
     pub kind: &'static str,
     pub work: String,
-    /// Its candidate nodes (`node:<id>`, `node:default` or `node:none`).
-    pub stage1: crate::placement::Stage1,
+    /// Where it may run ([`crate::placement::Plan`]).
+    pub plan: crate::placement::Plan,
     /// The task id or bot name.
     pub subject: String,
     pub body: Value,
@@ -451,8 +451,6 @@ pub fn ready(conn: &Connection, now_ms: i64) -> Result<Vec<Ready>> {
 /// the scheduler skips a kind no node has room for (task 4276).
 pub fn ready_of(conn: &Connection, now_ms: i64, tasks: bool, bots: bool) -> Result<Vec<Ready>> {
     let mut out = Vec::new();
-    let rules = crate::rule::list(conn)?;
-    let nodes = crate::placement::nodes(conn)?;
     let ready_bots = match bots {
         true => crate::bot::ready_ms(conn, now_ms)?,
         false => Vec::new(),
@@ -476,7 +474,7 @@ pub fn ready_of(conn: &Connection, now_ms: i64, tasks: bool, bots: bool) -> Resu
         if free <= 0 {
             continue;
         }
-        let stage1 = crate::placement::for_bot(conn, &name, &rules, &nodes)?;
+        let plan = crate::placement::for_bot(conn, &name)?;
         for key in crate::bot::ready_contexts_ms(conn, &name, now_ms)? {
             if free <= 0 {
                 break;
@@ -491,7 +489,7 @@ pub fn ready_of(conn: &Connection, now_ms: i64, tasks: bool, bots: bool) -> Resu
             out.push(Ready {
                 kind: BOT,
                 work: ctx.to_string(),
-                stage1: crate::placement::for_context(conn, stage1.clone(), ctx, now_ms)?,
+                plan: crate::placement::for_context(conn, plan.clone(), ctx, now_ms)?,
                 subject: name.clone(),
                 body: json!({"bot": name, "context": key}),
             });
@@ -508,7 +506,7 @@ pub fn ready_of(conn: &Connection, now_ms: i64, tasks: bool, bots: bool) -> Resu
         out.push(Ready {
             kind: TASK,
             work: r.id.to_string(),
-            stage1: crate::placement::for_task(conn, r.id, &rules, &nodes)?,
+            plan: crate::placement::for_task(conn, r.id)?,
             subject: r.id.to_string(),
             body: json!(r),
         });
