@@ -826,8 +826,8 @@ mod tests {
         let mut writer = store.db();
         writer
             .execute_batch(
-                "INSERT INTO bots(name,agent,state,created_at,updated_at,node)
-            VALUES ('test','agent','active','','','node')",
+                "INSERT INTO bots(name,state,created_at,updated_at,node)
+            VALUES ('test','active','','','node')",
             )
             .unwrap();
         let poll = |store: &Store| {
