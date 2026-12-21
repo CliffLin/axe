@@ -10,7 +10,7 @@
 use std::sync::MutexGuard;
 
 use anyhow::Result;
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 use serde_json::Value;
 
 use crate::ask;
@@ -37,11 +37,25 @@ pub const VIEWS: [&str; 7] = [
     "status", "node", "cost", "goals", "services", "routines", "stt",
 ];
 
+fn snapshot<T>(
+    mut conn: MutexGuard<'_, Connection>,
+    read: impl FnOnce(&Connection) -> Result<T>,
+) -> Result<T> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Deferred)?;
+    let result = read(&tx)?;
+    tx.commit()?;
+    Ok(result)
+}
+
 /// What every front end calls; the server implements it.
 pub trait Axe: Send + Sync + 'static {
     /// The database, for the actions below only: channel code never calls
     /// it (`tests/layering.rs`).
     fn db(&self) -> MutexGuard<'_, Connection>;
+    /// Independent queries only. Keep checks and their writes together on `db`.
+    fn read_db(&self) -> MutexGuard<'_, Connection> {
+        self.db()
+    }
     /// A database change on `topics` was committed (wakes SSE clients and
     /// the board loops waiting on any of them, `topic.rs`). Called by the
     /// actions below, not by channel code.
@@ -177,10 +191,10 @@ pub trait Axe: Send + Sync + 'static {
     }
     /// Bot `name`'s row id.
     fn bot_id(&self, name: &str) -> Result<i64> {
-        channel::bot_id(&self.db(), name)
+        snapshot(self.read_db(), |conn| channel::bot_id(conn, name))
     }
     fn get_bot(&self, name: &str) -> Result<bot::Bot> {
-        bot::get(&self.db(), name)
+        snapshot(self.read_db(), |conn| bot::get(conn, name))
     }
     /// The axe bot config name `name` stands for (`bot::bound_name`).
     fn bound_name(&self, name: &str) -> Result<Option<String>> {
@@ -188,11 +202,11 @@ pub trait Axe: Send + Sync + 'static {
     }
     /// The id of bot `bot_id`'s latest event, 0 with none.
     fn last_bot_event(&self, bot_id: i64) -> i64 {
-        bot::last_event_id(&self.db(), bot_id)
+        bot::last_event_id(&self.read_db(), bot_id)
     }
     /// Bot `bot_id`'s `attention` events after event `after`.
     fn attention_since(&self, bot_id: i64, after: i64) -> Result<Vec<(i64, String)>> {
-        bot::attention_since(&self.db(), bot_id, after)
+        bot::attention_since(&self.read_db(), bot_id, after)
     }
     fn message(&self, bot: &str, id: i64) -> Result<StoredMessage> {
         channel::get_message(&self.db(), bot, id)
@@ -279,7 +293,7 @@ pub trait Axe: Send + Sync + 'static {
     }
     /// (chat, thread) of the messages whose wakes bot `name`'s live run took.
     fn live_chats(&self, name: &str) -> Result<Vec<(i64, Option<i64>)>> {
-        channel::live_chats(&self.db(), name)
+        channel::live_chats(&self.read_db(), name)
     }
     /// Bot `name`'s runs, newest first (only live ones with `live`): the
     /// portal's bots list, with each run's current activity.
@@ -289,7 +303,7 @@ pub trait Axe: Send + Sync + 'static {
     /// Bot `name`'s voice acks due their edit, with their voice messages
     /// (`channel::due_voice_acks`).
     fn due_voice_acks(&self, name: &str) -> Result<Vec<(StoredMessage, StoredMessage)>> {
-        channel::due_voice_acks(&self.db(), name)
+        snapshot(self.read_db(), |conn| channel::due_voice_acks(conn, name))
     }
     /// The owner's Telegram notification deliveries that are due
     /// (`notification::due_telegram`).
@@ -298,7 +312,9 @@ pub trait Axe: Send + Sync + 'static {
     }
     /// Bot `name`'s runtime cards that still have buttons, oldest first.
     fn open_runtime_cards(&self, name: &str) -> Result<Vec<StoredMessage>> {
-        channel::open_runtime_cards(&self.db(), name)
+        snapshot(self.read_db(), |conn| {
+            channel::open_runtime_cards(conn, name)
+        })
     }
     /// One read-only owner view ([`VIEWS`]) for bot `bot`, in HTML; `arg`
     /// is the bot of `cost` (empty: the whole install), `web` the public URL
@@ -365,26 +381,26 @@ pub trait Axe: Send + Sync + 'static {
         board::timezone(&conn, channel::bot_id(&conn, bot)?)
     }
     fn board_views(&self, bot: &str) -> Result<Vec<board::View>> {
-        board::views(&self.db(), bot)
+        snapshot(self.read_db(), |conn| board::views(conn, bot))
     }
     /// Bot `bot`'s home chat (`board::home`).
     fn board_home(&self, bot: &str) -> Result<Option<board::View>> {
-        board::home(&self.db(), bot)
+        snapshot(self.read_db(), |conn| board::home(conn, bot))
     }
     fn card_needs(&self, bot: &str) -> Result<Vec<board::CardNeed>> {
         board::card_needs(&self.db(), bot)
     }
     /// Bot `bot`'s board pins in a channel (`channel::board_pins`).
     fn board_pins(&self, bot: &str) -> Result<Vec<StoredMessage>> {
-        channel::board_pins(&self.db(), bot)
+        snapshot(self.read_db(), |conn| channel::board_pins(conn, bot))
     }
     /// Bot `bot`'s messages with a retired pin's flags.
     fn legacy_pins(&self, bot: &str) -> Result<Vec<StoredMessage>> {
-        channel::legacy_pins(&self.db(), bot)
+        snapshot(self.read_db(), |conn| channel::legacy_pins(conn, bot))
     }
     /// Bot `bot`'s parked cards whose keyboard is still shown.
     fn parked_cards(&self, bot: &str) -> Result<Vec<StoredMessage>> {
-        channel::parked_cards(&self.db(), bot)
+        snapshot(self.read_db(), |conn| channel::parked_cards(conn, bot))
     }
     fn goal_name(&self, id: i64) -> Result<Option<String>> {
         crate::goal::name_of(&self.db(), id)
@@ -771,5 +787,80 @@ pub trait Axe: Send + Sync + 'static {
         channel::clear_legacy_pin(&self.db(), msg, unpinned)?;
         self.changed_message(msg);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    struct Store(crate::db::Db);
+
+    impl Axe for Store {
+        fn db(&self) -> MutexGuard<'_, Connection> {
+            self.0.write().0
+        }
+        fn read_db(&self) -> MutexGuard<'_, Connection> {
+            self.0.read().0
+        }
+        fn changed_on(&self, _: &Topics) {
+            unreachable!()
+        }
+        fn seq(&self) -> u64 {
+            unreachable!()
+        }
+        fn wait_changed(&self, _: u64, _: &Topics, _: Duration) -> u64 {
+            unreachable!()
+        }
+        fn stopping(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn polling_and_metrics_progress_with_writer_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pool.db");
+        let store = Store(crate::db::Db::open(&path, 1).unwrap());
+        let mut writer = store.db();
+        writer
+            .execute_batch(
+                "INSERT INTO bots(name,agent,state,created_at,updated_at,node)
+            VALUES ('test','agent','active','','','node')",
+            )
+            .unwrap();
+        let poll = |store: &Store| {
+            let id = store.bot_id("test").unwrap();
+            assert_eq!(store.get_bot("test").unwrap().id, id);
+            assert_eq!(store.last_bot_event(id), 0);
+            assert!(store.attention_since(id, 0).unwrap().is_empty());
+            assert!(store.live_chats("test").unwrap().is_empty());
+            assert!(store.due_voice_acks("test").unwrap().is_empty());
+            assert!(store.open_runtime_cards("test").unwrap().is_empty());
+            assert!(store.board_pins("test").unwrap().is_empty());
+            assert!(store.board_home("test").unwrap().is_none());
+            assert!(store.board_views("test").unwrap().is_empty());
+            assert!(store.legacy_pins("test").unwrap().is_empty());
+            assert!(store.parked_cards("test").unwrap().is_empty());
+            crate::metrics::Metrics::new(&[], &[])
+                .refresh_from(&store.0)
+                .unwrap();
+        };
+        std::thread::scope(|scope| {
+            let tx = writer.transaction().unwrap();
+            tx.execute_batch("UPDATE bots SET name='pending'").unwrap();
+            let (send, recv) = std::sync::mpsc::channel();
+            let shared = &store;
+            scope.spawn(move || {
+                poll(shared);
+                send.send(()).unwrap();
+            });
+            let result = recv.recv_timeout(Duration::from_secs(5));
+            tx.rollback().unwrap();
+            drop(writer);
+            result.unwrap();
+        });
+        poll(&Store(crate::db::Db::open(&path, 0).unwrap()));
     }
 }

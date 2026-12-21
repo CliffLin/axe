@@ -89,9 +89,12 @@ CREATE INDEX IF NOT EXISTS bot_feed_wake ON bot_feed(wake_id);
 CREATE INDEX IF NOT EXISTS bot_feed_ride ON bot_feed(bot_id, mode, run_id);
 CREATE INDEX IF NOT EXISTS bot_feed_run ON bot_feed(run_id);
 CREATE INDEX IF NOT EXISTS bot_runs_bot ON bot_runs(bot_id, id);
+CREATE INDEX IF NOT EXISTS bot_runs_end ON bot_runs(bot_id, ended_at);
 CREATE INDEX IF NOT EXISTS bot_wakes_pending ON bot_wakes(bot_id, run_id, due_at);
 CREATE INDEX IF NOT EXISTS bot_events_bot ON bot_events(bot_id, id);
 CREATE INDEX IF NOT EXISTS bot_events_kind ON bot_events(bot_id, kind);
+CREATE INDEX IF NOT EXISTS bot_events_archive ON bot_events(bot_id, id)
+ WHERE kind IN ('archive','unarchive');
 CREATE INDEX IF NOT EXISTS bot_messages_bot ON bot_messages(bot_id, id);
 ";
 

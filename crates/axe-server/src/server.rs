@@ -247,6 +247,9 @@ impl crate::core::Axe for State {
     fn db(&self) -> MutexGuard<'_, Connection> {
         State::conn(self)
     }
+    fn read_db(&self) -> MutexGuard<'_, Connection> {
+        axe_service::Host::conn(self, true)
+    }
     fn changed_on(&self, topics: &Topics) {
         self.changes.bump(topics);
     }
@@ -2399,7 +2402,7 @@ pub fn run(opts: Options, mut cfg: Config, stop: Arc<AtomicBool>) -> Result<()> 
         spawn_named("forms", move || form_loop(&st));
     }
     channel_api::startup(&state);
-    state.metrics.refresh(&state.conn())?;
+    state.metrics.refresh_from(&state.db)?;
     {
         let st = Arc::clone(&state);
         spawn_named("housekeeping", move || housekeeping_loop(&st));
@@ -5829,7 +5832,7 @@ fn housekeeping_loop(st: &State) {
             }
         }
         if last_metrics.elapsed() >= Duration::from_secs(15) {
-            if let Err(e) = st.metrics.refresh(&st.conn()) {
+            if let Err(e) = st.metrics.refresh_from(&st.db) {
                 axe_core::warn!("metrics snapshot: {e:#}");
             }
             last_metrics = Instant::now();

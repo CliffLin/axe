@@ -618,6 +618,16 @@ impl Metrics {
         self.db_locks.fetch_add(1, Relaxed);
     }
 
+    /// Keep all gauges on one committed snapshot without holding the writer.
+    pub fn refresh_from(&self, db: &crate::db::Db) -> Result<()> {
+        let (mut conn, waited) = db.read();
+        self.db_lock_on("read", waited);
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+        self.refresh(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Called by the scheduler at most once per 15 seconds, never by a scrape.
     /// Aggregate only narrow columns; never read task content or event bodies.
     pub fn refresh(&self, conn: &Connection) -> Result<()> {

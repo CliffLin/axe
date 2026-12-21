@@ -85,6 +85,8 @@ const CHANNEL_ALLOWLIST: &[(&str, &str, usize)] = &[
 /// The core's own hooks: only `core.rs` actions call them.
 const CORE_HOOKS: &[&str] = &[
     ".db()",
+    ".read_db()",
+    "Axe::read_db(",
     ".changed()",
     ".changed_on(",
     ".changed_bot(",
