@@ -426,14 +426,14 @@ pub fn context_id(conn: &Connection, bot: &str, key: &str) -> Result<Option<i64>
 }
 
 /// Work ready for a push: a task head or a ready bot context, with its
-/// Stage 1 placement (`placement.rs`: the nodes it may go to, in order)
-/// and the frame body the node gets.
+/// placement plan (`placement.rs`: its allowed nodes and walk list) and
+/// the frame body the node gets.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ready {
     pub kind: &'static str,
     pub work: String,
-    /// Its candidate nodes (`node:<id>`, `node:default` or `node:none`).
-    pub stage1: crate::placement::Stage1,
+    /// Where it may run ([`crate::placement::Plan`]).
+    pub plan: crate::placement::Plan,
     /// The task id or bot name.
     pub subject: String,
     pub body: Value,
@@ -444,10 +444,18 @@ pub struct Ready {
 /// (live runs and its outstanding leases count), then one ready task per
 /// owner (`db::ready_heads`).
 pub fn ready(conn: &Connection, now_ms: i64) -> Result<Vec<Ready>> {
+    ready_of(conn, now_ms, true, true)
+}
+
+/// [`ready`], of tasks only with `tasks` and bot contexts only with `bots`:
+/// the scheduler skips a kind no node has room for (task 4276).
+pub fn ready_of(conn: &Connection, now_ms: i64, tasks: bool, bots: bool) -> Result<Vec<Ready>> {
     let mut out = Vec::new();
-    let rules = crate::rule::list(conn)?;
-    let nodes = crate::placement::nodes(conn)?;
-    for name in crate::bot::ready_ms(conn, now_ms)? {
+    let ready_bots = match bots {
+        true => crate::bot::ready_ms(conn, now_ms)?,
+        false => Vec::new(),
+    };
+    for name in ready_bots {
         let (max, busy): (i64, i64) = conn.query_row(
             &format!(
                 "SELECT b.max_concurrent_runs,
@@ -466,7 +474,7 @@ pub fn ready(conn: &Connection, now_ms: i64) -> Result<Vec<Ready>> {
         if free <= 0 {
             continue;
         }
-        let stage1 = crate::placement::for_bot(conn, &name, &rules, &nodes)?;
+        let plan = crate::placement::for_bot(conn, &name)?;
         for key in crate::bot::ready_contexts_ms(conn, &name, now_ms)? {
             if free <= 0 {
                 break;
@@ -481,20 +489,24 @@ pub fn ready(conn: &Connection, now_ms: i64) -> Result<Vec<Ready>> {
             out.push(Ready {
                 kind: BOT,
                 work: ctx.to_string(),
-                stage1: crate::placement::for_context(conn, stage1.clone(), ctx, now_ms)?,
+                plan: crate::placement::for_context(conn, plan.clone(), ctx, now_ms)?,
                 subject: name.clone(),
                 body: json!({"bot": name, "context": key}),
             });
         }
     }
-    for r in crate::db::ready_heads(conn)? {
+    let heads = match tasks {
+        true => crate::db::ready_heads(conn)?,
+        false => Vec::new(),
+    };
+    for r in heads {
         if get(conn, TASK, &r.id.to_string())?.is_some() {
             continue;
         }
         out.push(Ready {
             kind: TASK,
             work: r.id.to_string(),
-            stage1: crate::placement::for_task(conn, r.id, &rules, &nodes)?,
+            plan: crate::placement::for_task(conn, r.id)?,
             subject: r.id.to_string(),
             body: json!(r),
         });
