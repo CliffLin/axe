@@ -14,13 +14,16 @@
  * switch later). It installs before the profile is saved, and never over
  * that manual `axe`.
  *
+ * A plain `http:` URL to a host that is not loopback or a LAN shows a
+ * warning that the key travels unencrypted; it does not block Connect.
+ *
  * Connect tests the server first (offline, rejected key, too old either
  * way) and saves nothing on a failure; a compatible server with fewer
  * capabilities connects quietly.
  */
 import { Alert, Button, Input } from "@axe-os/ui";
 import { useEffect, useId, useState } from "react";
-import type { KeyStore, ProbeResult } from "../../shared/profiles";
+import { plainHttpRisk, type KeyStore, type ProbeResult } from "../../shared/profiles";
 import { unwrap, useAxe } from "../api";
 import { keyStoreText } from "../profiles";
 import { installText, useCli } from "./cli-path";
@@ -28,6 +31,9 @@ import { RELEASES } from "./conn-state";
 import styles from "./profile-setup.module.css";
 
 type Mode = "local" | "remote";
+
+/** Shown under a plain `http:` URL to a non-LAN host; Connect still works. */
+export const PLAIN_HTTP_WARNING = "Plain http:// to a host outside this Mac or a LAN: the API key and all traffic travel unencrypted";
 
 export function probeMessage(r: ProbeResult): string {
   switch (r.status) {
@@ -140,6 +146,7 @@ export function ProfileSetup({ keyStore, first, onDone }: { keyStore: KeyStore; 
           <label className={styles.field}>
             <span className={styles.label}>Server URL</span>
             <Input type="url" aria-label="Server URL" required placeholder="https://axe.example.com" value={url} onChange={(e) => setUrl(e.target.value)} autoComplete="off" spellCheck={false} />
+            {plainHttpRisk(url) && <span className={styles.hint} role="note">{PLAIN_HTTP_WARNING}</span>}
           </label>
           <label className={styles.field}>
             <span className={styles.label}>API Key</span>

@@ -5,7 +5,7 @@ import { parseFrame } from "./frames";
 import { HUB_ACTION_TYPES, InvalidPayload, validate } from "./ipc";
 import { chatWake, ruleText, rulesOf, workWake } from "./notify-rules";
 import { nodeSkew } from "../main/node/node-controller";
-import { joinCode, pairingLink, shortKey, validateProfile } from "./profiles";
+import { joinCode, pairingLink, plainHttpRisk, serverUrl, shortKey, validateProfile } from "./profiles";
 import { compat, maxBlobBytes, NODE_PROTOCOL } from "./protocol";
 import { portalPath } from "./refs";
 
@@ -76,10 +76,12 @@ describe("multi-node contract (decision D, axe-multi-node-ux.md)", () => {
     expect(pairingLink(`axe-desktop-beta://connect?server=axe.example.com&pair=${pair}`)).toBeNull();
     expect(pairingLink("axe-desktop://connect?server=axe.example.com&pair=axe_k_notapaircode")).toBeNull();
     expect(pairingLink(`axe-desktop://connect?server=axe.example.com&pair=${pair}x`)).toBeNull();
-    // A LAN server may be plain http; the internet may not.
+    // Plain http on any host: a LAN name, or a domain that resolves to a
+    // private address (the server answers only on its configured domain).
     expect(pairingLink("axe-desktop://connect?server=http://axe.hlab&code=abcd")?.server).toBe("http://axe.hlab");
+    expect(pairingLink("axe-desktop://connect?server=http://10-0-0-5.nip.io:8790&code=abcd")?.server).toBe("http://10-0-0-5.nip.io:8790");
     for (const bad of [
-      "axe-desktop://connect?server=http://evil.example.com&code=abcd",
+      "axe-desktop://connect?server=ftp://axe.example.com&code=abcd",
       "axe-desktop://connect?server=https://u:p@axe.example.com&code=abcd",
       "axe-desktop://connect?server=javascript:alert(1)&code=abcd",
       "axe-desktop://connect?server=axe.example.com&code=a",
@@ -90,6 +92,16 @@ describe("multi-node contract (decision D, axe-multi-node-ux.md)", () => {
       "not a url",
     ])
       expect(pairingLink(bad), bad).toBeNull();
+  });
+
+  it("takes http and https server URLs on any host, and flags plain http off a LAN", () => {
+    for (const u of ["https://axe.example.com", "http://axe.example.com:8790", "http://10-0-0-5.nip.io:8790", "http://axe.hlab", "http://127.0.0.1:8790"]) expect(serverUrl(`${u}/`)).toBe(u);
+    for (const bad of ["ftp://axe.example.com", "javascript:alert(1)", "http://u:p@axe.example.com", "http://axe.example.com/?k=1", "http://axe.example.com/#x", `https://a.example/${"x".repeat(2048)}`, "not a url"])
+      expect(() => serverUrl(bad), bad).toThrow(InvalidPayload);
+    expect(plainHttpRisk("http://10-0-0-5.nip.io:8790")).toBe(true);
+    expect(plainHttpRisk("http://axe.example.com")).toBe(true);
+    for (const safe of ["https://axe.example.com", "http://axe.hlab", "http://mac.local:8790", "http://192.168.1.20:8790", "http://localhost:8790", "http://[::1]:8790", "", "not a url"])
+      expect(plainHttpRisk(safe), safe).toBe(false);
   });
 
   it("validates join codes and node leave options at the boundary", () => {

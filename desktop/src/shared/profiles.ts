@@ -252,15 +252,17 @@ function key(v: unknown, what: string): string {
 const LOOPBACK = /^(127\.\d+\.\d+\.\d+|localhost|\[::1\])$/;
 const PRIVATE = /^(10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)$/;
 
-/** Whether an `http:` host is one a server may plainly be reached on:
- * loopback, a private address, or a LAN name (`axe.hlab`, `mac.local`, a
- * single label). */
+/** Whether a host keeps plain `http:` on this Mac or a LAN: loopback, a
+ * private address, or a LAN name (`axe.hlab`, `mac.local`, a single
+ * label). */
 export function lanHost(hostname: string): boolean {
   return LOOPBACK.test(hostname) || PRIVATE.test(hostname) || !hostname.includes(".") || /\.(local|lan|hlab|internal|home\.arpa)$/.test(hostname);
 }
 
-/** A server URL: `https:` anywhere, `http:` only on loopback or a LAN;
- * no credentials, query or fragment. Returned as its origin plus path,
+/** A server URL: `https:` or `http:` on any host (a server may answer
+ * plain http on a private network under a public-looking name, such as a
+ * wildcard-DNS domain; `plainHttpRisk` flags it for a warning); no
+ * credentials, query or fragment. Returned as its origin plus path,
  * without a trailing slash. */
 export function serverUrl(v: unknown): string {
   if (typeof v !== "string" || v.length > 2048) throw new InvalidPayload("url: a server URL");
@@ -272,9 +274,20 @@ export function serverUrl(v: unknown): string {
   }
   if (u.username || u.password) throw new InvalidPayload("url: no credentials in the URL; use the API key field");
   if (u.search || u.hash) throw new InvalidPayload("url: no query or fragment");
-  if (u.protocol !== "https:" && !(u.protocol === "http:" && lanHost(u.hostname)))
-    throw new InvalidPayload("url: https:// (plain http:// only on this Mac or a LAN)");
+  if (u.protocol !== "https:" && u.protocol !== "http:") throw new InvalidPayload("url: http:// or https://");
   return (u.origin + u.pathname).replace(/\/+$/, "");
+}
+
+/** Whether a server URL is plain `http:` to a host that is not loopback or
+ * a LAN: allowed, but the API key travels unencrypted, so the setup form
+ * warns. False for anything that does not parse. */
+export function plainHttpRisk(url: string): boolean {
+  try {
+    const u = new URL(url.trim());
+    return u.protocol === "http:" && !lanHost(u.hostname);
+  } catch {
+    return false;
+  }
 }
 
 /** A node join code (`POST /api/nodes/join-codes`: four groups of four,

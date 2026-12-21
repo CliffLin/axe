@@ -296,7 +296,7 @@ describe("IPC boundary: profiles", () => {
     const remote = (url: string, extra: object = {}) => ({ server: { mode: "remote", url, apiKey: KEY }, node: { enabled: false }, ...extra });
     expect(await call(CH.createProfile, { url: "https://evil.example/" }, remote("https://a.example"), false)).toMatchObject({ ok: false, status: 403 });
     const bad: unknown[] = [
-      remote("http://axe.example.com"), // plain http to a public name
+      remote("ftp://axe.example.com"),
       remote("https://user:pw@a.example"),
       remote("https://a.example/?token=x"),
       remote("javascript:alert(1)"),
@@ -319,8 +319,8 @@ describe("IPC boundary: profiles", () => {
       [CH.testConnection, [{ url: "ftp://a.example" }]],
     ] as [string, unknown[]][])
       expect(await call(ch, APP, ...args), ch).toMatchObject({ ok: false, status: 400 });
-    // LAN and loopback servers may be plain http.
-    for (const u of ["http://axe.hlab", "http://192.168.1.20:8790", "http://127.0.0.1:9000", "http://mac.local:8790"])
+    // Plain http on any host: LAN, loopback, or a domain such as a wildcard-DNS name for a private address.
+    for (const u of ["http://axe.hlab", "http://192.168.1.20:8790", "http://127.0.0.1:9000", "http://mac.local:8790", "http://10-0-0-5.nip.io:8790"])
       expect(await call(CH.createProfile, APP, remote(u), false), u).toMatchObject({ ok: true });
   });
 

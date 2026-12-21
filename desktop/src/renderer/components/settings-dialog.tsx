@@ -33,13 +33,13 @@
 import { AlertDialog, Alert, Button, Dialog, DialogClose, Input, Panel, PanelHead, Select, Tooltip, useToast } from "@axe-os/ui";
 import { useEffect, useState } from "react";
 import type { SettingsSection } from "../../shared/ipc";
-import { shortKey, type PartStatus, type ProfilePatch, type ProfilesState, type ProfileView, type Theme, type CompanionSide } from "../../shared/profiles";
+import { plainHttpRisk, shortKey, type PartStatus, type ProfilePatch, type ProfilesState, type ProfileView, type Theme, type CompanionSide } from "../../shared/profiles";
 import type { UpdateState } from "../../shared/updates";
 import { unwrap, useAxe } from "../api";
 import { useLinkDispatch } from "../canvas/link-context";
 import { keyStoreText } from "../profiles";
 import { CliSettings, copiedText } from "./cli-path";
-import { probeMessage } from "./profile-setup";
+import { PLAIN_HTTP_WARNING, probeMessage } from "./profile-setup";
 import { Row, Segmented, SwitchRow } from "./settings-parts";
 import styles from "./settings-dialog.module.css";
 import { NotificationPrefsPanel, NotificationRules } from "./notification-settings";
@@ -267,7 +267,7 @@ export function SettingsDialog({
           </>
         ) : (
           <>
-            <Row label="Server URL">
+            <Row label="Server URL" hint={plainHttpRisk(f.url) ? PLAIN_HTTP_WARNING : undefined}>
               <Input className={styles.input} type="url" value={f.url} onChange={(e) => set({ url: e.target.value })} aria-label="Server URL" spellCheck={false} />
             </Row>
             <Row label="API Key" hint={newServer && !f.apiKey ? "A new server needs its own API key" : keyStoreText(state.keyStore)}>
